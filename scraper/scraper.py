@@ -96,6 +96,10 @@ HEADLESS = (
 # How many *new* posts to click per cycle at most
 MAX_NEW_POSTS_PER_CYCLE = int(os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"))
 
+# Facebook credentials for auto re-login when session expires
+FB_EMAIL = os.getenv("FB_EMAIL", "")
+FB_PASSWORD = os.getenv("FB_PASSWORD", "")
+
 # We can see story.php URLs plus /posts/ and /permalink/ patterns
 POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|story_fbid=)(\d+)")
 
@@ -1527,6 +1531,174 @@ def dump_screenshot_for_debug(driver, path="/tmp/fb_last_page.png"):
         log(f"[debug] Failed to dump screenshot: {e}")
 
 
+def save_cookies_after_login(driver):
+    """
+    Extract current Facebook cookies from the driver and persist them to
+    cookies.json so the next driver launch starts with fresh session cookies.
+    """
+    try:
+        cookies = driver.get_cookies()
+        fb_cookies = [c for c in cookies if "facebook.com" in c.get("domain", "")]
+        parent_dir = os.path.dirname(os.path.abspath(CHROME_PROFILE_PATH)) if CHROME_PROFILE_PATH else "."
+        cookies_path = os.path.join(parent_dir, "cookies.json")
+        with open(cookies_path, "w") as f:
+            json.dump(fb_cookies, f, indent=2)
+        log(f"[login] Saved {len(fb_cookies)} fresh cookies to {cookies_path}")
+    except Exception as e:
+        log(f"[login] Failed to save cookies after login: {e}")
+
+
+def attempt_auto_login(driver, conn=None):
+    """
+    Attempt to automatically log in to Facebook when the session has expired.
+    Uses FB_EMAIL and FB_PASSWORD environment variables.
+
+    Returns True on success, False on failure.
+    """
+    if not FB_EMAIL or not FB_PASSWORD:
+        log("[login] FB_EMAIL or FB_PASSWORD not configured. Cannot auto re-login.")
+        return False
+
+    log(f"[login] Attempting auto re-login with email: {FB_EMAIL[:3]}***")
+    dump_screenshot_for_debug(driver, "/tmp/fb_pre_login.png")
+
+    try:
+        current_url = driver.current_url.lower()
+
+        # If we're not already on a login page, navigate there
+        if "login" not in current_url and "checkpoint" not in current_url:
+            log("[login] Navigating to m.facebook.com/login/")
+            driver.get("https://m.facebook.com/login/")
+            time.sleep(random.uniform(3, 5))
+
+        # Wait for email input to appear
+        try:
+            email_field = WebDriverWait(driver, 10).until(
+                EC.presence_of_element_located((By.CSS_SELECTOR, "input[name='email']"))
+            )
+        except Exception:
+            log("[login] Could not find email input field within 10s")
+            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+            return False
+
+        # Clear and type email with human-like delays
+        email_field.clear()
+        time.sleep(random.uniform(0.3, 0.8))
+        for char in FB_EMAIL:
+            email_field.send_keys(char)
+            time.sleep(random.uniform(0.05, 0.15))
+
+        log("[login] Typed email address")
+        time.sleep(random.uniform(0.5, 1.0))
+
+        # Find and fill password field
+        try:
+            pass_field = driver.find_element(By.CSS_SELECTOR, "input[name='pass']")
+        except NoSuchElementException:
+            log("[login] Could not find password input field")
+            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+            return False
+
+        pass_field.clear()
+        time.sleep(random.uniform(0.3, 0.8))
+        for char in FB_PASSWORD:
+            pass_field.send_keys(char)
+            time.sleep(random.uniform(0.05, 0.15))
+
+        log("[login] Typed password")
+        time.sleep(random.uniform(0.5, 1.5))
+
+        # Find and click the login/submit button
+        login_clicked = False
+        # Try multiple selector strategies for the login button
+        button_selectors = [
+            "button[name='login']",
+            "button[type='submit']",
+            "input[type='submit']",
+            "button[data-testid='royal_login_button']",
+            "button[value='Log In']",
+        ]
+        for selector in button_selectors:
+            try:
+                btn = driver.find_element(By.CSS_SELECTOR, selector)
+                btn.click()
+                login_clicked = True
+                log(f"[login] Clicked login button via: {selector}")
+                break
+            except (NoSuchElementException, StaleElementReferenceException):
+                continue
+
+        if not login_clicked:
+            # Fallback: try submitting the form directly
+            try:
+                driver.execute_script(
+                    "document.querySelector('form').submit();"
+                )
+                login_clicked = True
+                log("[login] Submitted form via JS fallback")
+            except Exception as e:
+                log(f"[login] Could not click login button or submit form: {e}")
+                dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+                return False
+
+        # Wait for navigation away from login page
+        log("[login] Waiting for login to complete...")
+        for _ in range(15):
+            time.sleep(1)
+            try:
+                new_url = driver.current_url.lower()
+                if "login" not in new_url and "checkpoint" not in new_url and "recover" not in new_url:
+                    log(f"[login] Navigated away from login page to: {driver.current_url}")
+                    break
+            except Exception:
+                pass
+
+        # Check if we're actually logged in now
+        time.sleep(random.uniform(2, 4))
+        dump_screenshot_for_debug(driver, "/tmp/fb_post_login.png")
+
+        is_ok, reason = check_session_status(driver)
+        if is_ok:
+            log("[login] Auto re-login SUCCEEDED!")
+            # Persist the fresh cookies for future driver restarts
+            save_cookies_after_login(driver)
+            # Send informational alert
+            if conn is not None:
+                try:
+                    now_str = dt.datetime.utcnow().isoformat() + "+00:00"
+                    send_alert(
+                        conn,
+                        "auto_relogin",
+                        f"The scraper automatically re-logged in to Facebook at {now_str}. "
+                        f"Scraping will resume normally.",
+                        subject_prefix="Auto Re-Login"
+                    )
+                except Exception as e:
+                    log(f"[login] Failed to send re-login notification email: {e}")
+            return True
+        else:
+            log(f"[login] Auto re-login FAILED. Still not OK: {reason}")
+            if conn is not None:
+                try:
+                    send_alert(
+                        conn,
+                        "login_failed",
+                        f"Auto re-login failed. Reason: {reason}. "
+                        f"Manual intervention may be required.",
+                        subject_prefix="Login Failed"
+                    )
+                except Exception as e:
+                    log(f"[login] Failed to send login failure email: {e}")
+            return False
+
+    except Exception as e:
+        log(f"[login] Auto re-login exception: {e}")
+        dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+        if honeybadger_key:
+            from honeybadger import honeybadger
+            honeybadger.notify(e)
+        return False
+
 
 # --------------------------------------------------------------------
 # One scrape cycle
@@ -1561,14 +1733,29 @@ def check_session_status(driver) -> tuple[bool, str]:
     """
     try:
         url = driver.current_url.lower()
-        if "login" in url or "checkpoint" in url:
+        if "login" in url or "checkpoint" in url or "/recover" in url:
             return False, f"Logged out or redirected to login/checkpoint URL: {driver.current_url}"
-        
+
+        # Check for login form elements on the page (the "Continue to login" wall)
+        try:
+            email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
+            pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass']")
+            if email_inputs or pass_inputs:
+                return False, f"Login form detected on page (email inputs: {len(email_inputs)}, password inputs: {len(pass_inputs)})"
+        except Exception:
+            pass
+
         # Check for standard captcha elements or headers
         page_text = driver.find_element(By.TAG_NAME, "body").text.lower()
         if "captcha" in page_text or "confirm your identity" in page_text or "prove you're not a robot" in page_text:
             return False, "CAPTCHA / Identity Verification detected on page."
-            
+
+        # Check for "log in" / "continue" interstitial text
+        login_phrases = ["log in to continue", "log into facebook", "enter your password", "continue to log in"]
+        for phrase in login_phrases:
+            if phrase in page_text:
+                return False, f"Login interstitial detected: '{phrase}' found on page."
+
         return True, "OK"
     except Exception as e:
         return True, f"OK (status check failed: {e})"
@@ -1621,10 +1808,27 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     is_ok, reason = check_session_status(driver)
     global SESSION_STATUS
     if not is_ok:
-        SESSION_STATUS = reason
         log(f"[session] WARNING: {reason}")
-        send_alert(conn, "session_issue", reason, subject_prefix=group_name)
-        return
+        if FB_EMAIL and FB_PASSWORD:
+            log("[session] Session expired. Attempting auto re-login...")
+            success = attempt_auto_login(driver, conn)
+            if success:
+                SESSION_STATUS = "OK"
+                # Re-navigate to the group feed after login
+                ensure_on_group_feed(driver, group_url)
+                is_ok2, reason2 = check_session_status(driver)
+                if not is_ok2:
+                    SESSION_STATUS = reason2
+                    log(f"[session] Still not OK after re-login: {reason2}")
+                    return
+            else:
+                SESSION_STATUS = reason
+                return
+        else:
+            SESSION_STATUS = reason
+            log("[session] No FB_EMAIL/FB_PASSWORD configured. Cannot auto re-login.")
+            send_alert(conn, "session_issue", reason, subject_prefix=group_name)
+            return
     else:
         SESSION_STATUS = "OK"
 
