@@ -285,7 +285,26 @@ def init_db():
     except sqlite3.Error:
         pass
 
+    # Migration: update existing signatures in posts table to remove time_text (convert from 3-part to 2-part format)
+    try:
+        cur.execute("SELECT id, signature FROM posts WHERE signature IS NOT NULL")
+        rows = cur.fetchall()
+        updates = []
+        for pid, sig in rows:
+            parts = sig.split("|", 2)
+            if len(parts) == 3:
+                # old signature format: author|time_text|body
+                new_sig = f"{parts[0]}|{parts[2]}"
+                updates.append((new_sig, pid))
+        if updates:
+            cur.executemany("UPDATE posts SET signature = ? WHERE id = ?", updates)
+            conn.commit()
+            log(f"[db] Migrated {len(updates)} post signatures to new time-agnostic format")
+    except sqlite3.Error as e:
+        log(f"[db] Failed to migrate post signatures: {e}")
+
     return conn
+
 
 
 def get_setting(conn, key: str, default: str = "") -> str:
@@ -428,10 +447,26 @@ def capture_element_screenshot_base64(driver, element) -> str | None:
         time.sleep(0.5) # Allow half a second for scrolling/rendering to settle
         png_bytes = element.screenshot_as_png
         if png_bytes:
+            from PIL import Image
+            import io
+            try:
+                img = Image.open(io.BytesIO(png_bytes))
+                width, height = img.size
+                if width > 600:
+                    new_width = 600
+                    new_height = int((new_width / width) * height)
+                    img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                    out_bytes = io.BytesIO()
+                    img.save(out_bytes, format="PNG")
+                    png_bytes = out_bytes.getvalue()
+                    log(f"[screenshot] Screenshot resized from {width}x{height} to {new_width}x{new_height}")
+            except Exception as img_err:
+                log(f"[screenshot] Failed to resize screenshot, falling back to original: {img_err}")
             return base64.b64encode(png_bytes).decode("utf-8")
     except Exception as e:
         log(f"[screenshot] Failed to capture element screenshot: {e}")
     return None
+
 
 
 def extract_post_id(url: str | None):
@@ -441,18 +476,34 @@ def extract_post_id(url: str | None):
     return m.group(1) if m else None
 
 
+from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
+
 def canonicalize_url(url: str | None) -> str | None:
     """
-    For m.facebook.com story URLs we MUST keep the query string,
-    because the post ID lives in story_fbid=...
-
-    So we ONLY strip the fragment (#...) and trim whitespace.
+    Canonicalize Facebook URLs to strip mutable/tracking parameters.
+    - Keeps only 'story_fbid', 'id', 'fbid' (sorted) for story.php URLs.
+    - Strips all query parameters for permalinks, share URLs, posts, etc.
     """
     if not url:
         return None
-    # Drop only the fragment
     url = url.split("#", 1)[0].strip()
-    return url
+    try:
+        parsed = urlparse(url)
+        if "story.php" in parsed.path:
+            query_params = parse_qsl(parsed.query)
+            keep_params = []
+            for k, v in query_params:
+                if k in ("story_fbid", "id", "fbid"):
+                    keep_params.append((k, v))
+            new_query = urlencode(sorted(keep_params))
+            parsed = parsed._replace(query=new_query)
+        else:
+            parsed = parsed._replace(query="")
+        return urlunparse(parsed)
+    except Exception as e:
+        log(f"[url] Failed to canonicalize URL '{url}': {e}")
+        return url
+
 
 
 def normalize_for_signature(text: str | None) -> str:
@@ -464,12 +515,13 @@ def normalize_for_signature(text: str | None) -> str:
 
 def make_post_signature(author: str, time_text: str, body: str) -> str:
     """
-    A stable-ish identity for a feed card, ignoring edits to trailing text.
+    A stable-ish identity for a feed card, ignoring dynamic/relative time updates.
+    The time_text parameter is kept for signature compatibility but ignored.
     """
     a = normalize_for_signature(author)
-    t = normalize_for_signature(time_text)
     b = normalize_for_signature(body)[:160]  # first ~160 chars is enough
-    return f"{a}|{t}|{b}"
+    return f"{a}|{b}"
+
 
 def install_copy_link_hook(driver):
     """
