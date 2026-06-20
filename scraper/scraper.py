@@ -339,7 +339,7 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", ""))
 
-def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", screenshot_base64: str = None):
+def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", screenshot_base64: str = None, post_url: str = None, author: str = None, keyword: str = None, body_snippet: str = None):
     """
     Dispatch an email alert using SMTP parameters from database or environment.
     """
@@ -360,39 +360,87 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
         return
         
     try:
-        subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
-        if subject_prefix:
+        # Build a descriptive subject line
+        if keyword and author:
+            subject = f"\U0001f514 [{subject_prefix or 'FB Watcher'}] Match: \"{keyword}\" \u2014 by {author}"
+        elif subject_prefix:
             subject = f"[FB Watcher] ALERT: {alert_type.upper()} in {subject_prefix}"
+        else:
+            subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
 
+        msg = MIMEMultipart("related")
+        msg['Subject'] = subject
+        msg['From'] = smtp_user
+        msg['To'] = alert_recipient
+
+        # Build the HTML body — action-first design
+        open_btn_html = ""
+        if post_url:
+            open_btn_html = f"""
+            <div style="text-align:center; margin: 24px 0;">
+              <a href="{post_url}" style="
+                display: inline-block;
+                background-color: #1877f2;
+                color: #ffffff;
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                font-size: 16px;
+                font-weight: 700;
+                text-decoration: none;
+                padding: 14px 32px;
+                border-radius: 8px;
+                letter-spacing: 0.02em;
+              ">&#128279; Open Post in Facebook</a>
+            </div>"""
+
+        meta_parts = []
+        if author:  meta_parts.append(f"<b>&#128100; {author}</b>")
+        if keyword: meta_parts.append(f"Keyword: <b style='color:#7c3aed'>{keyword}</b>")
+        if body_snippet:
+            body_html = f"""
+            <blockquote style="
+              border-left: 4px solid #7c3aed;
+              margin: 16px 0;
+              padding: 10px 16px;
+              background: #f5f0ff;
+              border-radius: 0 6px 6px 0;
+              font-size: 15px;
+              color: #333;
+              font-style: italic;
+            ">{body_snippet}</blockquote>"""
+        else:
+            body_html = f"<p style='color:#444;font-size:15px;'>{message}</p>"
+
+        screenshot_html = ""
         if screenshot_base64:
-            # Create a multipart/related message to embed inline image
-            msg = MIMEMultipart("related")
-            msg['Subject'] = subject
-            msg['From'] = smtp_user
-            msg['To'] = alert_recipient
+            screenshot_html = """
+            <p style="font-size:13px;color:#888;margin-top:24px;margin-bottom:8px;">Post screenshot:</p>
+            <img src="cid:screenshot_image" alt="Post Screenshot" style="max-width:100%;border-radius:8px;border:1px solid #e0e0e0;display:block;"/>"""
 
-            # HTML body with cid to screenshot
-            html_body = f"""
-            <html>
-              <body style="font-family: sans-serif; color: #333;">
-                <p>{message.replace('\n', '<br/>')}</p>
-                <br/>
-                <h3 style="border-bottom: 1px solid #ddd; padding-bottom: 8px;">Post Screenshot</h3>
-                <img src="cid:screenshot_image" alt="Post Screenshot" style="max-width: 100%; border: 1px solid #ddd; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);"/>
-              </body>
-            </html>
-            """
-            
-            msg_alternative = MIMEMultipart("alternative")
-            msg.attach(msg_alternative)
+        html_body = f"""
+        <!DOCTYPE html>
+        <html>
+        <body style="margin:0;padding:24px;background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+          <div style="max-width:600px;margin:0 auto;background:#fff;border-radius:12px;padding:32px;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+            <div style="font-size:13px;color:#888;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.08em;">FB Watcher &#128064; Keyword Match</div>
+            <h1 style="margin:0 0 8px;font-size:22px;color:#1a1a1a;">{subject_prefix or 'Match Found'}</h1>
+            <p style="margin:0 0 16px;color:#555;font-size:14px;">{' &nbsp;&bull;&nbsp; '.join(meta_parts)}</p>
+            <hr style="border:none;border-top:1px solid #eee;margin:0 0 20px;"/>
+            {open_btn_html}
+            {body_html}
+            {screenshot_html}
+            <hr style="border:none;border-top:1px solid #eee;margin:24px 0 16px;"/>
+            <p style="font-size:12px;color:#aaa;text-align:center;">FB Watcher &mdash; Automated Keyword Monitoring</p>
+          </div>
+        </body>
+        </html>"""
 
-            # Plain text part
-            msg_alternative.attach(MIMEText(message, "plain"))
+        msg_alternative = MIMEMultipart("alternative")
+        msg.attach(msg_alternative)
+        msg_alternative.attach(MIMEText(message, "plain"))
+        msg_alternative.attach(MIMEText(html_body, "html"))
 
-            # HTML part
-            msg_alternative.attach(MIMEText(html_body, "html"))
-
-            # Attach inline image
+        # Attach inline screenshot
+        if screenshot_base64:
             try:
                 image_data = base64.b64decode(screenshot_base64)
                 msg_image = MIMEImage(image_data, name="screenshot.png")
@@ -400,17 +448,7 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
                 msg_image.add_header("Content-Disposition", "inline", filename="screenshot.png")
                 msg.attach(msg_image)
             except Exception as img_err:
-                log(f"[alert] Failed to parse and attach screenshot image: {img_err}")
-                # Fallback to plain email body
-                msg = MIMEText(message)
-                msg['Subject'] = subject
-                msg['From'] = smtp_user
-                msg['To'] = alert_recipient
-        else:
-            msg = MIMEText(message)
-            msg['Subject'] = subject
-            msg['From'] = smtp_user
-            msg['To'] = alert_recipient
+                log(f"[alert] Failed to attach screenshot: {img_err}")
 
         with smtplib.SMTP(smtp_server, smtp_port) as server:
             server.starttls()
@@ -442,27 +480,72 @@ def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
 
 
 def capture_element_screenshot_base64(driver, element) -> str | None:
+    """
+    Capture a screenshot of a specific element by:
+    1. Scrolling the element to the center of the viewport
+    2. Taking a full-viewport screenshot
+    3. Cropping to the element's bounding rect using PIL
+
+    This avoids clipping caused by Facebook's fixed-height virtual DOM containers
+    that prevent element.screenshot_as_png from capturing the full post card.
+    """
     try:
-        # Scroll the element into view (centered)
-        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
-        time.sleep(0.5) # Allow half a second for scrolling/rendering to settle
-        png_bytes = element.screenshot_as_png
+        from PIL import Image
+        import io
+
+        # Scroll element to center of viewport
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center', behavior: 'instant'});", element)
+        time.sleep(0.7)  # Let the DOM settle after scrolling
+
+        # Get element's bounding rect relative to the viewport
+        rect = driver.execute_script(
+            "var r = arguments[0].getBoundingClientRect();"
+            "return {x: r.x, y: r.y, w: r.width, h: r.height};",
+            element
+        )
+        if not rect or rect['w'] <= 0 or rect['h'] <= 0:
+            log("[screenshot] Element has zero size, falling back to element.screenshot_as_png")
+            png_bytes = element.screenshot_as_png
+        else:
+            # Take a full-viewport PNG
+            viewport_png = driver.get_screenshot_as_png()
+            if not viewport_png:
+                log("[screenshot] get_screenshot_as_png() returned empty bytes")
+                return None
+
+            img = Image.open(io.BytesIO(viewport_png))
+            vp_w, vp_h = img.size
+
+            # Compute crop box — clamp to viewport bounds
+            left   = max(0, int(rect['x']))
+            top    = max(0, int(rect['y']))
+            right  = min(vp_w, int(rect['x'] + rect['w']))
+            bottom = min(vp_h, int(rect['y'] + rect['h']))
+
+            if right <= left or bottom <= top:
+                log("[screenshot] Crop box is empty, falling back to element.screenshot_as_png")
+                png_bytes = element.screenshot_as_png
+            else:
+                cropped = img.crop((left, top, right, bottom))
+                out = io.BytesIO()
+                cropped.save(out, format="PNG")
+                png_bytes = out.getvalue()
+                log(f"[screenshot] Viewport crop: rect=({left},{top},{right},{bottom}) from viewport {vp_w}x{vp_h}")
+
         if png_bytes:
-            from PIL import Image
-            import io
             try:
                 img = Image.open(io.BytesIO(png_bytes))
                 width, height = img.size
-                if width > 600:
-                    new_width = 600
-                    new_height = int((new_width / width) * height)
-                    img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                max_width = 800
+                if width > max_width:
+                    new_height = int((max_width / width) * height)
+                    img = img.resize((max_width, new_height), Image.Resampling.LANCZOS)
                     out_bytes = io.BytesIO()
                     img.save(out_bytes, format="PNG")
                     png_bytes = out_bytes.getvalue()
-                    log(f"[screenshot] Screenshot resized from {width}x{height} to {new_width}x{new_height}")
+                    log(f"[screenshot] Resized from {width}x{height} to {max_width}x{new_height}")
             except Exception as img_err:
-                log(f"[screenshot] Failed to resize screenshot, falling back to original: {img_err}")
+                log(f"[screenshot] Resize failed, using original: {img_err}")
             return base64.b64encode(png_bytes).decode("utf-8")
     except Exception as e:
         log(f"[screenshot] Failed to capture element screenshot: {e}")
@@ -1236,9 +1319,13 @@ def save_posts(conn, posts, db_keywords, group_name: str):
             send_alert(
                 conn,
                 "keyword_match",
-                f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}': '{body[:100]}...' - Link: {url}",
+                f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}': '{body[:120]}' — {url}",
                 subject_prefix=group_name,
-                screenshot_base64=screenshot_b64
+                screenshot_base64=screenshot_b64,
+                post_url=url,
+                author=author,
+                keyword=matched_keyword,
+                body_snippet=body[:300] if body else None,
             )
 
         image_json = json.dumps(image_urls or [])

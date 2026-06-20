@@ -4,7 +4,7 @@ import sqlite3
 import hashlib
 import threading
 from datetime import datetime
-from fastapi import FastAPI, Request, Response, Form, Depends, HTTPException, status
+from fastapi import FastAPI, Request, Response, Form, Depends, HTTPException, status, Query
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -175,7 +175,16 @@ def list_groups(db: sqlite3.Connection = Depends(get_db)):
         ORDER BY g.name
     """)
     rows = cursor.fetchall()
-    return [dict(row) for row in rows]
+    groups = [dict(row) for row in rows]
+    # Attach keywords inline so the Groups panel can render chip editors
+    kw_cursor = db.cursor()
+    for g in groups:
+        kw_cursor.execute(
+            "SELECT id, word FROM keywords WHERE group_id = ? ORDER BY word",
+            (g["id"],)
+        )
+        g["keywords"] = [dict(r) for r in kw_cursor.fetchall()]
+    return groups
 
 @app.post("/api/groups", dependencies=[Depends(verify_api_auth)])
 def add_group(name: str = Form(...), url: str = Form(...), db: sqlite3.Connection = Depends(get_db)):
@@ -297,19 +306,35 @@ def delete_keyword(keyword_id: int, db: sqlite3.Connection = Depends(get_db)):
     return {"status": "success"}
 
 @app.get("/api/posts", dependencies=[Depends(verify_api_auth)])
-def list_posts(db: sqlite3.Connection = Depends(get_db)):
+def list_posts(
+    db: sqlite3.Connection = Depends(get_db),
+    matched_only: bool = Query(default=True, description="Return only keyword-matched posts")
+):
     cursor = db.cursor()
-    # Fetch last 150 posts, excluding screenshot column to avoid large JSON payloads
-    cursor.execute(
-        """
-        SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time, signature, group_url, matched_keyword, alert_sent, link_valid 
-        FROM posts 
-        ORDER BY 
-            CASE WHEN matched_keyword IS NOT NULL THEN 0 ELSE 1 END,
-            created_at DESC 
-        LIMIT 150
-        """
-    )
+    # Exclude screenshot column from list to avoid large JSON payloads
+    if matched_only:
+        cursor.execute(
+            """
+            SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+                   signature, group_url, matched_keyword, alert_sent, link_valid
+            FROM posts
+            WHERE matched_keyword IS NOT NULL
+            ORDER BY created_at DESC
+            LIMIT 200
+            """
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+                   signature, group_url, matched_keyword, alert_sent, link_valid
+            FROM posts
+            ORDER BY
+                CASE WHEN matched_keyword IS NOT NULL THEN 0 ELSE 1 END,
+                created_at DESC
+            LIMIT 150
+            """
+        )
     rows = cursor.fetchall()
     return [dict(row) for row in rows]
 

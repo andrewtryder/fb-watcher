@@ -54,32 +54,36 @@ def test_make_post_signature_time_agnostic():
     assert sig1 == "alice|selling treadmill"
 
 def test_capture_element_screenshot_base64_resize():
-    from unittest.mock import MagicMock
+    from unittest.mock import MagicMock, patch
     from scraper.scraper import capture_element_screenshot_base64
     from PIL import Image
     import io
     import base64
 
-    # Create a 800x600 dummy image in memory
-    img = Image.new("RGB", (800, 600), color="blue")
-    img_byte_arr = io.BytesIO()
-    img.save(img_byte_arr, format="PNG")
-    img_bytes = img_byte_arr.getvalue()
+    # Create a 1200x900 dummy viewport PNG
+    viewport_img = Image.new("RGB", (1200, 900), color="blue")
+    viewport_bytes = io.BytesIO()
+    viewport_img.save(viewport_bytes, format="PNG")
+    viewport_png = viewport_bytes.getvalue()
 
-    # Mock the driver and element
+    # Bounding rect: element at x=0, y=0, 900x600 inside the 1200x900 viewport
+    fake_rect = {'x': 0, 'y': 0, 'w': 900, 'h': 600}
+
     mock_driver = MagicMock()
     mock_element = MagicMock()
-    mock_element.screenshot_as_png = img_bytes
 
-    # Call function
+    # execute_script: first call is scrollIntoView (returns None), second is getBoundingClientRect (returns rect)
+    mock_driver.execute_script.side_effect = [None, fake_rect]
+    mock_driver.get_screenshot_as_png.return_value = viewport_png
+
     b64_res = capture_element_screenshot_base64(mock_driver, mock_element)
     assert b64_res is not None
 
-    # Load resulting image from base64 and verify dimensions
+    # Decode and check: crop was 900x600, then resized to max_width=800
     res_bytes = base64.b64decode(b64_res)
     res_img = Image.open(io.BytesIO(res_bytes))
-    assert res_img.size[0] == 600
-    assert res_img.size[1] == 450  # 600 * 600/800 = 450
+    assert res_img.size[0] == 800               # max_width=800
+    assert res_img.size[1] == 800 * 600 // 900  # proportional height = 533
 
 def test_signature_db_migration(tmp_path):
     import sqlite3
