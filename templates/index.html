@@ -462,6 +462,101 @@
             margin-bottom: 20px;
             letter-spacing: -0.3px;
         }
+
+        /* --- Header Status Area --- */
+        .header-status {
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 4px;
+        }
+
+        .last-run {
+            font-size: 0.7rem;
+            color: var(--text-muted);
+            font-weight: 500;
+        }
+
+        /* --- Settings View CSS --- */
+        .settings-form {
+            background: var(--card-bg);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            padding: 24px;
+            border-radius: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            max-width: 500px;
+            margin: 0 auto;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .form-label {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--text-muted);
+        }
+
+        .input-setting {
+            padding: 12px 16px;
+            border-radius: 10px;
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            color: #fff;
+            font-size: 1rem;
+            outline: none;
+            transition: all 0.3s;
+        }
+
+        .input-setting:focus {
+            border-color: var(--primary-accent);
+            box-shadow: 0 0 0 3px rgba(30, 144, 255, 0.25);
+        }
+
+        .input-hint {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            margin-top: 2px;
+        }
+
+        .btn-save {
+            padding: 14px;
+            border-radius: 10px;
+            background: var(--primary-accent);
+            border: none;
+            color: #fff;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            margin-top: 10px;
+        }
+
+        .btn-save:hover {
+            background: var(--primary-accent-hover);
+        }
+
+        .settings-status-message {
+            margin-top: 15px;
+            text-align: center;
+            font-size: 0.9rem;
+            font-weight: 500;
+            min-height: 20px;
+            transition: all 0.3s;
+        }
+
+        .settings-status-message.success {
+            color: var(--accent-success);
+        }
+
+        .settings-status-message.error {
+            color: var(--accent-error);
+        }
     </style>
 </head>
 <body>
@@ -470,9 +565,12 @@
             <span>👁️</span>
             <h1>Watcher Panel</h1>
         </a>
-        <div id="session_badge" class="status-badge">
-            <span class="status-dot"></span>
-            <span id="badge_text">Active</span>
+        <div class="header-status">
+            <div id="session_badge" class="status-badge">
+                <span class="status-dot"></span>
+                <span id="badge_text">Active</span>
+            </div>
+            <span id="last_run_text" class="last-run">Last Run: Never</span>
         </div>
     </header>
 
@@ -504,6 +602,28 @@
                 <!-- Logs will be loaded here dynamically -->
             </div>
         </div>
+
+        <!-- --- SETTINGS PANEL --- -->
+        <div id="settings_panel" class="view-panel">
+            <h2 class="section-title">Email Configuration</h2>
+            <form id="settings_form" class="settings-form" onsubmit="saveSettings(event)">
+                <div class="form-group">
+                    <label class="form-label" for="smtp_user">From Email (SMTP / Gmail User)</label>
+                    <input type="email" id="smtp_user" class="input-setting" placeholder="sender@gmail.com" required autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="alert_recipient">To Email (Alert Recipient)</label>
+                    <input type="email" id="alert_recipient" class="input-setting" placeholder="recipient@gmail.com" required autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label class="form-label" for="smtp_password">SMTP App Password</label>
+                    <input type="password" id="smtp_password" class="input-setting" placeholder="••••••••••••••••" autocomplete="new-password">
+                    <span id="password_hint" class="input-hint">Password is configured. Leave blank to keep existing.</span>
+                </div>
+                <button type="submit" class="btn-save">Save Settings</button>
+            </form>
+            <div id="settings_status" class="settings-status-message"></div>
+        </div>
     </main>
 
     <!-- Bottom Navigation Bar for Mobile Tapping -->
@@ -519,6 +639,10 @@
         <button id="tab_logs" class="nav-tab" onclick="switchTab('logs')">
             <span class="icon">💻</span>
             <span>Logs</span>
+        </button>
+        <button id="tab_settings" class="nav-tab" onclick="switchTab('settings')">
+            <span class="icon">⚙️</span>
+            <span>Settings</span>
         </button>
         <a href="/logout" class="nav-tab">
             <span class="icon">🚪</span>
@@ -542,6 +666,8 @@
             } else if (tabId === 'logs') {
                 loadStatus();
                 scrollTerminalToBottom();
+            } else if (tabId === 'settings') {
+                loadSettings();
             }
         }
 
@@ -555,13 +681,23 @@
                 }
                 const data = await res.json();
                 
+                // Update Last Run label
+                const lastRunText = document.getElementById('last_run_text');
+                if (data.last_run) {
+                    lastRunText.textContent = 'Last Run: ' + formatDate(data.last_run);
+                } else {
+                    lastRunText.textContent = 'Last Run: Never';
+                }
+
                 // Render Logs
                 const terminal = document.getElementById('terminal');
                 const wasAtBottom = terminal.scrollHeight - terminal.clientHeight <= terminal.scrollTop + 20;
                 
                 terminal.innerHTML = '';
                 if (data.log_buffer && data.log_buffer.length > 0) {
-                    data.log_buffer.forEach(line => {
+                    // Truncate list to last 100 lines
+                    const displayLogs = data.log_buffer.slice(-100);
+                    displayLogs.forEach(line => {
                         const div = document.createElement('div');
                         div.className = 'log-line';
                         
@@ -572,7 +708,8 @@
                             div.style.color = 'var(--accent-error)';
                         }
                         
-                        div.textContent = line;
+                        // Truncate line length
+                        div.textContent = line.length > 300 ? line.substring(0, 300) + '...' : line;
                         terminal.appendChild(div);
                     });
                     
@@ -787,6 +924,77 @@
                 .replace(/>/g, "&gt;")
                 .replace(/"/g, "&quot;")
                 .replace(/'/g, "&#039;");
+        }
+
+        // Fetch Settings
+        async function loadSettings() {
+            try {
+                const res = await fetch('/api/settings');
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return;
+                }
+                const settings = await res.json();
+                document.getElementById('smtp_user').value = settings.smtp_user || '';
+                document.getElementById('alert_recipient').value = settings.alert_recipient || '';
+                
+                const hint = document.getElementById('password_hint');
+                if (settings.has_password) {
+                    hint.style.display = 'block';
+                    document.getElementById('smtp_password').placeholder = '••••••••••••••••';
+                } else {
+                    hint.style.display = 'none';
+                    document.getElementById('smtp_password').placeholder = 'Enter SMTP app password';
+                }
+                document.getElementById('smtp_password').value = '';
+                document.getElementById('settings_status').textContent = '';
+                document.getElementById('settings_status').className = 'settings-status-message';
+            } catch (err) {
+                console.error('Error loading settings:', err);
+            }
+        }
+
+        // Save Settings
+        async function saveSettings(e) {
+            e.preventDefault();
+            const statusDiv = document.getElementById('settings_status');
+            statusDiv.textContent = 'Saving settings...';
+            statusDiv.className = 'settings-status-message';
+            
+            const smtpUser = document.getElementById('smtp_user').value.trim();
+            const alertRecipient = document.getElementById('alert_recipient').value.trim();
+            const smtpPassword = document.getElementById('smtp_password').value.trim();
+
+            const formData = new FormData();
+            formData.append('smtp_user', smtpUser);
+            formData.append('alert_recipient', alertRecipient);
+            if (smtpPassword) {
+                formData.append('smtp_password', smtpPassword);
+            }
+
+            try {
+                const res = await fetch('/api/settings', {
+                    method: 'POST',
+                    body: formData
+                });
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return;
+                }
+                const data = await res.json();
+                if (res.ok && data.status === 'success') {
+                    statusDiv.textContent = 'Settings saved successfully!';
+                    statusDiv.className = 'settings-status-message success';
+                    setTimeout(loadSettings, 1500);
+                } else {
+                    statusDiv.textContent = 'Failed to save settings: ' + (data.detail || 'unknown error');
+                    statusDiv.className = 'settings-status-message error';
+                }
+            } catch (err) {
+                console.error('Error saving settings:', err);
+                statusDiv.textContent = 'Network error saving settings.';
+                statusDiv.className = 'settings-status-message error';
+            }
         }
 
         // Initial Load & Polling intervals

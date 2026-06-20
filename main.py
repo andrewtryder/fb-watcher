@@ -126,8 +126,42 @@ def get_status():
         "targets": scr.TARGET_URLS,
         "keywords_count": len(active_keywords),
         "keywords": active_keywords,
-        "log_buffer": scr.LOG_BUFFER
+        "log_buffer": scr.LOG_BUFFER,
+        "last_run": scr.LAST_RUN
     }
+
+@app.get("/api/settings", dependencies=[Depends(verify_api_auth)])
+def get_settings(db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    # Ensure settings table exists
+    cursor.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    cursor.execute("SELECT key, value FROM settings")
+    settings_dict = {row[0]: row[1] for row in cursor.fetchall()}
+    
+    return {
+        "smtp_user": settings_dict.get("smtp_user", os.getenv("SMTP_USER", "")),
+        "alert_recipient": settings_dict.get("alert_recipient", os.getenv("ALERT_RECIPIENT", "")),
+        "has_password": bool(settings_dict.get("smtp_password", os.getenv("SMTP_PASSWORD", ""))),
+    }
+
+@app.post("/api/settings", dependencies=[Depends(verify_api_auth)])
+def save_settings(
+    smtp_user: str = Form(...),
+    alert_recipient: str = Form(...),
+    smtp_password: str = Form(None),
+    db: sqlite3.Connection = Depends(get_db)
+):
+    cursor = db.cursor()
+    cursor.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    
+    cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_user", smtp_user.strip()))
+    cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("alert_recipient", alert_recipient.strip()))
+    
+    if smtp_password and smtp_password.strip():
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_password", smtp_password.strip()))
+        
+    db.commit()
+    return {"status": "success", "message": "Settings updated successfully"}
 
 @app.get("/api/keywords", dependencies=[Depends(verify_api_auth)])
 def list_keywords(db: sqlite3.Connection = Depends(get_db)):

@@ -95,12 +95,20 @@ POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|story_fbid=)(\d+)")
 # --------------------------------------------------------------------
 
 LOG_BUFFER = []
+LAST_RUN = None
 
 def log(msg: str) -> None:
     now = dt.datetime.utcnow().isoformat() + "+00:00"
     formatted = f"[{now} UTC] {msg}"
     print(formatted, flush=True)
-    LOG_BUFFER.append(formatted)
+    
+    # Truncate for the in-memory web log buffer to keep payload and rendering fast
+    truncated = msg
+    if len(truncated) > 300:
+        truncated = truncated[:300] + "..."
+        
+    formatted_web = f"[{now} UTC] {truncated}"
+    LOG_BUFFER.append(formatted_web)
     if len(LOG_BUFFER) > 100:
         LOG_BUFFER.pop(0)
 
@@ -148,6 +156,17 @@ def init_db():
     )
     conn.commit()
 
+    # Settings schema
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+        """
+    )
+    conn.commit()
+
     # Migration: add group_url column if it doesn't exist (for existing databases)
     try:
         cur.execute("ALTER TABLE posts ADD COLUMN group_url TEXT")
@@ -189,6 +208,27 @@ def init_db():
     return conn
 
 
+def get_setting(conn, key: str, default: str = "") -> str:
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT value FROM settings WHERE key = ?", (key,))
+        row = cur.fetchone()
+        return row[0] if row else default
+    except sqlite3.Error:
+        return default
+
+def set_setting(conn, key: str, value: str):
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (key, value)
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error saving setting {key}: {e}")
+
+
 # --------------------------------------------------------------------
 # Alerting and Keyword Matching Helpers
 # --------------------------------------------------------------------
@@ -199,28 +239,38 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", ""))
 
-def send_alert(alert_type: str, message: str):
+def send_alert(conn, alert_type: str, message: str):
     """
-    Dispatch an email alert using smtplib.
+    Dispatch an email alert using SMTP parameters from database or environment.
     """
     log(f"🔔 [ALERT] [{alert_type.upper()}] {message}")
     
-    if not SMTP_USER or not SMTP_PASSWORD:
-        log("[alert] SMTP credentials not configured, skipping email dispatch.")
+    # Load settings from DB with env fallback
+    smtp_server = get_setting(conn, "smtp_server", SMTP_SERVER)
+    try:
+        smtp_port = int(get_setting(conn, "smtp_port", str(SMTP_PORT)))
+    except ValueError:
+        smtp_port = SMTP_PORT
+    smtp_user = get_setting(conn, "smtp_user", SMTP_USER)
+    smtp_password = get_setting(conn, "smtp_password", SMTP_PASSWORD)
+    alert_recipient = get_setting(conn, "alert_recipient", ALERT_RECIPIENT)
+
+    if not smtp_user or not smtp_password:
+        log("[alert] SMTP credentials (user/password) not configured, skipping email dispatch.")
         return
         
     try:
         subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
         msg = MIMEText(message)
         msg['Subject'] = subject
-        msg['From'] = SMTP_USER
-        msg['To'] = ALERT_RECIPIENT
+        msg['From'] = smtp_user
+        msg['To'] = alert_recipient
 
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+        with smtplib.SMTP(smtp_server, smtp_port) as server:
             server.starttls()
-            server.login(SMTP_USER, SMTP_PASSWORD)
-            server.sendmail(SMTP_USER, [ALERT_RECIPIENT], msg.as_string())
-        log(f"[alert] Email dispatched successfully to {ALERT_RECIPIENT}")
+            server.login(smtp_user, smtp_password)
+            server.sendmail(smtp_user, [alert_recipient], msg.as_string())
+        log(f"[alert] Email dispatched successfully to {alert_recipient}")
     except Exception as e:
         log(f"[alert] Failed to send email alert: {e}")
 
@@ -946,6 +996,7 @@ def save_posts(conn, posts, db_keywords):
         if matched_keyword:
             alert_sent = 1
             send_alert(
+                conn,
                 "keyword_match",
                 f"Keyword '{matched_keyword}' matched in post by {author}: '{body[:100]}...' - Link: {url}"
             )
@@ -1090,7 +1141,7 @@ def scrape_once(driver, conn, group_url: str):
     is_ok, reason = check_session_status(driver)
     if not is_ok:
         log(f"[session] WARNING: {reason}")
-        send_alert("session_issue", reason)
+        send_alert(conn, "session_issue", reason)
         return
 
     # Scroll down the feed to trigger lazy-loaded chronological posts
@@ -1173,6 +1224,68 @@ def scrape_once(driver, conn, group_url: str):
     dump_dom_via_js(driver)
 
 
+def cleanup_temp_files():
+    """
+    Remove temporary Chrome profiles and files in /tmp to prevent disk space exhaustion.
+    """
+    import shutil
+    import tempfile
+    
+    tmp_dir = tempfile.gettempdir()
+    log(f"[cleanup] Starting temporary files cleanup in {tmp_dir}")
+    try:
+        now = time.time()
+        count_files = 0
+        count_dirs = 0
+        for item in os.listdir(tmp_dir):
+            item_path = os.path.join(tmp_dir, item)
+            
+            # Check if it looks like a selenium/chrome temp directory or file
+            is_chrome_temp = (
+                item.startswith("com.google.Chrome") or
+                item.startswith(".org.chromium") or
+                item.startswith("chromedriver_") or
+                "fb_dom_dump" in item
+            )
+            
+            if is_chrome_temp:
+                try:
+                    mtime = os.path.getmtime(item_path)
+                    # Delete files/dirs older than 15 minutes
+                    if now - mtime > 900:
+                        if os.path.isdir(item_path):
+                            shutil.rmtree(item_path)
+                            count_dirs += 1
+                        else:
+                            os.remove(item_path)
+                            count_files += 1
+                except Exception:
+                    pass
+        log(f"[cleanup] Cleaned up {count_dirs} directories and {count_files} files in {tmp_dir}")
+    except Exception as e:
+        log(f"[cleanup] Error during temporary files cleanup: {e}")
+
+
+def prune_old_posts(conn):
+    """
+    Prune unmatched posts older than 30 days from the database to keep it compact.
+    """
+    cur = conn.cursor()
+    try:
+        thirty_days_ago = (dt.datetime.utcnow() - dt.timedelta(days=30)).isoformat()
+        cur.execute(
+            "DELETE FROM posts WHERE created_at < ? AND matched_keyword IS NULL",
+            (thirty_days_ago,)
+        )
+        deleted = cur.rowcount
+        if deleted > 0:
+            log(f"[db] Pruned {deleted} unmatched posts older than 30 days")
+            cur.execute("VACUUM")
+        conn.commit()
+    except Exception as e:
+        log(f"[db] Error pruning old posts: {e}")
+
+
 # --------------------------------------------------------------------
 # Main loop
 # --------------------------------------------------------------------
@@ -1195,7 +1308,12 @@ def main_loop():
 
     while True:
         cycle_start = dt.datetime.utcnow().isoformat() + "+00:00"
+        global LAST_RUN
+        LAST_RUN = cycle_start
         log(f"[main] === New cycle at {cycle_start} UTC ===")
+
+        # Clean up temp directories in /tmp to prevent disk space leaks
+        cleanup_temp_files()
 
         try:
             # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
@@ -1214,6 +1332,9 @@ def main_loop():
                 # Small delay between groups
                 if len(TARGET_URLS) > 1:
                     time.sleep(random.uniform(2, 5))
+            
+            # Prune old posts from DB to prevent SQLite database growth
+            prune_old_posts(conn)
                     
         except Exception as e:
             log(f"[main] Error during cycle: {e}")
