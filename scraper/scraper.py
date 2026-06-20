@@ -64,6 +64,13 @@ MOBILE_USER_AGENT = os.getenv(
     "Chrome/129.0.0.0 Mobile Safari/537.36",
 )
 
+# Initialize Honeybadger
+honeybadger_key = os.getenv("HONEYBADGER_API_KEY")
+if honeybadger_key:
+    from honeybadger import honeybadger
+    honeybadger.configure(api_key=honeybadger_key.strip("'\""))
+
+
 KEYWORDS = [
     k.strip().lower()
     for k in os.getenv("KEYWORDS", "").split(",")
@@ -1761,22 +1768,25 @@ def cleanup_temp_files():
 
 def prune_old_posts(conn):
     """
-    Prune unmatched posts older than 30 days from the database to keep it compact.
+    Prune unmatched posts older than 3 days from the database to keep it compact.
     """
     cur = conn.cursor()
     try:
-        thirty_days_ago = (dt.datetime.utcnow() - dt.timedelta(days=30)).isoformat()
+        three_days_ago = (dt.datetime.utcnow() - dt.timedelta(days=3)).isoformat()
         cur.execute(
             "DELETE FROM posts WHERE created_at < ? AND matched_keyword IS NULL",
-            (thirty_days_ago,)
+            (three_days_ago,)
         )
         deleted = cur.rowcount
         if deleted > 0:
-            log(f"[db] Pruned {deleted} unmatched posts older than 30 days")
+            log(f"[db] Pruned {deleted} unmatched posts older than 3 days")
             cur.execute("VACUUM")
         conn.commit()
     except Exception as e:
         log(f"[db] Error pruning old posts: {e}")
+        from honeybadger import honeybadger
+        honeybadger.notify(e)
+
 
 
 def check_post_link_validity(driver, url: str) -> bool:
@@ -1897,6 +1907,9 @@ def main_loop():
                         scrape_once(driver, conn, group_id, group_name, group_url)
                     except Exception as e:
                         log(f"[main] Error scraping group '{group_name}': {e}")
+                        if honeybadger_key:
+                            from honeybadger import honeybadger
+                            honeybadger.notify(e)
                         # Continue with next group even if one fails
                         continue
                     
@@ -1909,12 +1922,19 @@ def main_loop():
                         verify_matched_links_validity(driver, conn)
                     except Exception as e:
                         log(f"[main] Error checking link validity: {e}")
+                        if honeybadger_key:
+                            from honeybadger import honeybadger
+                            honeybadger.notify(e)
             
             # Prune old posts from DB to prevent SQLite database growth
             prune_old_posts(conn)
                     
         except Exception as e:
             log(f"[main] Error during cycle: {e}")
+            if honeybadger_key:
+                from honeybadger import honeybadger
+                honeybadger.notify(e)
+
         finally:
             # Guarantee the browser is closed after every cycle
             if driver is not None:

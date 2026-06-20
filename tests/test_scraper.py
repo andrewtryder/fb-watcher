@@ -219,3 +219,50 @@ def test_signature_db_migration(tmp_path):
         migrated_conn.close()
 
 
+def test_prune_old_posts_3_days(tmp_path):
+    import sqlite3
+    import datetime as dt
+    from scraper.scraper import prune_old_posts
+    
+    db_file = tmp_path / "test_pruning.db"
+    conn = sqlite3.connect(str(db_file))
+    cur = conn.cursor()
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at   TEXT NOT NULL,
+            matched_keyword TEXT
+        )
+        """
+    )
+    
+    # Insert posts with different created_at values
+    now = dt.datetime.utcnow()
+    two_days_ago = (now - dt.timedelta(days=2)).isoformat()
+    four_days_ago = (now - dt.timedelta(days=4)).isoformat()
+    
+    # 1. Unmatched post 2 days ago (keep)
+    cur.execute("INSERT INTO posts (created_at, matched_keyword) VALUES (?, ?)", (two_days_ago, None))
+    # 2. Unmatched post 4 days ago (delete)
+    cur.execute("INSERT INTO posts (created_at, matched_keyword) VALUES (?, ?)", (four_days_ago, None))
+    # 3. Matched post 4 days ago (keep)
+    cur.execute("INSERT INTO posts (created_at, matched_keyword) VALUES (?, ?)", (four_days_ago, "plant"))
+    
+    conn.commit()
+    
+    # Run pruning
+    prune_old_posts(conn)
+    
+    cur.execute("SELECT id, created_at, matched_keyword FROM posts ORDER BY id")
+    rows = cur.fetchall()
+    
+    # Check that post 2 was deleted, but 1 and 3 are kept
+    assert len(rows) == 2
+    assert rows[0][1] == two_days_ago
+    assert rows[1][2] == "plant"
+    
+    conn.close()
+
+
+

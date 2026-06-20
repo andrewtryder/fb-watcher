@@ -23,6 +23,24 @@ import scraper.scraper as scr
 
 app = FastAPI(title="Facebook Watcher Control Center")
 
+# Initialize Honeybadger
+honeybadger_key = os.getenv("HONEYBADGER_API_KEY")
+if honeybadger_key:
+    from honeybadger import honeybadger
+    honeybadger.configure(api_key=honeybadger_key.strip("'\""))
+
+    @app.exception_handler(Exception)
+    async def global_exception_handler(request: Request, exc: Exception):
+        # Don't report standard HTTPExceptions (like validation/not found)
+        if not isinstance(exc, HTTPException):
+            honeybadger.notify(exc)
+        
+        from fastapi.responses import JSONResponse
+        status_code = exc.status_code if isinstance(exc, HTTPException) else 500
+        detail = exc.detail if isinstance(exc, HTTPException) else "Internal Server Error"
+        return JSONResponse(status_code=status_code, content={"detail": detail})
+
+
 # Configuration
 DB_PATH = os.getenv("DB_PATH", "data/posts.db")
 WEB_PASSWORD = os.getenv("WEB_PASSWORD", "watcher123")

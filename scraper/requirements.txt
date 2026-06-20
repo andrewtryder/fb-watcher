@@ -8,6 +8,8 @@ python-multipart
 Pillow
 google-cloud-vision
 requests
+honeybadger
+
 
 
 
