@@ -1548,7 +1548,69 @@ def save_cookies_after_login(driver):
         log(f"[login] Failed to save cookies after login: {e}")
 
 
+def dismiss_continue_as_dialog(driver) -> bool:
+    """
+    Handle the 'Continue as [Name]' modal that Facebook shows when the
+    session is partially valid but needs identity confirmation.
+
+    This dialog appears as a role=dialog overlay on the group feed URL —
+    the URL stays on the group page but a modal blocks all content.
+    Clicking 'Continue' resumes the session without needing full re-login.
+
+    Returns True if the dialog was found and Continue was clicked.
+    """
+    try:
+        dialogs = driver.find_elements(By.CSS_SELECTOR, "[role='dialog']")
+        for dialog in dialogs:
+            dialog_text = (dialog.text or "").lower()
+            if "continue as" not in dialog_text and "log into another account" not in dialog_text:
+                continue
+
+            log(f"[login] Found 'Continue as' dialog. Attempting to click Continue...")
+            dump_screenshot_for_debug(driver, "/tmp/fb_continue_dialog.png")
+
+            # Try to click the primary Continue button inside the dialog
+            # Avoid clicking 'Log into another account', 'Create new account', or the X close button
+            skip_texts = {"x", "log into another account", "create new account", ""}
+            for sel in ["button", "a[role='button']"]:
+                try:
+                    buttons = dialog.find_elements(By.CSS_SELECTOR, sel)
+                    for btn in buttons:
+                        btn_text = (btn.text or "").strip()
+                        if btn_text.lower() not in skip_texts:
+                            log(f"[login] Clicking dialog button: '{btn_text}'")
+                            btn.click()
+                            time.sleep(random.uniform(3, 5))
+                            log(f"[login] Clicked Continue. Current URL: {driver.current_url}")
+                            return True
+                except Exception:
+                    continue
+
+            # Fallback: XPATH search for any element with text 'continue'
+            try:
+                continues = driver.find_elements(
+                    By.XPATH,
+                    "//*[contains(translate(normalize-space(text()),"
+                    " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'continue')]"
+                    "[not(contains(translate(normalize-space(text()),"
+                    " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'another'))]"
+                )
+                if continues:
+                    log(f"[login] Clicking fallback continue element: '{continues[0].text}'")
+                    continues[0].click()
+                    time.sleep(random.uniform(3, 5))
+                    return True
+            except Exception:
+                pass
+
+    except Exception as e:
+        log(f"[login] Error trying to dismiss Continue dialog: {e}")
+
+    return False
+
+
 def attempt_auto_login(driver, conn=None):
+
     """
     Attempt to automatically log in to Facebook when the session has expired.
     Uses FB_EMAIL and FB_PASSWORD environment variables.
@@ -1745,13 +1807,32 @@ def check_session_status(driver) -> tuple[bool, str]:
         except Exception:
             pass
 
+        # Check for the "Continue as [Name]" modal dialog (session identity confirmation)
+        # This appears as a role=dialog overlay even when URL is still the group feed.
+        try:
+            dialogs = driver.find_elements(By.CSS_SELECTOR, "[role='dialog']")
+            for dialog in dialogs:
+                dialog_text = (dialog.text or "").lower()
+                if "continue as" in dialog_text or "log into another account" in dialog_text:
+                    return False, f"'Continue as' identity dialog detected on page."
+        except Exception:
+            pass
+
         # Check for standard captcha elements or headers
         page_text = driver.find_element(By.TAG_NAME, "body").text.lower()
         if "captcha" in page_text or "confirm your identity" in page_text or "prove you're not a robot" in page_text:
             return False, "CAPTCHA / Identity Verification detected on page."
 
-        # Check for "log in" / "continue" interstitial text
-        login_phrases = ["log in to continue", "log into facebook", "enter your password", "continue to log in"]
+        # Check for "log in" / "continue" interstitial text (shown behind dialogs too)
+        login_phrases = [
+            "log in to continue",
+            "log into facebook",
+            "enter your password",
+            "continue to log in",
+            "log in to see posts",
+            "log in to join the conversation",
+            "see more from",  # 'See more from [Group Name] Log in to see posts'
+        ]
         for phrase in login_phrases:
             if phrase in page_text:
                 return False, f"Login interstitial detected: '{phrase}' found on page."
@@ -1809,28 +1890,46 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     global SESSION_STATUS
     if not is_ok:
         log(f"[session] WARNING: {reason}")
-        if FB_EMAIL and FB_PASSWORD:
-            log("[session] Session expired. Attempting auto re-login...")
-            success = attempt_auto_login(driver, conn)
-            if success:
+
+        # Step 1: Try to dismiss the 'Continue as [Name]' soft-auth dialog first.
+        # This is cheaper than a full re-login and handles the most common case
+        # where Facebook just wants you to click Continue to re-confirm identity.
+        dialog_dismissed = dismiss_continue_as_dialog(driver)
+        if dialog_dismissed:
+            log("[session] Continue dialog dismissed. Re-checking session status...")
+            time.sleep(random.uniform(2, 4))
+            is_ok, reason = check_session_status(driver)
+            if is_ok:
                 SESSION_STATUS = "OK"
-                # Re-navigate to the group feed after login
-                ensure_on_group_feed(driver, group_url)
-                is_ok2, reason2 = check_session_status(driver)
-                if not is_ok2:
-                    SESSION_STATUS = reason2
-                    log(f"[session] Still not OK after re-login: {reason2}")
+                log("[session] Session restored after dismissing Continue dialog.")
+            else:
+                log(f"[session] Still not OK after dismissing dialog: {reason}. Will attempt full re-login.")
+
+        # Step 2: If still not OK, attempt full credential re-login
+        if not is_ok:
+            if FB_EMAIL and FB_PASSWORD:
+                log("[session] Attempting full credential re-login...")
+                success = attempt_auto_login(driver, conn)
+                if success:
+                    SESSION_STATUS = "OK"
+                    # Re-navigate to the group feed after login
+                    ensure_on_group_feed(driver, group_url)
+                    is_ok2, reason2 = check_session_status(driver)
+                    if not is_ok2:
+                        SESSION_STATUS = reason2
+                        log(f"[session] Still not OK after re-login: {reason2}")
+                        return
+                else:
+                    SESSION_STATUS = reason
                     return
             else:
                 SESSION_STATUS = reason
+                log("[session] No FB_EMAIL/FB_PASSWORD configured. Cannot auto re-login.")
+                send_alert(conn, "session_issue", reason, subject_prefix=group_name)
                 return
-        else:
-            SESSION_STATUS = reason
-            log("[session] No FB_EMAIL/FB_PASSWORD configured. Cannot auto re-login.")
-            send_alert(conn, "session_issue", reason, subject_prefix=group_name)
-            return
     else:
         SESSION_STATUS = "OK"
+
 
     # Scroll down the feed to trigger lazy-loaded chronological posts
     scroll_feed(driver, count=8, delay=2.5)
