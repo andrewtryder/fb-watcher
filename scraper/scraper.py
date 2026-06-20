@@ -1748,6 +1748,7 @@ def attempt_auto_login(driver, conn=None):
             except Exception as e:
                 log(f"[login] Could not click login button or submit form: {e}")
                 dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+                dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
                 return False
 
         # Wait for navigation away from login page
