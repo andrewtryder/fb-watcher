@@ -1551,6 +1551,12 @@ def dump_dom_via_js(driver, path="/tmp/fb_dom_dump.html"):
         with open(path, "w", encoding="utf-8") as f:
             f.write(html)
         log(f"[debug] Wrote JS DOM dump to {path}")
+        if path != "/tmp/fb_dom_dump.html":
+            try:
+                with open("/tmp/fb_dom_dump.html", "w", encoding="utf-8") as f:
+                    f.write(html)
+            except Exception:
+                pass
     except Exception as e:
         log(f"[debug] Failed to dump DOM: {e}")
 
@@ -1561,6 +1567,12 @@ def dump_screenshot_for_debug(driver, path="/tmp/fb_last_page.png"):
         with open(path, "wb") as f:
             f.write(png)
         log(f"[debug] Wrote viewport screenshot to {path}")
+        if path != "/tmp/fb_last_page.png":
+            try:
+                with open("/tmp/fb_last_page.png", "wb") as f:
+                    f.write(png)
+            except Exception:
+                pass
     except Exception as e:
         log(f"[debug] Failed to dump screenshot: {e}")
 
@@ -1721,7 +1733,8 @@ def attempt_auto_login(driver, conn=None):
                 login_clicked = True
                 log(f"[login] Clicked login button via: {selector}")
                 break
-            except (NoSuchElementException, StaleElementReferenceException):
+            except Exception as click_err:
+                log(f"[login] Selector '{selector}' failed or was not interactable: {click_err}")
                 continue
 
         if not login_clicked:
