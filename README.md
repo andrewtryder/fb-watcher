@@ -28,6 +28,18 @@ python3 -m venv .venv
 make install
 ```
 
+### 3. Editor Setup (Resolving IDE Import Errors)
+
+If your editor displays import errors (red squiggly lines) for packages like `PIL` (Pillow), `selenium`, or `fastapi`:
+- **VS Code:**
+  1. Open the Command Palette (`Cmd+Shift+P` on macOS / `Ctrl+Shift+P` on Windows/Linux).
+  2. Select **Python: Select Interpreter**.
+  3. Select the interpreter path pointing to your local virtual environment: `./.venv/bin/python`.
+- **PyCharm:**
+  1. Open **Settings/Preferences** -> **Project** -> **Python Interpreter**.
+  2. Select **Add Interpreter...** -> **Add Local Interpreter...**
+  3. Choose **Existing Environment** and set the path to the executable inside `.venv/bin/python`.
+
 Configure your environment variables by copying `.env` (or modifying the existing one):
 
 ```env
