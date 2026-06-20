@@ -13,6 +13,7 @@ chrome-profile/
 chrome-profile.tar.gz
 selenium-profile/
 data/
+cookies.json
 *.db
 *.log
 fb_dom_dump*.html

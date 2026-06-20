@@ -512,6 +512,37 @@ def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4)
                 log(f"[driver] Could not read navigator.userAgent: {e}")
 
             log(f"[driver] Connected, session id={driver.session_id}")
+
+            # Ingest cookies from cookies.json if present
+            parent_dir = os.path.dirname(os.path.abspath(CHROME_PROFILE_PATH)) if CHROME_PROFILE_PATH else "."
+            cookies_json_path = os.path.join(parent_dir, "cookies.json")
+            if os.path.exists(cookies_json_path):
+                log(f"[driver] Found cookies.json at {cookies_json_path}. Injecting cookies...")
+                try:
+                    # Selenium requires being on the target domain before adding cookies
+                    driver.get("https://m.facebook.com/")
+                    time.sleep(2)
+                    with open(cookies_json_path) as f:
+                        cookies_list = json.load(f)
+                    
+                    for cookie in cookies_list:
+                        cleaned_cookie = {
+                            'name': cookie['name'],
+                            'value': cookie['value'],
+                            'domain': cookie.get('domain', '.facebook.com'),
+                            'path': cookie.get('path', '/'),
+                            'secure': cookie.get('secure', True),
+                        }
+                        if 'expiry' in cookie:
+                            cleaned_cookie['expiry'] = int(cookie['expiry'])
+                        try:
+                            driver.add_cookie(cleaned_cookie)
+                        except Exception as ce:
+                            log(f"[driver]   Failed to add cookie {cookie['name']}: {ce}")
+                    log(f"[driver] Successfully injected {len(cookies_list)} cookies.")
+                except Exception as ex:
+                    log(f"[driver] Failed to inject cookies from json: {ex}")
+
             return driver
         except Exception as e:
             last_exc = e
