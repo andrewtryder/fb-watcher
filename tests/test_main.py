@@ -66,6 +66,9 @@ def test_unauthenticated_api(client):
     assert client.get("/api/groups").status_code == 401
     assert client.get("/api/keywords").status_code == 401
     assert client.get("/api/settings").status_code == 401
+    assert client.get("/api/debug/dom").status_code == 401
+    assert client.get("/api/debug/screenshot").status_code == 401
+
 
 def test_auth_login_flow(client):
     # Wrong password
@@ -159,3 +162,41 @@ def test_posts_and_screenshots(client, auth_cookie):
     # 404 for invalid screenshot
     resp_screenshot = client.get("/api/posts/99999/screenshot", cookies=cookies)
     assert resp_screenshot.status_code == 404
+
+
+def test_debug_endpoints(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    
+    # Ensure 404 when file does not exist
+    dom_path = "/tmp/fb_dom_dump.html"
+    scr_path = "/tmp/fb_last_page.png"
+    
+    if os.path.exists(dom_path):
+        os.remove(dom_path)
+    if os.path.exists(scr_path):
+        os.remove(scr_path)
+        
+    assert client.get("/api/debug/dom", cookies=cookies).status_code == 404
+    assert client.get("/api/debug/screenshot", cookies=cookies).status_code == 404
+    
+    # Write mock files and verify content
+    with open(dom_path, "w", encoding="utf-8") as f:
+        f.write("<html>Mock DOM</html>")
+        
+    with open(scr_path, "wb") as f:
+        f.write(b"Mock Screenshot Data")
+        
+    resp_dom = client.get("/api/debug/dom", cookies=cookies)
+    assert resp_dom.status_code == 200
+    assert resp_dom.text == "<html>Mock DOM</html>"
+    
+    resp_scr = client.get("/api/debug/screenshot", cookies=cookies)
+    assert resp_scr.status_code == 200
+    assert resp_scr.content == b"Mock Screenshot Data"
+    
+    # Cleanup
+    if os.path.exists(dom_path):
+        os.remove(dom_path)
+    if os.path.exists(scr_path):
+        os.remove(scr_path)
+

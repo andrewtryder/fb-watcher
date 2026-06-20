@@ -1517,6 +1517,17 @@ def dump_dom_via_js(driver, path="/tmp/fb_dom_dump.html"):
         log(f"[debug] Failed to dump DOM: {e}")
 
 
+def dump_screenshot_for_debug(driver, path="/tmp/fb_last_page.png"):
+    try:
+        png = driver.get_screenshot_as_png()
+        with open(path, "wb") as f:
+            f.write(png)
+        log(f"[debug] Wrote viewport screenshot to {path}")
+    except Exception as e:
+        log(f"[debug] Failed to dump screenshot: {e}")
+
+
+
 # --------------------------------------------------------------------
 # One scrape cycle
 # --------------------------------------------------------------------
@@ -1722,6 +1733,8 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
 
     # Optional: dump DOM for debugging
     dump_dom_via_js(driver)
+    dump_screenshot_for_debug(driver)
+
 
 
 def cleanup_temp_files():

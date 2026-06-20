@@ -372,6 +372,27 @@ def get_post_screenshot(post_id: int, db: sqlite3.Connection = Depends(get_db)):
         raise HTTPException(status_code=500, detail="Invalid screenshot data")
 
 
+@app.get("/api/debug/dom", dependencies=[Depends(verify_api_auth)])
+def get_debug_dom():
+    path = "/tmp/fb_dom_dump.html"
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="DOM dump not found")
+    with open(path, "r", encoding="utf-8") as f:
+        html = f.read()
+    return HTMLResponse(content=html)
+
+
+@app.get("/api/debug/screenshot", dependencies=[Depends(verify_api_auth)])
+def get_debug_screenshot():
+    path = "/tmp/fb_last_page.png"
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Debug screenshot not found")
+    with open(path, "rb") as f:
+        img_bytes = f.read()
+    return Response(content=img_bytes, media_type="image/png")
+
+
+
 if __name__ == "__main__":
     import uvicorn
     # Bind to 0.0.0.0 for external docker/VPS routing compatibility
