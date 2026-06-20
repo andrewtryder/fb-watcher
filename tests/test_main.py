@@ -1,0 +1,148 @@
+import os
+import tempfile
+import pytest
+from fastapi.testclient import TestClient
+
+# Configure environment variables for testing before importing main
+TEMP_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+TEMP_DB_PATH = TEMP_DB.name
+TEMP_DB.close()
+
+os.environ["DB_PATH"] = TEMP_DB_PATH
+os.environ["WEB_PASSWORD"] = "testpassword"
+os.environ["TARGET_URLS"] = ""
+os.environ["TARGET_URL"] = ""
+
+from main import app, get_db, canonicalize_group_url
+
+@pytest.fixture(scope="module")
+def client():
+    # Force DB initialization for testing
+    import scraper.scraper as scr
+    scr.TARGET_URLS = []
+    scr.DB_PATH = TEMP_DB_PATH
+    scr.init_db()
+    
+    # Clean up any seeded groups/keywords to start fresh
+    import sqlite3
+    conn = sqlite3.connect(TEMP_DB_PATH)
+    conn.execute("DELETE FROM keywords")
+    conn.execute("DELETE FROM groups")
+    conn.commit()
+    conn.close()
+    
+    with TestClient(app) as c:
+        yield c
+        
+    # Cleanup temp db after test execution
+    if os.path.exists(TEMP_DB_PATH):
+        try:
+            os.remove(TEMP_DB_PATH)
+        except OSError:
+            pass
+
+@pytest.fixture
+def auth_cookie(client):
+    # Log in to get session cookie
+    response = client.post("/login", data={"password": "testpassword"}, follow_redirects=False)
+    assert response.status_code == 303
+    return response.cookies.get("session_token")
+
+def test_canonicalize_group_url():
+    # Valid facebook urls
+    assert canonicalize_group_url("https://www.facebook.com/groups/123456/") == "https://m.facebook.com/groups/123456/"
+    assert canonicalize_group_url("facebook.com/groups/abc?ref=share") == "https://m.facebook.com/groups/abc?ref=share"
+    assert canonicalize_group_url("http://m.facebook.com/groups/foo-bar") == "https://m.facebook.com/groups/foo-bar"
+    
+    # Invalid URLs
+    with pytest.raises(ValueError):
+        canonicalize_group_url("https://google.com")
+    with pytest.raises(ValueError):
+        canonicalize_group_url("https://www.facebook.com/somepage")
+
+def test_unauthenticated_api(client):
+    # API endpoints should fail without authorization
+    assert client.get("/api/status").status_code == 401
+    assert client.get("/api/groups").status_code == 401
+    assert client.get("/api/keywords").status_code == 401
+    assert client.get("/api/settings").status_code == 401
+
+def test_auth_login_flow(client):
+    # Wrong password
+    response = client.post("/login", data={"password": "wrongpassword"})
+    assert response.status_code == 200
+    assert "Invalid Password" in response.text
+    
+    # Correct password redirect
+    response = client.post("/login", data={"password": "testpassword"}, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+def test_group_crud(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    
+    # Add a group
+    add_response = client.post("/api/groups", data={
+        "name": "Test Neighborhood Group",
+        "url": "https://www.facebook.com/groups/testneighborhood/?ref=share"
+    }, cookies=cookies)
+    assert add_response.status_code == 200
+    assert add_response.json()["status"] == "success"
+    assert add_response.json()["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share"
+    
+    # Get group list
+    list_response = client.get("/api/groups", cookies=cookies)
+    assert list_response.status_code == 200
+    groups = list_response.json()
+    assert len(groups) == 1
+    assert groups[0]["name"] == "Test Neighborhood Group"
+    assert groups[0]["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share"
+    group_id = groups[0]["id"]
+    
+    # Add a keyword to this group
+    add_kw = client.post("/api/keywords", data={
+        "word": "baby clothes",
+        "group_id": group_id
+    }, cookies=cookies)
+    assert add_kw.status_code == 200
+    assert add_kw.json()["status"] == "success"
+    
+    # List keywords
+    kw_list = client.get("/api/keywords", cookies=cookies)
+    assert kw_list.status_code == 200
+    kws = kw_list.json()
+    assert len(kws) == 1
+    assert kws[0]["word"] == "baby clothes"
+    assert kws[0]["group_id"] == group_id
+    kw_id = kws[0]["id"]
+    
+    # Delete keyword
+    del_kw = client.delete(f"/api/keywords/{kw_id}", cookies=cookies)
+    assert del_kw.status_code == 200
+    
+    # Delete group
+    del_group = client.delete(f"/api/groups/{group_id}", cookies=cookies)
+    assert del_group.status_code == 200
+    
+    # Verify group is deleted
+    list_response2 = client.get("/api/groups", cookies=cookies)
+    assert len(list_response2.json()) == 0
+
+def test_settings_api(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    
+    # Save settings
+    save_resp = client.post("/api/settings", data={
+        "smtp_user": "test@gmail.com",
+        "alert_recipient": "recv@gmail.com",
+        "smtp_password": "mysecretpassword"
+    }, cookies=cookies)
+    assert save_resp.status_code == 200
+    
+    # Get settings
+    get_resp = client.get("/api/settings", cookies=cookies)
+    assert get_resp.status_code == 200
+    settings = get_resp.json()
+    assert settings["smtp_user"] == "test@gmail.com"
+    assert settings["alert_recipient"] == "recv@gmail.com"
+    assert settings["has_password"] is True
