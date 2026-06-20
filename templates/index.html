@@ -1,1013 +1,853 @@
 <!DOCTYPE html>
-<html lang="en">
+<html class="dark" lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>FB Watcher - Control Center</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <meta charset="utf-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Watcher Panel</title>
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
+    <script id="tailwind-config">
+        tailwind.config = {
+          darkMode: "class",
+          theme: {
+            extend: {
+              "colors": {
+                      "secondary-container": "#4a4949",
+                      "on-secondary-fixed": "#1c1b1b",
+                      "tertiary-fixed-dim": "#c8c6c5",
+                      "on-tertiary-fixed": "#1b1b1c",
+                      "primary-fixed-dim": "#d2bbff",
+                      "surface": "#12131a",
+                      "primary-fixed": "#eaddff",
+                      "surface-variant": "#33343c",
+                      "on-secondary": "#313030",
+                      "surface-bright": "#383940",
+                      "error-container": "#93000a",
+                      "secondary-fixed-dim": "#c8c6c5",
+                      "tertiary": "#c8c6c5",
+                      "on-surface-variant": "#ccc3d8",
+                      "secondary-fixed": "#e5e2e1",
+                      "surface-dim": "#12131a",
+                      "surface-container-highest": "#33343c",
+                      "tertiary-container": "#676666",
+                      "primary": "#d2bbff",
+                      "surface-tint": "#d2bbff",
+                      "on-tertiary": "#303030",
+                      "on-tertiary-container": "#e7e5e4",
+                      "on-primary-container": "#ede0ff",
+                      "on-background": "#e2e1eb",
+                      "on-secondary-container": "#bab8b7",
+                      "on-error-container": "#ffdad6",
+                      "background": "#12131a",
+                      "surface-container-low": "#1a1b22",
+                      "surface-container-high": "#282a31",
+                      "on-error": "#690005",
+                      "on-secondary-fixed-variant": "#474646",
+                      "on-tertiary-fixed-variant": "#474746",
+                      "on-primary-fixed": "#25005a",
+                      "error": "#ffb4ab",
+                      "on-primary-fixed-variant": "#5a00c6",
+                      "surface-container-lowest": "#0c0e14",
+                      "tertiary-fixed": "#e5e2e1",
+                      "on-surface": "#e2e1eb",
+                      "surface-container": "#1e1f26",
+                      "secondary": "#c8c6c5",
+                      "on-primary": "#3f008e",
+                      "outline-variant": "#4a4455",
+                      "inverse-surface": "#e2e1eb",
+                      "inverse-on-surface": "#2f3037",
+                      "inverse-primary": "#732ee4",
+                      "outline": "#958da1",
+                      "primary-container": "#7c3aed"
+              },
+              "borderRadius": {
+                      "DEFAULT": "0.125rem",
+                      "lg": "0.25rem",
+                      "xl": "0.5rem",
+                      "full": "0.75rem"
+              },
+              "spacing": {
+                      "container-padding": "32px",
+                      "sidebar-width": "240px",
+                      "stack-md": "16px",
+                      "base": "4px",
+                      "gutter": "16px",
+                      "stack-lg": "32px",
+                      "stack-sm": "8px"
+              },
+              "fontFamily": {
+                      "label-md": [
+                              "JetBrains Mono"
+                      ],
+                      "headline-lg": [
+                              "Geist"
+                      ],
+                      "headline-md": [
+                              "Geist"
+                      ],
+                      "body-md": [
+                              "Geist"
+                      ],
+                      "code": [
+                              "JetBrains Mono"
+                      ],
+                      "headline-sm": [
+                              "Geist"
+                      ],
+                      "body-lg": [
+                              "Geist"
+                      ]
+              },
+              "fontSize": {
+                      "label-md": [
+                              "12px",
+                              {
+                                      "lineHeight": "16px",
+                                      "letterSpacing": "0.02em",
+                                      "fontWeight": "500"
+                              }
+                      ],
+                      "headline-lg": [
+                              "32px",
+                              {
+                                      "lineHeight": "40px",
+                                      "letterSpacing": "-0.02em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "headline-md": [
+                              "24px",
+                              {
+                                      "lineHeight": "32px",
+                                      "letterSpacing": "-0.01em",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "body-md": [
+                              "14px",
+                              {
+                                      "lineHeight": "20px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "code": [
+                              "13px",
+                              {
+                                      "lineHeight": "20px",
+                                      "fontWeight": "400"
+                              }
+                      ],
+                      "headline-sm": [
+                              "18px",
+                              {
+                                      "lineHeight": "24px",
+                                      "fontWeight": "600"
+                              }
+                      ],
+                      "body-lg": [
+                              "16px",
+                              {
+                                      "lineHeight": "24px",
+                                      "fontWeight": "400"
+                              }
+                      ]
+              }
+            },
+          },
+        }
+    </script>
     <style>
-        :root {
-            --bg-color: hsl(222, 47%, 6%);
-            --card-bg: hsla(222, 47%, 12%, 0.7);
-            --card-hover: hsla(222, 47%, 16%, 0.85);
-            --border-color: hsla(210, 100%, 56%, 0.15);
-            --primary-accent: hsl(210, 100%, 56%);
-            --primary-accent-hover: hsl(210, 100%, 66%);
-            --accent-success: hsl(145, 80%, 45%);
-            --accent-warning: hsl(40, 100%, 55%);
-            --accent-error: hsl(0, 100%, 60%);
-            --text-color: hsl(210, 40%, 96%);
-            --text-muted: hsl(210, 15%, 70%);
-            --terminal-bg: hsl(222, 50%, 4%);
-        }
-
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-            font-family: 'Outfit', sans-serif;
-            -webkit-font-smoothing: antialiased;
-        }
-
         body {
-            background-color: var(--bg-color);
-            background-image: 
-                radial-gradient(at 0% 0%, hsla(210, 100%, 56%, 0.06) 0px, transparent 50%),
-                radial-gradient(at 100% 100%, hsla(270, 100%, 56%, 0.06) 0px, transparent 50%);
-            color: var(--text-color);
-            min-height: 100vh;
-            padding-bottom: 80px; /* Safe space for mobile bottom tabs */
+            background-color: theme('colors.background');
+            color: theme('colors.on-background');
+            font-family: theme('fontFamily.body-md');
         }
-
-        header {
-            background: rgba(12, 20, 36, 0.8);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            border-bottom: 1px solid var(--border-color);
-            padding: 15px 20px;
-            position: sticky;
-            top: 0;
-            z-index: 100;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .header-logo {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            text-decoration: none;
-            color: inherit;
-        }
-
-        .header-logo span {
-            font-size: 1.5rem;
-            text-shadow: 0 0 10px rgba(30, 144, 255, 0.4);
-        }
-
-        .header-logo h1 {
-            font-size: 1.25rem;
-            font-weight: 800;
-            letter-spacing: -0.5px;
-        }
-
-        .status-badge {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-            background: rgba(46, 204, 113, 0.1);
-            border: 1px solid rgba(46, 204, 113, 0.2);
-            color: var(--accent-success);
-            padding: 6px 12px;
-            border-radius: 20px;
-            font-size: 0.8rem;
-            font-weight: 600;
-            text-transform: uppercase;
-        }
-
-        .status-badge.warning {
-            background: rgba(243, 156, 18, 0.1);
-            border: 1px solid rgba(243, 156, 18, 0.2);
-            color: var(--accent-warning);
-        }
-
-        .status-dot {
+        /* Scrollbar styles */
+        ::-webkit-scrollbar {
             width: 8px;
             height: 8px;
-            border-radius: 50%;
-            background-color: currentColor;
-            animation: pulse-dot 1.5s infinite;
         }
-
-        @keyframes pulse-dot {
-            0%, 100% { opacity: 0.5; }
-            50% { opacity: 1; }
+        ::-webkit-scrollbar-track {
+            background: transparent;
         }
-
-        main {
-            max-width: 800px;
-            margin: 0 auto;
-            padding: 20px;
+        ::-webkit-scrollbar-thumb {
+            background: theme('colors.surface-variant');
+            border-radius: 4px;
         }
-
-        .view-panel {
-            display: none;
-            animation: fadeIn 0.4s ease-out;
-        }
-
-        .view-panel.active {
-            display: block;
-        }
-
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        /* --- Tab Navigation (Bottom Bar for Mobile) --- */
-        .bottom-nav {
-            position: fixed;
-            bottom: 0;
-            left: 0;
-            right: 0;
-            background: rgba(12, 20, 36, 0.95);
-            backdrop-filter: blur(20px);
-            -webkit-backdrop-filter: blur(20px);
-            border-top: 1px solid var(--border-color);
-            display: flex;
-            justify-content: space-around;
-            padding: 10px 0;
-            z-index: 100;
-        }
-
-        .nav-tab {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            gap: 4px;
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: 0.75rem;
-            font-weight: 500;
-            background: none;
-            border: none;
-            cursor: pointer;
-            transition: all 0.3s;
-            flex: 1;
-        }
-
-        .nav-tab.active {
-            color: var(--primary-accent);
-        }
-
-        .nav-tab span.icon {
-            font-size: 1.4rem;
-        }
-
-        /* --- Keywords View CSS --- */
-        .add-kw-form {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 25px;
-        }
-
-        .input-kw {
-            flex: 1;
-            padding: 14px 18px;
-            border-radius: 12px;
-            background: rgba(0, 0, 0, 0.2);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            color: #fff;
-            font-size: 1rem;
-            outline: none;
-            transition: all 0.3s;
-        }
-
-        .input-kw:focus {
-            border-color: var(--primary-accent);
-            box-shadow: 0 0 0 3px rgba(30, 144, 255, 0.25);
-        }
-
-        .btn-add {
-            padding: 0 24px;
-            border-radius: 12px;
-            background: var(--primary-accent);
-            border: none;
-            color: #fff;
-            font-size: 1rem;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.3s;
-        }
-
-        .btn-add:hover {
-            background: var(--primary-accent-hover);
-        }
-
-        .kw-list {
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
-
-        .kw-item {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 16px 20px;
-            background: var(--card-bg);
-            border: 1px solid rgba(255, 255, 255, 0.04);
-            border-radius: 14px;
-            transition: all 0.3s;
-        }
-
-        .kw-item:hover {
-            background: var(--card-hover);
-            border-color: var(--border-color);
-        }
-
-        .kw-name {
-            font-weight: 700;
-            font-size: 1.15rem;
-            letter-spacing: -0.3px;
-        }
-
-        .kw-info {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-        }
-
-        .kw-row {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-        }
-
-        .kw-hits-badge {
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            color: var(--text-muted);
-            padding: 2px 8px;
-            border-radius: 20px;
-            font-size: 0.75rem;
-            font-weight: 600;
-        }
-
-        .kw-hits-badge.active {
-            background: rgba(243, 156, 18, 0.15);
-            border: 1px solid rgba(243, 156, 18, 0.3);
-            color: var(--accent-warning);
-        }
-
-        .kw-meta {
-            color: var(--text-muted);
-            font-size: 0.8rem;
-        }
-
-        .kw-details {
-            margin-top: 8px;
-            border-top: 1px solid rgba(255, 255, 255, 0.05);
-            padding-top: 8px;
-        }
-
-        .kw-details summary {
-            font-size: 0.85rem;
-            color: var(--primary-accent);
-            cursor: pointer;
-            outline: none;
-            user-select: none;
-            transition: color 0.3s;
-        }
-
-        .kw-details summary:hover {
-            color: var(--primary-accent-hover);
-        }
-
-        .kw-hits-list {
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-            margin-top: 8px;
-            padding-left: 8px;
-        }
-
-        .kw-hit-link {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            text-decoration: none;
-            color: var(--text-color);
-            background: rgba(0, 0, 0, 0.15);
-            padding: 8px 12px;
-            border-radius: 6px;
-            font-size: 0.85rem;
-            border: 1px solid rgba(255, 255, 255, 0.02);
-            transition: all 0.2s;
-        }
-
-        .kw-hit-link:hover {
-            background: rgba(255, 255, 255, 0.05);
-            border-color: rgba(255, 255, 255, 0.1);
-            color: var(--primary-accent-hover);
-            transform: translateX(2px);
-        }
-
-        .kw-hit-time {
-            color: var(--text-muted);
-            font-size: 0.75rem;
-        }
-
-        .kw-actions button {
-            background: rgba(255, 59, 48, 0.1);
-            border: 1px solid rgba(255, 59, 48, 0.2);
-            color: var(--accent-error);
-            width: 36px;
-            height: 36px;
-            border-radius: 8px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            cursor: pointer;
-            transition: all 0.3s;
-        }
-
-        .kw-actions button:hover {
-            background: var(--accent-error);
-            color: #fff;
-            transform: scale(1.05);
-        }
-
-        /* --- Posts View CSS --- */
-        .post-card {
-            background: var(--card-bg);
-            border: 1px solid rgba(255, 255, 255, 0.04);
-            border-radius: 18px;
-            padding: 20px;
-            margin-bottom: 20px;
-            transition: all 0.3s;
-            position: relative;
-            overflow: hidden;
-        }
-
-        .post-card:hover {
-            background: var(--card-hover);
-            border-color: var(--border-color);
-        }
-
-        .post-card.matched {
-            border-left: 4px solid var(--accent-warning);
-        }
-
-        .post-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: start;
-            margin-bottom: 12px;
-        }
-
-        .post-author {
-            font-weight: 700;
-            font-size: 1.1rem;
-        }
-
-        .post-time {
-            color: var(--text-muted);
-            font-size: 0.8rem;
-        }
-
-        .post-match-pill {
-            background: rgba(243, 156, 18, 0.15);
-            border: 1px solid rgba(243, 156, 18, 0.3);
-            color: var(--accent-warning);
-            padding: 4px 10px;
-            border-radius: 12px;
-            font-size: 0.75rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            display: inline-block;
-            margin-bottom: 10px;
-        }
-
-        .post-body {
-            font-size: 0.95rem;
-            line-height: 1.5;
-            color: hsl(210, 20%, 90%);
-            margin-bottom: 15px;
-            white-space: pre-wrap;
-        }
-
-        .post-link-btn {
-            display: inline-flex;
-            align-items: center;
-            gap: 8px;
-            text-decoration: none;
-            background: rgba(30, 144, 255, 0.1);
-            border: 1px solid rgba(30, 144, 255, 0.2);
-            color: var(--primary-accent);
-            padding: 8px 16px;
-            border-radius: 8px;
-            font-size: 0.85rem;
-            font-weight: 600;
-            transition: all 0.3s;
-        }
-
-        .post-link-btn:hover {
-            background: var(--primary-accent);
-            color: #fff;
-        }
-
-        .empty-state {
-            text-align: center;
-            padding: 60px 20px;
-            color: var(--text-muted);
-        }
-
-        .empty-state span.icon {
-            font-size: 3rem;
-            margin-bottom: 15px;
-            display: block;
-        }
-
-        /* --- Logs View CSS --- */
-        .terminal-container {
-            background: var(--terminal-bg);
-            border: 1px solid var(--border-color);
-            border-radius: 16px;
-            padding: 20px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.85rem;
-            color: hsl(120, 100%, 75%);
-            max-height: 500px;
-            overflow-y: auto;
-            box-shadow: inset 0 0 15px rgba(0, 0, 0, 0.8);
-        }
-
-        .log-line {
-            margin-bottom: 6px;
-            line-height: 1.4;
-            white-space: pre-wrap;
-            word-break: break-all;
-        }
-
-        /* --- Page titles --- */
-        .section-title {
-            font-size: 1.4rem;
-            font-weight: 800;
-            margin-bottom: 20px;
-            letter-spacing: -0.3px;
-        }
-
-        /* --- Header Status Area --- */
-        .header-status {
-            display: flex;
-            flex-direction: column;
-            align-items: flex-end;
-            gap: 4px;
-        }
-
-        .last-run {
-            font-size: 0.7rem;
-            color: var(--text-muted);
-            font-weight: 500;
-        }
-
-        /* --- Settings View CSS --- */
-        .settings-form {
-            background: var(--card-bg);
-            border: 1px solid rgba(255, 255, 255, 0.04);
-            padding: 24px;
-            border-radius: 16px;
-            display: flex;
-            flex-direction: column;
-            gap: 20px;
-            max-width: 500px;
-            margin: 0 auto;
-        }
-
-        .form-group {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .form-label {
-            font-size: 0.9rem;
-            font-weight: 600;
-            color: var(--text-muted);
-        }
-
-        .input-setting {
-            padding: 12px 16px;
-            border-radius: 10px;
-            background: rgba(0, 0, 0, 0.2);
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            color: #fff;
-            font-size: 1rem;
-            outline: none;
-            transition: all 0.3s;
-        }
-
-        .input-setting:focus {
-            border-color: var(--primary-accent);
-            box-shadow: 0 0 0 3px rgba(30, 144, 255, 0.25);
-        }
-
-        .input-hint {
-            font-size: 0.75rem;
-            color: var(--text-muted);
-            margin-top: 2px;
-        }
-
-        .btn-save {
-            padding: 14px;
-            border-radius: 10px;
-            background: var(--primary-accent);
-            border: none;
-            color: #fff;
-            font-size: 1rem;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.3s;
-            margin-top: 10px;
-        }
-
-        .btn-save:hover {
-            background: var(--primary-accent-hover);
-        }
-
-        .settings-status-message {
-            margin-top: 15px;
-            text-align: center;
-            font-size: 0.9rem;
-            font-weight: 500;
-            min-height: 20px;
-            transition: all 0.3s;
-        }
-
-        .settings-status-message.success {
-            color: var(--accent-success);
-        }
-
-        .settings-status-message.error {
-            color: var(--accent-error);
+        ::-webkit-scrollbar-thumb:hover {
+            background: theme('colors.outline-variant');
         }
     </style>
 </head>
-<body>
-    <header>
-        <a href="/" class="header-logo">
-            <span>👁️</span>
-            <h1>Watcher Panel</h1>
-        </a>
-        <div class="header-status">
-            <div id="session_badge" class="status-badge">
-                <span class="status-dot"></span>
-                <span id="badge_text">Active</span>
+<body class="bg-background text-on-surface font-body-md text-body-md antialiased overflow-hidden selection:bg-primary-container selection:text-on-primary-container h-screen flex">
+
+<!-- SideNavBar (Desktop Only) -->
+<nav class="bg-background border-r border-outline-variant fixed left-0 top-0 h-full w-[240px] flex flex-col py-stack-lg z-50 hidden md:flex h-screen">
+    <!-- Header Logo & Status -->
+    <div class="px-6 mb-stack-lg flex items-center gap-3">
+        <span class="material-symbols-outlined text-primary text-[28px]" style="font-variation-settings: 'FILL' 1;">visibility</span>
+        <div>
+            <div class="text-headline-sm font-headline-sm font-bold text-on-surface tracking-tight">Watcher Panel</div>
+            <div id="sidebar_status" class="text-label-md font-label-md text-on-surface-variant flex items-center gap-1.5 mt-1">
+                <span class="w-2 h-2 rounded-full bg-[#22c55e] inline-block"></span>
+                <span>Scraper Active</span>
             </div>
-            <span id="last_run_text" class="last-run">Last Run: Never</span>
+        </div>
+    </div>
+    <!-- Main Navigation Links -->
+    <div class="flex-1 flex flex-col gap-1 px-3">
+        <!-- Keywords -->
+        <button id="side_tab_keywords" class="flex items-center gap-3 px-4 py-3 border-l-2 border-primary text-primary bg-surface-container-high transition-colors duration-200 ease-in-out rounded-r w-full text-left cursor-pointer" onclick="switchTab('keywords')">
+            <span class="material-symbols-outlined text-[20px]">search</span>
+            <span class="text-label-md font-label-md">Keywords</span>
+        </button>
+        <!-- Feed -->
+        <button id="side_tab_posts" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('posts')">
+            <span class="material-symbols-outlined text-[20px]">rss_feed</span>
+            <span class="text-label-md font-label-md">Feed</span>
+        </button>
+        <!-- Logs -->
+        <button id="side_tab_logs" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('logs')">
+            <span class="material-symbols-outlined text-[20px]">terminal</span>
+            <span class="text-label-md font-label-md">Logs</span>
+        </button>
+        <!-- Settings -->
+        <button id="side_tab_settings" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('settings')">
+            <span class="material-symbols-outlined text-[20px]">settings</span>
+            <span class="text-label-md font-label-md">Settings</span>
+        </button>
+    </div>
+    <!-- Footer / Logout -->
+    <div class="px-3 mt-auto">
+        <a class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded" href="/logout">
+            <span class="material-symbols-outlined text-[20px]">logout</span>
+            <span class="text-label-md font-label-md">Logout</span>
+        </a>
+    </div>
+</nav>
+
+<!-- Main Content Area -->
+<main class="flex-1 md:ml-[240px] h-full flex flex-col relative bg-surface-dim overflow-hidden">
+    <!-- TopAppBar (Mobile & Desktop Status Bar) -->
+    <header class="bg-surface border-b border-outline-variant flex items-center justify-between w-full h-16 px-container-padding sticky top-0 z-40 shrink-0">
+        <div class="flex items-center gap-3">
+            <span class="material-symbols-outlined text-primary text-[24px] md:hidden" style="font-variation-settings: 'FILL' 1;">visibility</span>
+            <span class="text-headline-md font-headline-md font-bold text-on-surface md:hidden">Watcher Panel</span>
+            <h2 id="page_title" class="hidden md:block text-headline-md font-headline-md font-bold text-on-surface">Keywords</h2>
+        </div>
+        <div class="flex items-center gap-4">
+            <span id="last_run_text" class="text-label-md font-label-md text-on-surface-variant font-mono">Last Run: Never</span>
+            <div id="main_status" class="hidden md:flex items-center gap-2 px-3 py-1.5 border border-outline-variant rounded bg-surface-container-low">
+                <span class="w-2 h-2 rounded-full bg-primary block animate-pulse"></span>
+                <span class="text-code font-code text-primary uppercase tracking-wider text-[10px]">Scraper Active</span>
+            </div>
         </div>
     </header>
 
-    <main>
-        <!-- --- KEYWORDS PANEL --- -->
-        <div id="keywords_panel" class="view-panel active">
-            <h2 class="section-title">Manage Keywords</h2>
-            <form id="add_kw_form" class="add-kw-form" onsubmit="addKeyword(event)">
-                <input type="text" id="keyword_input" class="input-kw" placeholder="Enter keyword..." required autocomplete="off">
-                <button type="submit" id="add_keyword_button" class="btn-add">Add</button>
-            </form>
-            <div id="keywords_list" class="kw-list">
-                <!-- Keywords will be rendered here dynamically -->
+    <!-- Scrollable Canvas -->
+    <div class="flex-1 overflow-y-auto p-container-padding pb-32 md:pb-container-padding">
+        <div class="max-w-4xl mx-auto w-full">
+
+            <!-- --- KEYWORDS PANEL --- -->
+            <div id="keywords_panel" class="view-panel space-y-stack-lg">
+                <section>
+                    <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Manage Keywords</h3>
+                    <form id="add_kw_form" class="flex gap-4" onsubmit="addKeyword(event)">
+                        <div class="relative flex-1 group">
+                            <span class="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant group-focus-within:text-primary transition-colors pointer-events-none">add</span>
+                            <input id="keyword_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 pl-12 pr-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="Enter keyword..." type="text" required autocomplete="off"/>
+                        </div>
+                        <button type="submit" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors shrink-0 font-bold tracking-wide cursor-pointer">
+                            Add
+                        </button>
+                    </form>
+                </section>
+
+                <section>
+                    <div id="keywords_list" class="space-y-stack-sm">
+                        <!-- Keywords render here dynamically -->
+                    </div>
+                </section>
             </div>
-        </div>
 
-        <!-- --- POSTS PANEL --- -->
-        <div id="posts_panel" class="view-panel">
-            <h2 class="section-title">Seen Posts</h2>
-            <div id="posts_list">
-                <!-- Posts will be rendered here dynamically -->
+            <!-- --- POSTS PANEL --- -->
+            <div id="posts_panel" class="view-panel hidden space-y-stack-lg">
+                <div class="flex items-center justify-between">
+                    <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface">Recent Seen Posts</h3>
+                </div>
+                <div id="posts_list" class="flex flex-col gap-stack-md">
+                    <!-- Posts render here dynamically -->
+                </div>
             </div>
-        </div>
 
-        <!-- --- LOGS PANEL --- -->
-        <div id="logs_panel" class="view-panel">
-            <h2 class="section-title">Diagnostics Terminal</h2>
-            <div id="terminal" class="terminal-container">
-                <!-- Logs will be loaded here dynamically -->
+            <!-- --- LOGS PANEL --- -->
+            <div id="logs_panel" class="view-panel hidden flex flex-col h-[calc(100vh-180px)] min-h-[400px]">
+                <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Diagnostics Terminal</h3>
+                <div class="flex-1 flex flex-col rounded-lg border border-outline-variant bg-surface-container-lowest overflow-hidden">
+                    <!-- Terminal Toolbar -->
+                    <div class="flex justify-between items-center px-4 py-3 bg-surface border-b border-outline-variant">
+                        <div class="flex gap-2">
+                            <div class="w-3 h-3 rounded-full bg-error/50 border border-error"></div>
+                            <div class="w-3 h-3 rounded-full bg-tertiary/50 border border-tertiary"></div>
+                            <div class="w-3 h-3 rounded-full bg-primary/50 border border-primary"></div>
+                        </div>
+                        <div class="flex items-center gap-3">
+                            <button onclick="clearTerminal()" class="flex items-center gap-2 px-3 py-1.5 border border-error text-error rounded hover:bg-error/10 transition-colors text-label-md font-label-md cursor-pointer">
+                                <span class="material-symbols-outlined text-[16px]">delete</span>
+                                Clear Logs
+                            </button>
+                            <button onclick="downloadLogs()" class="flex items-center gap-2 px-3 py-1.5 border border-outline-variant text-on-surface-variant hover:text-on-surface hover:border-on-surface rounded hover:bg-surface-variant transition-colors text-label-md font-label-md cursor-pointer">
+                                <span class="material-symbols-outlined text-[16px]">download</span>
+                                Download
+                            </button>
+                        </div>
+                    </div>
+                    <!-- Terminal Output -->
+                    <div class="flex-1 p-stack-md font-code text-code overflow-y-auto whitespace-pre-wrap break-all flex flex-col gap-1.5" id="terminal">
+                        <!-- Logs render here dynamically -->
+                    </div>
+                </div>
             </div>
+
+            <!-- --- SETTINGS PANEL --- -->
+            <div id="settings_panel" class="view-panel hidden space-y-stack-lg">
+                <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface">Email Configuration</h3>
+                <div class="max-w-xl">
+                    <form id="settings_form" class="space-y-6 bg-surface-container border border-outline-variant rounded p-8" onsubmit="saveSettings(event)">
+                        <div class="form-group flex flex-col gap-2">
+                            <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_user">From Email (SMTP / Gmail User)</label>
+                            <input type="email" id="smtp_user" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="sender@gmail.com" required autocomplete="off">
+                        </div>
+                        <div class="form-group flex flex-col gap-2">
+                            <label class="text-label-md font-label-md text-on-surface-variant" for="alert_recipient">To Email (Alert Recipient)</label>
+                            <input type="email" id="alert_recipient" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="recipient@gmail.com" required autocomplete="off">
+                        </div>
+                        <div class="form-group flex flex-col gap-2">
+                            <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_password">SMTP App Password</label>
+                            <input type="password" id="smtp_password" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="••••••••••••••••" autocomplete="new-password">
+                            <span id="password_hint" class="text-[11px] text-on-surface-variant/70">Password is configured. Leave blank to keep existing.</span>
+                        </div>
+                        <button type="submit" class="w-full bg-primary text-on-primary py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                            Save Settings
+                        </button>
+                    </form>
+                    <div id="settings_status" class="settings-status-message mt-4 text-center text-body-md font-semibold min-height-[24px]"></div>
+                </div>
+            </div>
+
         </div>
+    </div>
+</main>
 
-        <!-- --- SETTINGS PANEL --- -->
-        <div id="settings_panel" class="view-panel">
-            <h2 class="section-title">Email Configuration</h2>
-            <form id="settings_form" class="settings-form" onsubmit="saveSettings(event)">
-                <div class="form-group">
-                    <label class="form-label" for="smtp_user">From Email (SMTP / Gmail User)</label>
-                    <input type="email" id="smtp_user" class="input-setting" placeholder="sender@gmail.com" required autocomplete="off">
-                </div>
-                <div class="form-group">
-                    <label class="form-label" for="alert_recipient">To Email (Alert Recipient)</label>
-                    <input type="email" id="alert_recipient" class="input-setting" placeholder="recipient@gmail.com" required autocomplete="off">
-                </div>
-                <div class="form-group">
-                    <label class="form-label" for="smtp_password">SMTP App Password</label>
-                    <input type="password" id="smtp_password" class="input-setting" placeholder="••••••••••••••••" autocomplete="new-password">
-                    <span id="password_hint" class="input-hint">Password is configured. Leave blank to keep existing.</span>
-                </div>
-                <button type="submit" class="btn-save">Save Settings</button>
-            </form>
-            <div id="settings_status" class="settings-status-message"></div>
-        </div>
-    </main>
+<!-- Mobile Bottom Navigation Bar (Visible only on small screens) -->
+<div class="md:hidden fixed bottom-0 left-0 w-full bg-surface border-t border-outline-variant flex justify-around items-center h-16 z-50 px-2 pb-safe">
+    <button id="tab_keywords" class="flex flex-col items-center gap-1 p-2 text-primary active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('keywords')">
+        <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">search</span>
+        <span class="text-[10px] font-label-md">Keywords</span>
+    </button>
+    <button id="tab_posts" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('posts')">
+        <span class="material-symbols-outlined text-[24px]">rss_feed</span>
+        <span class="text-[10px] font-label-md">Feed</span>
+    </button>
+    <button id="tab_logs" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('logs')">
+        <span class="material-symbols-outlined text-[24px]">terminal</span>
+        <span class="text-[10px] font-label-md">Logs</span>
+    </button>
+    <button id="tab_settings" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('settings')">
+        <span class="material-symbols-outlined text-[24px]">settings</span>
+        <span class="text-[10px] font-label-md">Settings</span>
+    </button>
+    <a href="/logout" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity decoration-none">
+        <span class="material-symbols-outlined text-[24px]">logout</span>
+        <span class="text-[10px] font-label-md">Logout</span>
+    </a>
+</div>
 
-    <!-- Bottom Navigation Bar for Mobile Tapping -->
-    <nav class="bottom-nav">
-        <button id="tab_keywords" class="nav-tab active" onclick="switchTab('keywords')">
-            <span class="icon">🔑</span>
-            <span>Keywords</span>
-        </button>
-        <button id="tab_posts" class="nav-tab" onclick="switchTab('posts')">
-            <span class="icon">📮</span>
-            <span>Feed</span>
-        </button>
-        <button id="tab_logs" class="nav-tab" onclick="switchTab('logs')">
-            <span class="icon">💻</span>
-            <span>Logs</span>
-        </button>
-        <button id="tab_settings" class="nav-tab" onclick="switchTab('settings')">
-            <span class="icon">⚙️</span>
-            <span>Settings</span>
-        </button>
-        <a href="/logout" class="nav-tab">
-            <span class="icon">🚪</span>
-            <span>Logout</span>
-        </a>
-    </nav>
+<script>
+    // Tab titles map for the Header
+    const TAB_TITLES = {
+        keywords: 'Keywords',
+        posts: 'Seen Feed',
+        logs: 'Diagnostics',
+        settings: 'Email Settings'
+    };
 
-    <script>
-        // Switch Navigation Tabs
-        function switchTab(tabId) {
-            // Remove active class from all tabs & panels
-            document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
-            document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
-
-            // Add active class to target tab & panel
-            document.getElementById(`tab_${tabId}`).classList.add('active');
-            document.getElementById(`${tabId}_panel`).classList.add('active');
-
-            if (tabId === 'posts') {
-                loadPosts();
-            } else if (tabId === 'logs') {
-                loadStatus();
-                scrollTerminalToBottom();
-            } else if (tabId === 'settings') {
-                loadSettings();
-            }
-        }
-
-        // Fetch Status & Logs
-        async function loadStatus() {
-            try {
-                const res = await fetch('/api/status');
-                if (res.status === 401) {
-                    window.location.href = '/login';
-                    return;
-                }
-                const data = await res.json();
-                
-                // Update Last Run label
-                const lastRunText = document.getElementById('last_run_text');
-                if (data.last_run) {
-                    lastRunText.textContent = 'Last Run: ' + formatDate(data.last_run);
-                } else {
-                    lastRunText.textContent = 'Last Run: Never';
-                }
-
-                // Render Logs
-                const terminal = document.getElementById('terminal');
-                const wasAtBottom = terminal.scrollHeight - terminal.clientHeight <= terminal.scrollTop + 20;
-                
-                terminal.innerHTML = '';
-                if (data.log_buffer && data.log_buffer.length > 0) {
-                    // Truncate list to last 100 lines
-                    const displayLogs = data.log_buffer.slice(-100);
-                    displayLogs.forEach(line => {
-                        const div = document.createElement('div');
-                        div.className = 'log-line';
-                        
-                        // Style warnings or errors
-                        if (line.includes('WARNING') || line.includes('session_issue')) {
-                            div.style.color = 'var(--accent-warning)';
-                        } else if (line.includes('ALERT') || line.includes('Error') || line.includes('Failed')) {
-                            div.style.color = 'var(--accent-error)';
-                        }
-                        
-                        // Truncate line length
-                        div.textContent = line.length > 300 ? line.substring(0, 300) + '...' : line;
-                        terminal.appendChild(div);
-                    });
-                    
-                    if (wasAtBottom) {
-                        scrollTerminalToBottom();
-                    }
-                } else {
-                    terminal.innerHTML = '<div class="empty-state">No logs captured yet.</div>';
-                }
-
-                // Update session badge if log contains session warning
-                const badge = document.getElementById('session_badge');
-                const badgeText = document.getElementById('badge_text');
-                const hasSessionIssue = data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out'));
-                
-                if (hasSessionIssue) {
-                    badge.className = 'status-badge warning';
-                    badgeText.textContent = 'Session Issue';
-                } else {
-                    badge.className = 'status-badge';
-                    badgeText.textContent = 'Scraper Active';
-                }
-            } catch (err) {
-                console.error('Error loading status:', err);
-            }
-        }
-
-        function scrollTerminalToBottom() {
-            const terminal = document.getElementById('terminal');
-            terminal.scrollTop = terminal.scrollHeight;
-        }
-
-        // Helper to format ISO dates to a readable format
-        function formatDate(isoString) {
-            if (!isoString) return '';
-            try {
-                const date = new Date(isoString);
-                return date.toLocaleDateString(undefined, {
-                    month: 'short',
-                    day: 'numeric',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit'
-                });
-            } catch (e) {
-                return isoString;
-            }
-        }
-
-        // Fetch Keywords
-        async function loadKeywords() {
-            try {
-                const res = await fetch('/api/keywords');
-                if (res.status === 401) {
-                    window.location.href = '/login';
-                    return;
-                }
-                const keywords = await res.json();
-                const list = document.getElementById('keywords_list');
-                list.innerHTML = '';
-
-                if (keywords.length === 0) {
-                    list.innerHTML = `
-                        <div class="empty-state">
-                            <span class="icon">🔑</span>
-                            <p>No keywords defined. Watcher is currently storing all posts.</p>
-                        </div>
-                    `;
-                    return;
-                }
-
-                keywords.forEach(kw => {
-                    const item = document.createElement('div');
-                    item.className = 'kw-item';
-                    
-                    const hitsCount = kw.hits_count || 0;
-                    const hitsList = kw.hits || [];
-                    
-                    let detailsHtml = '';
-                    if (hitsCount > 0) {
-                        detailsHtml = `
-                            <details class="kw-details">
-                                <summary>Show matched posts (${hitsCount})</summary>
-                                <div class="kw-hits-list">
-                                    ${hitsList.map(h => `
-                                        <a href="${h.url}" target="_blank" class="kw-hit-link">
-                                            <span>👤 ${escapeHtml(h.author || 'Anonymous')}</span>
-                                            <span class="kw-hit-time">${escapeHtml(h.fb_post_time || '')} ↗</span>
-                                        </a>
-                                    `).join('')}
-                                </div>
-                            </details>
-                        `;
-                    }
-                    
-                    item.innerHTML = `
-                        <div class="kw-info">
-                            <div class="kw-row">
-                                <span class="kw-name">${escapeHtml(kw.word)}</span>
-                                <span class="kw-hits-badge ${hitsCount > 0 ? 'active' : ''}">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
-                            </div>
-                            <div class="kw-meta">Created: ${formatDate(kw.created_at)}</div>
-                            ${detailsHtml}
-                        </div>
-                        <div class="kw-actions">
-                            <button onclick="deleteKeyword(${kw.id})">🗑️</button>
-                        </div>
-                    `;
-                    list.appendChild(item);
-                });
-            } catch (err) {
-                console.error('Error fetching keywords:', err);
-            }
-        }
-
-        // Add Keyword
-        async function addKeyword(e) {
-            e.preventDefault();
-            const input = document.getElementById('keyword_input');
-            const word = input.value.trim();
-            if (!word) return;
-
-            const formData = new FormData();
-            formData.append('word', word);
-
-            try {
-                const res = await fetch('/api/keywords', {
-                    method: 'POST',
-                    body: formData
-                });
-                if (res.ok) {
-                    input.value = '';
-                    loadKeywords();
-                } else {
-                    const data = await res.json();
-                    alert(data.detail || 'Error adding keyword');
-                }
-            } catch (err) {
-                console.error('Error adding keyword:', err);
-            }
-        }
-
-        // Delete Keyword
-        async function deleteKeyword(id) {
-            try {
-                const res = await fetch(`/api/keywords/${id}`, {
-                    method: 'DELETE'
-                });
-                if (res.ok) {
-                    loadKeywords();
-                }
-            } catch (err) {
-                console.error('Error deleting keyword:', err);
-            }
-        }
-
-        // Fetch Posts
-        async function loadPosts() {
-            try {
-                const res = await fetch('/api/posts');
-                if (res.status === 401) {
-                    window.location.href = '/login';
-                    return;
-                }
-                const posts = await res.json();
-                const list = document.getElementById('posts_list');
-                list.innerHTML = '';
-
-                if (posts.length === 0) {
-                    list.innerHTML = `
-                        <div class="empty-state">
-                            <span class="icon">📮</span>
-                            <p>No posts saved in database yet.</p>
-                        </div>
-                    `;
-                    return;
-                }
-
-                posts.forEach(p => {
-                    const card = document.createElement('div');
-                    card.className = p.matched_keyword ? 'post-card matched' : 'post-card';
-                    
-                    let matchPill = '';
-                    if (p.matched_keyword) {
-                        matchPill = `<div class="post-match-pill">✨ Matches: ${escapeHtml(p.matched_keyword)}</div>`;
-                    }
-
-                    card.innerHTML = `
-                        <div class="post-header">
-                            <div>
-                                <span class="post-author">${escapeHtml(p.author || 'Anonymous')}</span>
-                                ${matchPill}
-                            </div>
-                            <span class="post-time">${escapeHtml(p.fb_post_time || '')}</span>
-                        </div>
-                        <p class="post-body">${escapeHtml(p.body || '')}</p>
-                        <a href="${p.url}" target="_blank" class="post-link-btn">🔗 View on FB</a>
-                    `;
-                    list.appendChild(card);
-                });
-            } catch (err) {
-                console.error('Error loading posts:', err);
-            }
-        }
-
-        // Helper to escape HTML characters
-        function escapeHtml(str) {
-            if (!str) return '';
-            return str
-                .replace(/&/g, "&amp;")
-                .replace(/</g, "&lt;")
-                .replace(/>/g, "&gt;")
-                .replace(/"/g, "&quot;")
-                .replace(/'/g, "&#039;");
-        }
-
-        // Fetch Settings
-        async function loadSettings() {
-            try {
-                const res = await fetch('/api/settings');
-                if (res.status === 401) {
-                    window.location.href = '/login';
-                    return;
-                }
-                const settings = await res.json();
-                document.getElementById('smtp_user').value = settings.smtp_user || '';
-                document.getElementById('alert_recipient').value = settings.alert_recipient || '';
-                
-                const hint = document.getElementById('password_hint');
-                if (settings.has_password) {
-                    hint.style.display = 'block';
-                    document.getElementById('smtp_password').placeholder = '••••••••••••••••';
-                } else {
-                    hint.style.display = 'none';
-                    document.getElementById('smtp_password').placeholder = 'Enter SMTP app password';
-                }
-                document.getElementById('smtp_password').value = '';
-                document.getElementById('settings_status').textContent = '';
-                document.getElementById('settings_status').className = 'settings-status-message';
-            } catch (err) {
-                console.error('Error loading settings:', err);
-            }
-        }
-
-        // Save Settings
-        async function saveSettings(e) {
-            e.preventDefault();
-            const statusDiv = document.getElementById('settings_status');
-            statusDiv.textContent = 'Saving settings...';
-            statusDiv.className = 'settings-status-message';
-            
-            const smtpUser = document.getElementById('smtp_user').value.trim();
-            const alertRecipient = document.getElementById('alert_recipient').value.trim();
-            const smtpPassword = document.getElementById('smtp_password').value.trim();
-
-            const formData = new FormData();
-            formData.append('smtp_user', smtpUser);
-            formData.append('alert_recipient', alertRecipient);
-            if (smtpPassword) {
-                formData.append('smtp_password', smtpPassword);
-            }
-
-            try {
-                const res = await fetch('/api/settings', {
-                    method: 'POST',
-                    body: formData
-                });
-                if (res.status === 401) {
-                    window.location.href = '/login';
-                    return;
-                }
-                const data = await res.json();
-                if (res.ok && data.status === 'success') {
-                    statusDiv.textContent = 'Settings saved successfully!';
-                    statusDiv.className = 'settings-status-message success';
-                    setTimeout(loadSettings, 1500);
-                } else {
-                    statusDiv.textContent = 'Failed to save settings: ' + (data.detail || 'unknown error');
-                    statusDiv.className = 'settings-status-message error';
-                }
-            } catch (err) {
-                console.error('Error saving settings:', err);
-                statusDiv.textContent = 'Network error saving settings.';
-                statusDiv.className = 'settings-status-message error';
-            }
-        }
-
-        // Initial Load & Polling intervals
-        loadKeywords();
-        loadStatus();
+    // Switch Navigation Tabs
+    function switchTab(tabId) {
+        // Hide all panels
+        document.querySelectorAll('.view-panel').forEach(p => p.classList.add('hidden'));
         
-        // Auto-refresh logs/status and posts list every 12 seconds
-        setInterval(() => {
-            loadStatus();
-            if (document.getElementById('posts_panel').classList.contains('active')) {
-                loadPosts();
+        // Show target panel
+        document.getElementById(`${tabId}_panel`).classList.remove('hidden');
+
+        // Update Desktop Header title
+        const pageTitle = document.getElementById('page_title');
+        if (pageTitle) pageTitle.textContent = TAB_TITLES[tabId] || 'Panel';
+
+        // Update Side Nav Tabs (Desktop)
+        const sideTabs = ['keywords', 'posts', 'logs', 'settings'];
+        sideTabs.forEach(t => {
+            const sideEl = document.getElementById(`side_tab_${t}`);
+            if (sideEl) {
+                if (t === tabId) {
+                    sideEl.className = "flex items-center gap-3 px-4 py-3 border-l-2 border-primary text-primary bg-surface-container-high transition-colors duration-200 ease-in-out rounded-r w-full text-left cursor-pointer";
+                    const icon = sideEl.querySelector('.material-symbols-outlined');
+                    if (icon) icon.style.fontVariationSettings = "'FILL' 1";
+                } else {
+                    sideEl.className = "flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer";
+                    const icon = sideEl.querySelector('.material-symbols-outlined');
+                    if (icon) icon.style.fontVariationSettings = "'FILL' 0";
+                }
             }
-        }, 12000);
-    </script>
+        });
+
+        // Update Mobile Bottom Nav Tabs
+        sideTabs.forEach(t => {
+            const mobEl = document.getElementById(`tab_${t}`);
+            if (mobEl) {
+                if (t === tabId) {
+                    mobEl.className = "flex flex-col items-center gap-1 p-2 text-primary active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer";
+                    const icon = mobEl.querySelector('.material-symbols-outlined');
+                    if (icon) icon.style.fontVariationSettings = "'FILL' 1";
+                } else {
+                    mobEl.className = "flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer";
+                    const icon = mobEl.querySelector('.material-symbols-outlined');
+                    if (icon) icon.style.fontVariationSettings = "'FILL' 0";
+                }
+            }
+        });
+
+        // Fetch data if needed
+        if (tabId === 'posts') {
+            loadPosts();
+        } else if (tabId === 'logs') {
+            loadStatus();
+            scrollTerminalToBottom();
+        } else if (tabId === 'settings') {
+            loadSettings();
+        }
+    }
+
+    // Fetch Status & Logs
+    async function loadStatus() {
+        try {
+            const res = await fetch('/api/status');
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            const data = await res.json();
+            
+            // Update Last Run label
+            const lastRunText = document.getElementById('last_run_text');
+            if (data.last_run) {
+                lastRunText.textContent = 'Last Run: ' + formatDate(data.last_run);
+            } else {
+                lastRunText.textContent = 'Last Run: Never';
+            }
+
+            // Render Logs
+            const terminal = document.getElementById('terminal');
+            const wasAtBottom = terminal.scrollHeight - terminal.clientHeight <= terminal.scrollTop + 20;
+            
+            terminal.innerHTML = '';
+            if (data.log_buffer && data.log_buffer.length > 0) {
+                data.log_buffer.forEach(line => {
+                    // Parse log components (e.g. "[2026-06-20T10:15:35 UTC] Message here")
+                    let timestamp = '';
+                    let msgContent = line;
+                    const match = line.match(/^\[(.*?)\] (.*)$/);
+                    if (match) {
+                        timestamp = match[1];
+                        msgContent = match[2];
+                    }
+
+                    let level = 'INFO';
+                    let levelClass = 'text-tertiary font-bold';
+                    let textClass = 'text-tertiary';
+                    
+                    if (line.includes('WARNING') || line.includes('session_issue') || line.includes('Captcha') || line.includes('Identity')) {
+                        level = 'WARN';
+                        levelClass = 'text-error font-bold';
+                        textClass = 'text-error';
+                    } else if (line.includes('ALERT') || line.includes('Error') || line.includes('Failed')) {
+                        level = 'ALERT';
+                        levelClass = 'text-error font-bold';
+                        textClass = 'text-error';
+                    } else if (line.includes('SUCCESS') || line.includes('inserted') || line.includes('dispatched') || line.includes('matched') || line.includes('started')) {
+                        level = 'SUCCESS';
+                        levelClass = 'text-primary font-bold';
+                        textClass = 'text-on-surface';
+                    }
+
+                    const div = document.createElement('div');
+                    div.className = 'text-code font-code';
+                    div.innerHTML = `<span class="text-on-surface-variant">[${escapeHtml(timestamp)}]</span> <span class="${levelClass}">[${level}]</span> <span class="${textClass}">${escapeHtml(msgContent)}</span>`;
+                    terminal.appendChild(div);
+                });
+                
+                if (wasAtBottom) {
+                    scrollTerminalToBottom();
+                }
+            } else {
+                terminal.innerHTML = '<div class="empty-state py-8 text-center text-on-surface-variant">No logs captured yet.</div>';
+            }
+
+            // Update session badges (Sidebar and Main Content Bar)
+            const sidebarStatus = document.getElementById('sidebar_status');
+            const mainStatus = document.getElementById('main_status');
+            const hasSessionIssue = data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out'));
+            
+            if (hasSessionIssue) {
+                if (sidebarStatus) {
+                    sidebarStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-error inline-block animate-pulse"></span><span class="text-error font-semibold">Session Issue</span>';
+                }
+                if (mainStatus) {
+                    mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-error rounded bg-error/10';
+                    mainStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-error block animate-pulse"></span><span class="text-code font-code text-error uppercase tracking-wider text-[10px]">Session Issue</span>';
+                }
+            } else {
+                if (sidebarStatus) {
+                    sidebarStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-primary inline-block"></span><span class="text-primary font-semibold">Scraper Active</span>';
+                }
+                if (mainStatus) {
+                    mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-outline-variant rounded bg-surface-container-low';
+                    mainStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-primary block animate-pulse"></span><span class="text-code font-code text-primary uppercase tracking-wider text-[10px]">Scraper Active</span>';
+                }
+            }
+        } catch (err) {
+            console.error('Error loading status:', err);
+        }
+    }
+
+    function scrollTerminalToBottom() {
+        const terminal = document.getElementById('terminal');
+        if (terminal) terminal.scrollTop = terminal.scrollHeight;
+    }
+
+    function clearTerminal() {
+        const terminal = document.getElementById('terminal');
+        if (terminal) {
+            terminal.innerHTML = '<div class="text-on-surface-variant font-code py-2">[System] Terminal output cleared locally.</div>';
+        }
+    }
+
+    function downloadLogs() {
+        const terminal = document.getElementById('terminal');
+        if (!terminal) return;
+        const text = terminal.innerText;
+        const blob = new Blob([text], { type: 'text/plain' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `fb_watcher_logs_${new Date().toISOString()}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+
+    // Helper to format ISO dates to a readable format
+    function formatDate(isoString) {
+        if (!isoString) return '';
+        try {
+            const date = new Date(isoString);
+            return date.toLocaleDateString(undefined, {
+                month: 'short',
+                day: 'numeric',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit'
+            });
+        } catch (e) {
+            return isoString;
+        }
+    }
+
+    // Fetch Keywords
+    async function loadKeywords() {
+        try {
+            const res = await fetch('/api/keywords');
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            const keywords = await res.json();
+            const list = document.getElementById('keywords_list');
+            list.innerHTML = '';
+
+            if (keywords.length === 0) {
+                list.innerHTML = `
+                    <div class="empty-state py-12 text-center text-on-surface-variant">
+                        <span class="material-symbols-outlined text-4xl block mb-2">search</span>
+                        <p>No keywords defined. Watcher is currently storing all posts.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            keywords.forEach(kw => {
+                const item = document.createElement('div');
+                item.className = 'group flex items-center justify-between p-6 bg-surface-container border border-outline-variant rounded hover:border-outline transition-colors relative overflow-hidden';
+                
+                const hitsCount = kw.hits_count || 0;
+                const hitsList = kw.hits || [];
+                
+                if (hitsCount > 0) {
+                    // Add subtle indicator bar
+                    const indicator = document.createElement('div');
+                    indicator.className = 'absolute left-0 top-0 bottom-0 w-1 bg-primary/40';
+                    item.appendChild(indicator);
+                }
+                
+                let detailsHtml = '';
+                if (hitsCount > 0) {
+                    detailsHtml = `
+                        <details class="mt-3 select-none outline-none">
+                            <summary class="flex items-center gap-1 text-primary hover:text-primary-container text-label-md font-label-md transition-colors cursor-pointer outline-none">
+                                Show matched posts (${hitsCount})
+                            </summary>
+                            <div class="mt-3 ml-4 space-y-2 border-l border-outline-variant pl-4">
+                                ${hitsList.map(h => `
+                                    <a href="${h.url}" target="_blank" class="block text-body-sm text-on-surface-variant hover:text-primary transition-colors py-1">
+                                        👤 ${escapeHtml(h.author || 'Anonymous')} - <span class="font-mono text-xs text-on-surface-variant/70">${escapeHtml(h.fb_post_time || '')} ↗</span>
+                                    </a>
+                                `).join('')}
+                            </div>
+                        </details>
+                    `;
+                }
+                
+                const cardContent = document.createElement('div');
+                cardContent.className = 'flex-1';
+                cardContent.innerHTML = `
+                    <div class="flex items-center gap-3 mb-1">
+                        <span class="text-headline-sm font-headline-sm font-bold text-on-surface">${escapeHtml(kw.word)}</span>
+                        <span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px]">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
+                    </div>
+                    <p class="text-body-md font-body-md text-on-surface-variant text-xs">Created: ${formatDate(kw.created_at)}</p>
+                    ${detailsHtml}
+                `;
+                item.appendChild(cardContent);
+
+                const deleteBtn = document.createElement('button');
+                deleteBtn.className = 'text-on-surface-variant hover:text-error transition-colors p-2 rounded hover:bg-surface-variant cursor-pointer self-start';
+                deleteBtn.innerHTML = '<span class="material-symbols-outlined">delete</span>';
+                deleteBtn.onclick = () => deleteKeyword(kw.id);
+                item.appendChild(deleteBtn);
+
+                list.appendChild(item);
+            });
+        } catch (err) {
+            console.error('Error fetching keywords:', err);
+        }
+    }
+
+    // Add Keyword
+    async function addKeyword(e) {
+        e.preventDefault();
+        const input = document.getElementById('keyword_input');
+        const word = input.value.trim();
+        if (!word) return;
+
+        const formData = new FormData();
+        formData.append('word', word);
+
+        try {
+            const res = await fetch('/api/keywords', {
+                method: 'POST',
+                body: formData
+            });
+            if (res.ok) {
+                input.value = '';
+                loadKeywords();
+            } else {
+                const data = await res.json();
+                alert(data.detail || 'Error adding keyword');
+            }
+        } catch (err) {
+            console.error('Error adding keyword:', err);
+        }
+    }
+
+    // Delete Keyword
+    async function deleteKeyword(id) {
+        if (!confirm('Are you sure you want to delete this keyword?')) return;
+        try {
+            const res = await fetch(`/api/keywords/${id}`, {
+                method: 'DELETE'
+            });
+            if (res.ok) {
+                loadKeywords();
+            }
+        } catch (err) {
+            console.error('Error deleting keyword:', err);
+        }
+    }
+
+    // Fetch Posts
+    async function loadPosts() {
+        try {
+            const res = await fetch('/api/posts');
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            const posts = await res.json();
+            const list = document.getElementById('posts_list');
+            list.innerHTML = '';
+
+            if (posts.length === 0) {
+                list.innerHTML = `
+                    <div class="empty-state py-12 text-center text-on-surface-variant">
+                        <span class="material-symbols-outlined text-4xl block mb-2">rss_feed</span>
+                        <p>No posts saved in database yet.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            posts.forEach(p => {
+                const card = document.createElement('article');
+                card.className = 'bg-surface-container-low border border-outline-variant rounded p-6 hover:border-outline transition-colors relative overflow-hidden group';
+                
+                if (p.matched_keyword) {
+                    const indicator = document.createElement('div');
+                    indicator.className = 'absolute left-0 top-0 bottom-0 w-1 bg-primary opacity-80';
+                    card.appendChild(indicator);
+                }
+
+                let matchPill = '';
+                if (p.matched_keyword) {
+                    matchPill = `
+                        <div class="flex gap-2 mt-2">
+                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-primary/10 text-primary border border-primary/20 text-xs font-semibold">
+                                <span class="material-symbols-outlined text-[14px]">eco</span>
+                                ${escapeHtml(p.matched_keyword)}
+                            </span>
+                        </div>
+                    `;
+                }
+
+                card.innerHTML += `
+                    <div class="flex justify-between items-start mb-4">
+                        <div>
+                            <h2 class="text-headline-sm font-headline-sm text-on-surface font-semibold">${escapeHtml(p.author || 'Anonymous')}</h2>
+                            ${matchPill}
+                        </div>
+                        <span class="text-label-md font-label-md text-on-surface-variant text-xs">${escapeHtml(p.fb_post_time || '')}</span>
+                    </div>
+                    <p class="text-body-md font-body-md text-on-surface-variant mb-6 leading-relaxed">
+                        ${escapeHtml(p.body || '')}
+                    </p>
+                    <div>
+                        <a class="inline-flex items-center gap-2 px-4 py-2 rounded border border-outline-variant hover:bg-surface-variant hover:border-outline text-on-surface transition-all text-label-md font-label-md bg-surface-container decoration-none" href="${p.url}" target="_blank">
+                            <span class="material-symbols-outlined text-[16px] text-[#3b82f6]">link</span>
+                            View on FB
+                        </a>
+                    </div>
+                `;
+                list.appendChild(card);
+            });
+        } catch (err) {
+            console.error('Error loading posts:', err);
+        }
+    }
+
+    // Helper to escape HTML characters
+    function escapeHtml(str) {
+        if (!str) return '';
+        return str
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#039;");
+    }
+
+    // Fetch Settings
+    async function loadSettings() {
+        try {
+            const res = await fetch('/api/settings');
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            const settings = await res.json();
+            document.getElementById('smtp_user').value = settings.smtp_user || '';
+            document.getElementById('alert_recipient').value = settings.alert_recipient || '';
+            
+            const hint = document.getElementById('password_hint');
+            if (settings.has_password) {
+                hint.style.display = 'block';
+                document.getElementById('smtp_password').placeholder = '••••••••••••••••';
+            } else {
+                hint.style.display = 'none';
+                document.getElementById('smtp_password').placeholder = 'Enter SMTP app password';
+            }
+            document.getElementById('smtp_password').value = '';
+            document.getElementById('settings_status').textContent = '';
+            document.getElementById('settings_status').className = 'settings-status-message mt-4 text-center text-body-md font-semibold min-height-[24px]';
+        } catch (err) {
+            console.error('Error loading settings:', err);
+        }
+    }
+
+    // Save Settings
+    async function saveSettings(e) {
+        e.preventDefault();
+        const statusDiv = document.getElementById('settings_status');
+        statusDiv.textContent = 'Saving settings...';
+        statusDiv.className = 'settings-status-message mt-4 text-center text-body-md font-semibold min-height-[24px] text-primary';
+        
+        const smtpUser = document.getElementById('smtp_user').value.trim();
+        const alertRecipient = document.getElementById('alert_recipient').value.trim();
+        const smtpPassword = document.getElementById('smtp_password').value.trim();
+
+        const formData = new FormData();
+        formData.append('smtp_user', smtpUser);
+        formData.append('alert_recipient', alertRecipient);
+        if (smtpPassword) {
+            formData.append('smtp_password', smtpPassword);
+        }
+
+        try {
+            const res = await fetch('/api/settings', {
+                method: 'POST',
+                body: formData
+            });
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                statusDiv.textContent = 'Settings saved successfully!';
+                statusDiv.className = 'settings-status-message mt-4 text-center text-body-md font-semibold min-height-[24px] text-primary';
+                setTimeout(loadSettings, 1500);
+            } else {
+                statusDiv.textContent = 'Failed to save settings: ' + (data.detail || 'unknown error');
+                statusDiv.className = 'settings-status-message mt-4 text-center text-body-md font-semibold min-height-[24px] text-error';
+            }
+        } catch (err) {
+            console.error('Error saving settings:', err);
+            statusDiv.textContent = 'Network error saving settings.';
+            statusDiv.className = 'settings-status-message mt-4 text-center text-body-md font-semibold min-height-[24px] text-error';
+        }
+    }
+
+    // Initial Load & Polling intervals
+    loadKeywords();
+    loadStatus();
+    
+    // Auto-refresh logs/status and posts list every 12 seconds
+    setInterval(() => {
+        loadStatus();
+        if (!document.getElementById('posts_panel').classList.contains('hidden')) {
+            loadPosts();
+        }
+    }, 12000);
+</script>
 </body>
 </html>
