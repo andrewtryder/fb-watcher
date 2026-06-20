@@ -132,9 +132,27 @@ def get_status():
 @app.get("/api/keywords", dependencies=[Depends(verify_api_auth)])
 def list_keywords(db: sqlite3.Connection = Depends(get_db)):
     cursor = db.cursor()
-    cursor.execute("SELECT * FROM keywords ORDER BY word")
+    cursor.execute("""
+        SELECT k.id, k.word, k.created_at, COUNT(p.id) as hits_count
+        FROM keywords k
+        LEFT JOIN posts p ON p.matched_keyword = k.word
+        GROUP BY k.id, k.word, k.created_at
+        ORDER BY k.word
+    """)
     rows = cursor.fetchall()
-    return [dict(row) for row in rows]
+    
+    keywords = []
+    for row in rows:
+        kw_dict = dict(row)
+        cursor.execute(
+            "SELECT author, url, fb_post_time FROM posts WHERE matched_keyword = ? ORDER BY created_at DESC",
+            (kw_dict["word"],)
+        )
+        post_rows = cursor.fetchall()
+        kw_dict["hits"] = [dict(pr) for pr in post_rows]
+        keywords.append(kw_dict)
+        
+    return keywords
 
 @app.post("/api/keywords", dependencies=[Depends(verify_api_auth)])
 def add_keyword(word: str = Form(...), db: sqlite3.Connection = Depends(get_db)):

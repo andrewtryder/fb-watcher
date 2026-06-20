@@ -230,9 +230,96 @@
         }
 
         .kw-name {
+            font-weight: 700;
+            font-size: 1.15rem;
+            letter-spacing: -0.3px;
+        }
+
+        .kw-info {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .kw-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .kw-hits-badge {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            color: var(--text-muted);
+            padding: 2px 8px;
+            border-radius: 20px;
+            font-size: 0.75rem;
             font-weight: 600;
-            font-size: 1.05rem;
-            letter-spacing: -0.2px;
+        }
+
+        .kw-hits-badge.active {
+            background: rgba(243, 156, 18, 0.15);
+            border: 1px solid rgba(243, 156, 18, 0.3);
+            color: var(--accent-warning);
+        }
+
+        .kw-meta {
+            color: var(--text-muted);
+            font-size: 0.8rem;
+        }
+
+        .kw-details {
+            margin-top: 8px;
+            border-top: 1px solid rgba(255, 255, 255, 0.05);
+            padding-top: 8px;
+        }
+
+        .kw-details summary {
+            font-size: 0.85rem;
+            color: var(--primary-accent);
+            cursor: pointer;
+            outline: none;
+            user-select: none;
+            transition: color 0.3s;
+        }
+
+        .kw-details summary:hover {
+            color: var(--primary-accent-hover);
+        }
+
+        .kw-hits-list {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            margin-top: 8px;
+            padding-left: 8px;
+        }
+
+        .kw-hit-link {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            text-decoration: none;
+            color: var(--text-color);
+            background: rgba(0, 0, 0, 0.15);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            border: 1px solid rgba(255, 255, 255, 0.02);
+            transition: all 0.2s;
+        }
+
+        .kw-hit-link:hover {
+            background: rgba(255, 255, 255, 0.05);
+            border-color: rgba(255, 255, 255, 0.1);
+            color: var(--primary-accent-hover);
+            transform: translateX(2px);
+        }
+
+        .kw-hit-time {
+            color: var(--text-muted);
+            font-size: 0.75rem;
         }
 
         .kw-actions button {
@@ -518,6 +605,23 @@
             terminal.scrollTop = terminal.scrollHeight;
         }
 
+        // Helper to format ISO dates to a readable format
+        function formatDate(isoString) {
+            if (!isoString) return '';
+            try {
+                const date = new Date(isoString);
+                return date.toLocaleDateString(undefined, {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit'
+                });
+            } catch (e) {
+                return isoString;
+            }
+        }
+
         // Fetch Keywords
         async function loadKeywords() {
             try {
@@ -543,8 +647,36 @@
                 keywords.forEach(kw => {
                     const item = document.createElement('div');
                     item.className = 'kw-item';
+                    
+                    const hitsCount = kw.hits_count || 0;
+                    const hitsList = kw.hits || [];
+                    
+                    let detailsHtml = '';
+                    if (hitsCount > 0) {
+                        detailsHtml = `
+                            <details class="kw-details">
+                                <summary>Show matched posts (${hitsCount})</summary>
+                                <div class="kw-hits-list">
+                                    ${hitsList.map(h => `
+                                        <a href="${h.url}" target="_blank" class="kw-hit-link">
+                                            <span>👤 ${escapeHtml(h.author || 'Anonymous')}</span>
+                                            <span class="kw-hit-time">${escapeHtml(h.fb_post_time || '')} ↗</span>
+                                        </a>
+                                    `).join('')}
+                                </div>
+                            </details>
+                        `;
+                    }
+                    
                     item.innerHTML = `
-                        <span class="kw-name">${escapeHtml(kw.word)}</span>
+                        <div class="kw-info">
+                            <div class="kw-row">
+                                <span class="kw-name">${escapeHtml(kw.word)}</span>
+                                <span class="kw-hits-badge ${hitsCount > 0 ? 'active' : ''}">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
+                            </div>
+                            <div class="kw-meta">Created: ${formatDate(kw.created_at)}</div>
+                            ${detailsHtml}
+                        </div>
                         <div class="kw-actions">
                             <button onclick="deleteKeyword(${kw.id})">🗑️</button>
                         </div>
