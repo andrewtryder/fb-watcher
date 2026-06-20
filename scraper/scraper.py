@@ -869,6 +869,37 @@ def get_chrome_major_version() -> int | None:
         pass
     return None
 
+def cleanup_chrome_profile_locks():
+    """
+    Remove stale lock files/symlinks from the Chrome user data directory.
+    Stale locks (e.g. SingletonLock) from a previous crash/deployment can
+    prevent Chrome from launching, resulting in connection errors.
+    """
+    if not CHROME_PROFILE_PATH:
+        return
+        
+    profile_dir = os.path.abspath(CHROME_PROFILE_PATH)
+    if not os.path.isdir(profile_dir):
+        return
+        
+    log(f"[driver] Checking for stale lock files in Chrome profile: {profile_dir}")
+    # Standard Chrome/Chromium lock files in the user data directory
+    lock_files = ["SingletonLock", "SingletonSocket", "SingletonCookie", "lock"]
+    
+    for lock_name in lock_files:
+        lock_path = os.path.join(profile_dir, lock_name)
+        # Check using os.path.lexists because SingletonLock is a symlink and os.path.exists can return False if it's broken
+        if os.path.lexists(lock_path):
+            try:
+                log(f"[driver] Removing stale Chrome lock file: {lock_path}")
+                if os.path.islink(lock_path) or os.path.isfile(lock_path):
+                    os.unlink(lock_path)
+                elif os.path.isdir(lock_path):
+                    import shutil
+                    shutil.rmtree(lock_path)
+            except Exception as e:
+                log(f"[driver] Warning: Could not remove Chrome lock file {lock_name}: {e}")
+
 def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4):
     """
     Return a live Selenium WebDriver using undetected-chromedriver Chrome.
@@ -889,6 +920,9 @@ def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4)
                 pass
             current_driver = None
 
+    # Clean up stale locks before attempting to start Chrome
+    cleanup_chrome_profile_locks()
+
     chrome_version = get_chrome_major_version()
     if chrome_version:
         log(f"[driver] Auto-detected Chrome major version: {chrome_version}")
@@ -902,7 +936,8 @@ def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4)
             
             # Enable headless mode if configured
             if HEADLESS:
-                options.add_argument("--headless")
+                options.headless = True
+                options.add_argument("--headless=new")
                 
             # Map persistent profile
             if CHROME_PROFILE_PATH:
@@ -915,7 +950,6 @@ def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4)
             options.add_argument('--window-size=1280,720')
             
             # Low-memory Chrome options
-            options.add_argument('--js-flags=--max-old-space-size=128')
             options.add_argument('--disable-extensions')
             options.add_argument('--disable-background-networking')
             options.add_argument('--disable-background-timer-throttling')

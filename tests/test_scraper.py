@@ -265,4 +265,42 @@ def test_prune_old_posts_3_days(tmp_path):
     conn.close()
 
 
+def test_cleanup_chrome_profile_locks(tmp_path):
+    from unittest.mock import patch
+    import os
+    from scraper.scraper import cleanup_chrome_profile_locks
+    
+    profile_dir = tmp_path / "chrome-profile"
+    profile_dir.mkdir()
+    
+    # Create mock lock files
+    lock_file = profile_dir / "lock"
+    lock_file.write_text("lock content")
+    
+    singleton_lock = profile_dir / "SingletonLock"
+    # Create as symlink if supported, otherwise regular file
+    try:
+        os.symlink("nonexistent-target", str(singleton_lock))
+    except (OSError, AttributeError):
+        singleton_lock.write_text("singleton lock fallback")
+        
+    singleton_socket = profile_dir / "SingletonSocket"
+    singleton_socket.write_text("socket")
+    
+    # Verify they exist
+    assert os.path.lexists(str(lock_file))
+    assert os.path.lexists(str(singleton_lock))
+    assert os.path.lexists(str(singleton_socket))
+    
+    # Run cleanup
+    with patch("scraper.scraper.CHROME_PROFILE_PATH", str(profile_dir)):
+        cleanup_chrome_profile_locks()
+        
+    # Verify they are deleted
+    assert not os.path.lexists(str(lock_file))
+    assert not os.path.lexists(str(singleton_lock))
+    assert not os.path.lexists(str(singleton_socket))
+
+
+
 
