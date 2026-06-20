@@ -26,3 +26,7 @@ fb_dom_dump*.html
 .Trashes
 ehthumbs.db
 Thumbs.db
+
+# Scratch directory
+scratch/
+
