@@ -50,9 +50,9 @@ def auth_cookie(client):
 
 def test_canonicalize_group_url():
     # Valid facebook urls
-    assert canonicalize_group_url("https://www.facebook.com/groups/123456/") == "https://m.facebook.com/groups/123456/"
-    assert canonicalize_group_url("facebook.com/groups/abc?ref=share") == "https://m.facebook.com/groups/abc?ref=share"
-    assert canonicalize_group_url("http://m.facebook.com/groups/foo-bar") == "https://m.facebook.com/groups/foo-bar"
+    assert canonicalize_group_url("https://www.facebook.com/groups/123456/") == "https://m.facebook.com/groups/123456/?sorting_setting=CHRONOLOGICAL"
+    assert canonicalize_group_url("facebook.com/groups/abc?ref=share") == "https://m.facebook.com/groups/abc?ref=share&sorting_setting=CHRONOLOGICAL"
+    assert canonicalize_group_url("http://m.facebook.com/groups/foo-bar") == "https://m.facebook.com/groups/foo-bar?sorting_setting=CHRONOLOGICAL"
     
     # Invalid URLs
     with pytest.raises(ValueError):
@@ -88,7 +88,7 @@ def test_group_crud(client, auth_cookie):
     }, cookies=cookies)
     assert add_response.status_code == 200
     assert add_response.json()["status"] == "success"
-    assert add_response.json()["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share"
+    assert add_response.json()["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share&sorting_setting=CHRONOLOGICAL"
     
     # Get group list
     list_response = client.get("/api/groups", cookies=cookies)
@@ -96,7 +96,7 @@ def test_group_crud(client, auth_cookie):
     groups = list_response.json()
     assert len(groups) == 1
     assert groups[0]["name"] == "Test Neighborhood Group"
-    assert groups[0]["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share"
+    assert groups[0]["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share&sorting_setting=CHRONOLOGICAL"
     group_id = groups[0]["id"]
     
     # Add a keyword to this group

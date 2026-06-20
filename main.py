@@ -31,6 +31,9 @@ PASSWORD_HASH = hashlib.sha256(WEB_PASSWORD.encode()).hexdigest()
 # Set up templates
 templates = Jinja2Templates(directory="templates")
 
+# Mount static files
+app.mount("/static", StaticFiles(directory="static"), name="static")
+
 # Helper to verify auth
 def is_authenticated(request: Request) -> bool:
     token = request.cookies.get("session_token")
@@ -127,8 +130,12 @@ def canonicalize_group_url(url: str) -> str:
     if not path.startswith("/groups/"):
         raise ValueError("URL must target a Facebook group (must start with /groups/)")
         
-    # Reconstruct with m.facebook.com and scheme https while preserving query params
-    new_parsed = parsed._replace(netloc="m.facebook.com", scheme="https")
+    # Reconstruct with m.facebook.com and scheme https while forcing sorting_setting=CHRONOLOGICAL
+    query_params = urllib.parse.parse_qsl(parsed.query)
+    query_dict = dict(query_params)
+    query_dict["sorting_setting"] = "CHRONOLOGICAL"
+    new_query = urllib.parse.urlencode(query_dict)
+    new_parsed = parsed._replace(netloc="m.facebook.com", scheme="https", query=new_query)
     return urllib.parse.urlunparse(new_parsed)
 
 @app.get("/api/status", dependencies=[Depends(verify_api_auth)])
@@ -153,7 +160,8 @@ def get_status(db: sqlite3.Connection = Depends(get_db)):
         "keywords_count": len(active_keywords),
         "keywords": active_keywords,
         "log_buffer": scr.LOG_BUFFER,
-        "last_run": scr.LAST_RUN
+        "last_run": scr.LAST_RUN,
+        "session_status": scr.SESSION_STATUS
     }
 
 @app.get("/api/groups", dependencies=[Depends(verify_api_auth)])

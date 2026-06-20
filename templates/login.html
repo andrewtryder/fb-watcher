@@ -6,32 +6,29 @@
     <title>FB Watcher - Login</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300;400;600;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-color: hsl(222, 47%, 8%);
-            --card-bg: hsla(222, 47%, 15%, 0.7);
-            --border-color: hsla(210, 100%, 56%, 0.15);
-            --primary-accent: hsl(210, 100%, 56%);
-            --primary-accent-hover: hsl(210, 100%, 66%);
-            --text-color: hsl(210, 40%, 96%);
-            --text-muted: hsl(210, 15%, 70%);
-            --error-color: hsl(0, 100%, 65%);
+            --bg-color: #15121b;
+            --card-bg: #12131A;
+            --border-color: #27272A;
+            --primary-accent: #7c3aed;
+            --primary-accent-hover: #905df7;
+            --text-color: #e8dfee;
+            --text-muted: #ccc3d8;
+            --error-color: #FFB4AB;
         }
 
         * {
             box-sizing: border-box;
             margin: 0;
             padding: 0;
-            font-family: 'Outfit', sans-serif;
+            font-family: 'Geist', sans-serif;
             -webkit-font-smoothing: antialiased;
         }
 
         body {
             background-color: var(--bg-color);
-            background-image: 
-                radial-gradient(at 0% 0%, hsla(210, 100%, 56%, 0.08) 0px, transparent 50%),
-                radial-gradient(at 100% 100%, hsla(270, 100%, 56%, 0.08) 0px, transparent 50%);
             color: var(--text-color);
             display: flex;
             align-items: center;
@@ -42,14 +39,11 @@
 
         .login-card {
             background: var(--card-bg);
-            backdrop-filter: blur(16px);
-            -webkit-backdrop-filter: blur(16px);
             border: 1px solid var(--border-color);
-            border-radius: 24px;
+            border-radius: 8px;
             width: 100%;
             max-width: 400px;
             padding: 40px 30px;
-            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
             text-align: center;
             animation: fadeIn 0.6s ease-out;
         }
@@ -57,7 +51,7 @@
         @keyframes fadeIn {
             from {
                 opacity: 0;
-                transform: translateY(20px);
+                transform: translateY(12px);
             }
             to {
                 opacity: 1;
@@ -69,24 +63,12 @@
             margin-bottom: 30px;
         }
 
-        .logo-icon {
-            font-size: 3rem;
-            color: var(--primary-accent);
-            text-shadow: 0 0 20px rgba(30, 144, 255, 0.4);
-            margin-bottom: 10px;
-            display: inline-block;
-            animation: pulse 3s infinite ease-in-out;
-        }
-
-        @keyframes pulse {
-            0%, 100% {
-                transform: scale(1);
-                text-shadow: 0 0 20px rgba(30, 144, 255, 0.4);
-            }
-            50% {
-                transform: scale(1.05);
-                text-shadow: 0 0 35px rgba(30, 144, 255, 0.7);
-            }
+        .logo-image {
+            width: 64px;
+            height: 64px;
+            object-fit: contain;
+            margin: 0 auto 16px auto;
+            display: block;
         }
 
         h1 {
@@ -183,8 +165,8 @@
 <body>
     <div class="login-card">
         <div class="logo-container">
-            <span class="logo-icon">👁️</span>
-            <h1>Watcher Control</h1>
+            <img src="/static/logo.png" alt="Watcher Logo" class="logo-image"/>
+            <h1>FB Watcher</h1>
             <p class="subtitle">Access Facebook Scraper Panel</p>
         </div>
 

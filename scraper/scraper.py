@@ -99,6 +99,7 @@ POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|story_fbid=)(\d+)")
 
 LOG_BUFFER = []
 LAST_RUN = None
+SESSION_STATUS = "OK"
 
 def log(msg: str) -> None:
     now = dt.datetime.utcnow().isoformat() + "+00:00"
@@ -812,8 +813,15 @@ UI_NOISE_TOKENS = [
     "previous comments",
     "comments",
     "top contributor",
+    "rising contributor",
+    "new contributor",
     "get the best experience on the app",
     "loading",
+    "join group",
+    "suggested for you",
+    "your group suggestions",
+    "friends are members",
+    "posts a day",
 ]
 
 
@@ -932,22 +940,57 @@ def extract_post_from_container(container):
     if not author:
         return None
 
-    # --- Time text (first time-ish span.f5) -------------------------
+    # --- Time text: prefer aria-label on the time div (more reliable on m.facebook.com)
+    # The time container has aria-label like ", 1 hour ago, Private group" or
+    # "Rising contributor, , 1 hour ago, Private group"
     fb_post_time_raw = ""
     try:
-        time_spans = container.find_elements(By.CSS_SELECTOR, "span.f5")
-    except NoSuchElementException:
-        time_spans = []
+        time_divs = container.find_elements(
+            By.XPATH,
+            ".//div[@aria-label and ("
+            "contains(@aria-label,' ago') or "
+            "contains(@aria-label,' hour') or "
+            "contains(@aria-label,' minute') or "
+            "contains(@aria-label,' day') or "
+            "contains(@aria-label,' week') or "
+            "contains(translate(@aria-label,'YESTERDAY','yesterday'),'yesterday')"
+            ")]"
+        )
+    except Exception:
+        time_divs = []
 
-    for span in time_spans:
-        txt = (span.text or "").strip()
-        if not txt:
+    for div in time_divs:
+        aria = (div.get_attribute("aria-label") or "").strip()
+        if not aria:
             continue
-        lower = txt.lower()
-        # Rough heuristic: '13h', '2d', 'Yesterday at 4:30 PM', etc.
-        if any(ch in txt for ch in "hmdw") or "yesterday" in lower or " at " in lower:
-            fb_post_time_raw = txt
+        # Extract the time portion from e.g. ", 1 hour ago, Private group"
+        import re as _re
+        m = _re.search(
+            r'(\d+\s+(?:second|minute|hour|day|week)s?\s+ago|yesterday\s+at\s+[\d:apm ]+)',
+            aria, _re.IGNORECASE
+        )
+        if m:
+            fb_post_time_raw = m.group(1)
             break
+
+    # Fallback: scan span.f5 elements
+    if not fb_post_time_raw:
+        try:
+            time_spans = container.find_elements(By.CSS_SELECTOR, "span.f5")
+        except NoSuchElementException:
+            time_spans = []
+
+        for span in time_spans:
+            txt = (span.text or "").strip()
+            if not txt:
+                continue
+            lower = txt.lower()
+            # Rough heuristic: '13h', '2d', 'Yesterday at 4:30 PM', etc.
+            if any(ch in txt for ch in "hmdw") or "yesterday" in lower or " at " in lower:
+                # Make sure it's not UI noise like 'friends are members'
+                if not any(tok in lower for tok in UI_NOISE_TOKENS):
+                    fb_post_time_raw = txt
+                    break
 
     fb_post_time = clean_time(fb_post_time_raw)
 
@@ -1312,12 +1355,32 @@ def check_session_status(driver) -> tuple[bool, str]:
     except Exception as e:
         return True, f"OK (status check failed: {e})"
 
-def scroll_feed(driver, count=3, delay=1.5):
+def scroll_feed(driver, count=8, delay=2.5):
+    """
+    Scroll down the feed incrementally to trigger FB's lazy-loading.
+    Uses incremental pixel-based scrolling rather than scrolling to
+    scrollHeight, because m.facebook.com's virtual DOM uses fixed-height
+    containers that require passing through intermediate scroll positions
+    to fire the lazy-load triggers.
+    """
     log(f"[scrape] Scrolling down feed {count} times to load more posts...")
+    try:
+        viewport_height = driver.execute_script("return window.innerHeight || document.documentElement.clientHeight || 800;")
+    except Exception:
+        viewport_height = 800
+
+    scroll_step = max(viewport_height, 600)  # at least 600px per scroll
     for i in range(count):
         try:
-            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+            current_y = driver.execute_script("return window.pageYOffset || document.documentElement.scrollTop || 0;")
+            target_y = current_y + scroll_step
+            # Smooth incremental scroll in two steps to better trigger lazy loaders
+            driver.execute_script(f"window.scrollTo(0, {target_y // 2});")
+            time.sleep(0.5)
+            driver.execute_script(f"window.scrollTo(0, {target_y});")
             time.sleep(delay)
+            new_y = driver.execute_script("return window.pageYOffset || document.documentElement.scrollTop || 0;")
+            log(f"[scrape]   Scroll {i+1}/{count}: scrolled to y={new_y}")
         except Exception as e:
             log(f"[scrape] Error during scroll #{i+1}: {e}")
             break
@@ -1338,13 +1401,17 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
 
     # Check session status
     is_ok, reason = check_session_status(driver)
+    global SESSION_STATUS
     if not is_ok:
+        SESSION_STATUS = reason
         log(f"[session] WARNING: {reason}")
         send_alert(conn, "session_issue", reason, subject_prefix=group_name)
         return
+    else:
+        SESSION_STATUS = "OK"
 
     # Scroll down the feed to trigger lazy-loaded chronological posts
-    scroll_feed(driver, count=4, delay=2.0)
+    scroll_feed(driver, count=8, delay=2.5)
 
     # Make sure our clipboard hook is installed (cheap no-op if already done)
     install_copy_link_hook(driver)

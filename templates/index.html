@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-    <title>Watcher Panel</title>
+    <title>FB Watcher</title>
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
@@ -13,53 +13,53 @@
           theme: {
             extend: {
               "colors": {
-                      "secondary-container": "#4a4949",
-                      "on-secondary-fixed": "#1c1b1b",
-                      "tertiary-fixed-dim": "#c8c6c5",
-                      "on-tertiary-fixed": "#1b1b1c",
-                      "primary-fixed-dim": "#d2bbff",
-                      "surface": "#12131a",
-                      "primary-fixed": "#eaddff",
-                      "surface-variant": "#33343c",
-                      "on-secondary": "#313030",
-                      "surface-bright": "#383940",
-                      "error-container": "#93000a",
-                      "secondary-fixed-dim": "#c8c6c5",
-                      "tertiary": "#c8c6c5",
-                      "on-surface-variant": "#ccc3d8",
-                      "secondary-fixed": "#e5e2e1",
-                      "surface-dim": "#12131a",
-                      "surface-container-highest": "#33343c",
-                      "tertiary-container": "#676666",
-                      "primary": "#d2bbff",
-                      "surface-tint": "#d2bbff",
-                      "on-tertiary": "#303030",
-                      "on-tertiary-container": "#e7e5e4",
-                      "on-primary-container": "#ede0ff",
-                      "on-background": "#e2e1eb",
-                      "on-secondary-container": "#bab8b7",
-                      "on-error-container": "#ffdad6",
-                      "background": "#12131a",
-                      "surface-container-low": "#1a1b22",
-                      "surface-container-high": "#282a31",
-                      "on-error": "#690005",
-                      "on-secondary-fixed-variant": "#474646",
-                      "on-tertiary-fixed-variant": "#474746",
-                      "on-primary-fixed": "#25005a",
-                      "error": "#ffb4ab",
-                      "on-primary-fixed-variant": "#5a00c6",
-                      "surface-container-lowest": "#0c0e14",
-                      "tertiary-fixed": "#e5e2e1",
-                      "on-surface": "#e2e1eb",
-                      "surface-container": "#1e1f26",
-                      "secondary": "#c8c6c5",
-                      "on-primary": "#3f008e",
-                      "outline-variant": "#4a4455",
-                      "inverse-surface": "#e2e1eb",
-                      "inverse-on-surface": "#2f3037",
-                      "inverse-primary": "#732ee4",
-                      "outline": "#958da1",
-                      "primary-container": "#7c3aed"
+                        "on-primary-fixed-variant": "#5a00c6",
+                        "surface-container-high": "#2c2833",
+                        "on-secondary-fixed": "#1b1c1b",
+                        "surface": "#12131A",
+                        "secondary-fixed": "#e4e2e1",
+                        "outline-variant": "#4a4455",
+                        "secondary": "#c8c6c5",
+                        "on-surface-variant": "#ccc3d8",
+                        "error": "#FFB4AB",
+                        "surface-container-lowest": "#0C0E14",
+                        "primary-fixed": "#eaddff",
+                        "surface-bright": "#3c3742",
+                        "inverse-surface": "#e8dfee",
+                        "surface-dim": "#15121b",
+                        "primary-container": "#7c3aed",
+                        "on-surface": "#e8dfee",
+                        "on-secondary-container": "#b6b5b4",
+                        "tertiary-fixed-dim": "#ffb784",
+                        "on-tertiary": "#4f2500",
+                        "secondary-container": "#474746",
+                        "on-error-container": "#ffdad6",
+                        "on-primary-fixed": "#25005a",
+                        "surface-container-highest": "#37333e",
+                        "on-background": "#e8dfee",
+                        "on-primary": "#3f008e",
+                        "surface-container": "#221e28",
+                        "tertiary-container": "#a15100",
+                        "surface-container-low": "#1d1a24",
+                        "surface-variant": "#37333e",
+                        "primary-fixed-dim": "#d2bbff",
+                        "on-secondary-fixed-variant": "#474746",
+                        "on-tertiary-fixed": "#301400",
+                        "on-tertiary-fixed-variant": "#713700",
+                        "primary": "#d2bbff",
+                        "inverse-primary": "#732ee4",
+                        "outline": "#27272A",
+                        "on-secondary": "#303030",
+                        "tertiary": "#ffb784",
+                        "tertiary-fixed": "#ffdcc6",
+                        "on-tertiary-container": "#ffe0cd",
+                        "on-error": "#690005",
+                        "error-container": "#93000a",
+                        "surface-tint": "#d2bbff",
+                        "secondary-fixed-dim": "#c8c6c5",
+                        "on-primary-container": "#ede0ff",
+                        "inverse-on-surface": "#332f39",
+                        "background": "#15121b"
               },
               "borderRadius": {
                       "DEFAULT": "0.125rem",
@@ -183,34 +183,30 @@
 <body class="bg-background text-on-surface font-body-md text-body-md antialiased overflow-hidden selection:bg-primary-container selection:text-on-primary-container h-screen flex">
 
 <!-- SideNavBar (Desktop Only) -->
-<nav class="bg-background border-r border-outline-variant fixed left-0 top-0 h-full w-[240px] flex flex-col py-stack-lg z-50 hidden md:flex h-screen">
+<nav class="bg-background border-r border-outline fixed left-0 top-0 h-full w-[240px] flex flex-col py-stack-lg z-50 hidden md:flex h-screen">
     <!-- Header Logo & Status -->
     <div class="px-6 mb-stack-lg flex items-center gap-3">
-        <span class="material-symbols-outlined text-primary text-[28px]" style="font-variation-settings: 'FILL' 1;">visibility</span>
+        <img src="/static/logo.png" alt="Watcher Logo" class="w-12 h-12 object-contain rounded-sm"/>
         <div>
-            <div class="text-headline-sm font-headline-sm font-bold text-on-surface tracking-tight">Watcher Panel</div>
-            <div id="sidebar_status" class="text-label-md font-label-md text-on-surface-variant flex items-center gap-1.5 mt-1">
-                <span class="w-2 h-2 rounded-full bg-[#22c55e] inline-block"></span>
-                <span>Scraper Active</span>
-            </div>
+            <div class="text-headline-sm font-headline-sm font-bold text-on-surface tracking-tight">FB Watcher</div>
         </div>
     </div>
     <!-- Main Navigation Links -->
     <div class="flex-1 flex flex-col gap-1 px-3">
+        <!-- Feed -->
+        <button id="side_tab_posts" class="flex items-center gap-3 px-4 py-3 border-l-2 border-primary text-primary bg-surface-container-high transition-colors duration-200 ease-in-out rounded-r w-full text-left cursor-pointer" onclick="switchTab('posts')">
+            <span class="material-symbols-outlined text-[20px]">rss_feed</span>
+            <span class="text-label-md font-label-md">Feed</span>
+        </button>
         <!-- Keywords -->
-        <button id="side_tab_keywords" class="flex items-center gap-3 px-4 py-3 border-l-2 border-primary text-primary bg-surface-container-high transition-colors duration-200 ease-in-out rounded-r w-full text-left cursor-pointer" onclick="switchTab('keywords')">
-            <span class="material-symbols-outlined text-[20px]">search</span>
+        <button id="side_tab_keywords" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('keywords')">
+            <span class="material-symbols-outlined text-[20px]">key</span>
             <span class="text-label-md font-label-md">Keywords</span>
         </button>
         <!-- Groups -->
         <button id="side_tab_groups" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('groups')">
             <span class="material-symbols-outlined text-[20px]">groups</span>
             <span class="text-label-md font-label-md">Groups</span>
-        </button>
-        <!-- Feed -->
-        <button id="side_tab_posts" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('posts')">
-            <span class="material-symbols-outlined text-[20px]">rss_feed</span>
-            <span class="text-label-md font-label-md">Feed</span>
         </button>
         <!-- Logs -->
         <button id="side_tab_logs" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('logs')">
@@ -235,11 +231,11 @@
 <!-- Main Content Area -->
 <main class="flex-1 md:ml-[240px] h-full flex flex-col relative bg-surface-dim overflow-hidden">
     <!-- TopAppBar (Mobile & Desktop Status Bar) -->
-    <header class="bg-surface border-b border-outline-variant flex items-center justify-between w-full h-16 px-container-padding sticky top-0 z-40 shrink-0">
+    <header class="bg-surface border-b border-outline flex items-center justify-between w-full h-16 px-container-padding sticky top-0 z-40 shrink-0">
         <div class="flex items-center gap-3">
-            <span class="material-symbols-outlined text-primary text-[24px] md:hidden" style="font-variation-settings: 'FILL' 1;">visibility</span>
-            <span class="text-headline-md font-headline-md font-bold text-on-surface md:hidden">Watcher Panel</span>
-            <h2 id="page_title" class="hidden md:block text-headline-md font-headline-md font-bold text-on-surface">Keywords</h2>
+            <img src="/static/logo.png" alt="Watcher Logo" class="w-10 h-10 object-contain rounded-sm md:hidden"/>
+            <span class="text-headline-md font-headline-md font-bold text-on-surface md:hidden">FB Watcher</span>
+            <h2 id="page_title" class="hidden md:block text-headline-md font-headline-md font-bold text-on-surface">Feed</h2>
         </div>
         <div class="flex items-center gap-4">
             <span id="last_run_text" class="text-label-md font-label-md text-on-surface-variant font-mono">Last Run: Never</span>
@@ -254,17 +250,25 @@
     <div class="flex-1 overflow-y-auto p-container-padding pb-32 md:pb-container-padding">
         <div class="max-w-4xl mx-auto w-full">
 
+            <!-- Session Alert Banner -->
+            <div id="session_warning_banner" class="hidden mb-6 flex items-center justify-between gap-4 p-4 border border-red-500/30 rounded bg-red-500/10 text-red-500 text-body-md font-semibold">
+                <div class="flex items-center gap-3">
+                    <span class="material-symbols-outlined text-[24px]">warning</span>
+                    <span id="session_warning_message">Facebook Scraper Warning: Logged out or session expired. Please re-run the login script.</span>
+                </div>
+            </div>
+
             <!-- --- KEYWORDS PANEL --- -->
-            <div id="keywords_panel" class="view-panel space-y-stack-lg">
+            <div id="keywords_panel" class="view-panel hidden space-y-stack-lg">
                 <section>
                     <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Manage Keywords</h3>
                     <form id="add_kw_form" class="flex flex-col sm:flex-row gap-4" onsubmit="addKeyword(event)">
                         <div class="relative flex-1 group">
                             <span class="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant group-focus-within:text-primary transition-colors pointer-events-none">add</span>
-                            <input id="keyword_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 pl-12 pr-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="Enter keyword..." type="text" required autocomplete="off"/>
+                            <input id="keyword_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 pl-12 pr-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="Enter keyword..." type="text" required autocomplete="off"/>
                         </div>
                         <div class="sm:w-64">
-                            <select id="keyword_group_select" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all cursor-pointer text-on-surface" required>
+                            <select id="keyword_group_select" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all cursor-pointer text-on-surface" required>
                                 <option value="" disabled selected>Select Group...</option>
                             </select>
                         </div>
@@ -285,15 +289,15 @@
             <div id="groups_panel" class="view-panel hidden space-y-stack-lg">
                 <section>
                     <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Manage Watched Groups</h3>
-                    <form id="add_group_form" class="space-y-4 bg-surface-container border border-outline-variant rounded p-6" onsubmit="addGroup(event)">
+                    <form id="add_group_form" class="space-y-4 bg-surface-container border border-outline rounded p-6" onsubmit="addGroup(event)">
                         <div class="flex flex-col md:flex-row gap-4">
                             <div class="flex-1 flex flex-col gap-2">
                                 <label class="text-label-md font-label-md text-on-surface-variant" for="group_name_input">Group Name</label>
-                                <input id="group_name_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. My Neighborhood Buy/Sell" type="text" required autocomplete="off"/>
+                                <input id="group_name_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. My Neighborhood Buy/Sell" type="text" required autocomplete="off"/>
                             </div>
                             <div class="flex-[2] flex flex-col gap-2">
                                 <label class="text-label-md font-label-md text-on-surface-variant" for="group_url_input">Facebook Group URL</label>
-                                <input id="group_url_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. https://www.facebook.com/groups/12345" type="text" required autocomplete="off"/>
+                                <input id="group_url_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. https://www.facebook.com/groups/12345" type="text" required autocomplete="off"/>
                             </div>
                         </div>
                         <div class="flex justify-end">
@@ -312,7 +316,7 @@
             </div>
 
             <!-- --- POSTS PANEL --- -->
-            <div id="posts_panel" class="view-panel hidden space-y-stack-lg">
+            <div id="posts_panel" class="view-panel space-y-stack-lg">
                 <div class="flex items-center justify-between">
                     <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface">Recent Seen Posts</h3>
                 </div>
@@ -324,9 +328,9 @@
             <!-- --- LOGS PANEL --- -->
             <div id="logs_panel" class="view-panel hidden flex flex-col h-[calc(100vh-180px)] min-h-[400px]">
                 <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Diagnostics Terminal</h3>
-                <div class="flex-1 flex flex-col rounded-lg border border-outline-variant bg-surface-container-lowest overflow-hidden">
+                <div class="flex-1 flex flex-col rounded-lg border border-outline bg-surface-container-lowest overflow-hidden">
                     <!-- Terminal Toolbar -->
-                    <div class="flex justify-between items-center px-4 py-3 bg-surface border-b border-outline-variant">
+                    <div class="flex justify-between items-center px-4 py-3 bg-surface border-b border-outline">
                         <div class="flex gap-2">
                             <div class="w-3 h-3 rounded-full bg-error/50 border border-error"></div>
                             <div class="w-3 h-3 rounded-full bg-tertiary/50 border border-tertiary"></div>
@@ -337,7 +341,7 @@
                                 <span class="material-symbols-outlined text-[16px]">delete</span>
                                 Clear Logs
                             </button>
-                            <button onclick="downloadLogs()" class="flex items-center gap-2 px-3 py-1.5 border border-outline-variant text-on-surface-variant hover:text-on-surface hover:border-on-surface rounded hover:bg-surface-variant transition-colors text-label-md font-label-md cursor-pointer">
+                            <button onclick="downloadLogs()" class="flex items-center gap-2 px-3 py-1.5 border border-outline text-on-surface-variant hover:text-on-surface hover:border-on-surface rounded hover:bg-surface-variant transition-colors text-label-md font-label-md cursor-pointer">
                                 <span class="material-symbols-outlined text-[16px]">download</span>
                                 Download
                             </button>
@@ -354,18 +358,18 @@
             <div id="settings_panel" class="view-panel hidden space-y-stack-lg">
                 <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface">Email Configuration</h3>
                 <div class="max-w-xl">
-                    <form id="settings_form" class="space-y-6 bg-surface-container border border-outline-variant rounded p-8" onsubmit="saveSettings(event)">
+                    <form id="settings_form" class="space-y-6 bg-surface-container border border-outline rounded p-8" onsubmit="saveSettings(event)">
                         <div class="form-group flex flex-col gap-2">
                             <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_user">From Email (SMTP / Gmail User)</label>
-                            <input type="email" id="smtp_user" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="sender@gmail.com" required autocomplete="off">
+                            <input type="email" id="smtp_user" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="sender@gmail.com" required autocomplete="off">
                         </div>
                         <div class="form-group flex flex-col gap-2">
                             <label class="text-label-md font-label-md text-on-surface-variant" for="alert_recipient">To Email (Alert Recipient)</label>
-                            <input type="email" id="alert_recipient" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="recipient@gmail.com" required autocomplete="off">
+                            <input type="email" id="alert_recipient" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="recipient@gmail.com" required autocomplete="off">
                         </div>
                         <div class="form-group flex flex-col gap-2">
                             <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_password">SMTP App Password</label>
-                            <input type="password" id="smtp_password" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="••••••••••••••••" autocomplete="new-password">
+                            <input type="password" id="smtp_password" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="••••••••••••••••" autocomplete="new-password">
                             <span id="password_hint" class="text-[11px] text-on-surface-variant/70">Password is configured. Leave blank to keep existing.</span>
                         </div>
                         <button type="submit" class="w-full bg-primary text-on-primary py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
@@ -381,18 +385,18 @@
 </main>
 
 <!-- Mobile Bottom Navigation Bar (Visible only on small screens) -->
-<div class="md:hidden fixed bottom-0 left-0 w-full bg-surface border-t border-outline-variant flex justify-around items-center h-16 z-50 px-2 pb-safe">
-    <button id="tab_keywords" class="flex flex-col items-center gap-1 p-2 text-primary active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('keywords')">
-        <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">search</span>
+<div class="md:hidden fixed bottom-0 left-0 w-full bg-surface border-t border-outline flex justify-around items-center h-16 z-50 px-2 pb-safe">
+    <button id="tab_posts" class="flex flex-col items-center gap-1 p-2 text-primary active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('posts')">
+        <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">rss_feed</span>
+        <span class="text-[10px] font-label-md">Feed</span>
+    </button>
+    <button id="tab_keywords" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('keywords')">
+        <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 0;">key</span>
         <span class="text-[10px] font-label-md">Keywords</span>
     </button>
     <button id="tab_groups" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('groups')">
         <span class="material-symbols-outlined text-[24px]">groups</span>
         <span class="text-[10px] font-label-md">Groups</span>
-    </button>
-    <button id="tab_posts" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('posts')">
-        <span class="material-symbols-outlined text-[24px]">rss_feed</span>
-        <span class="text-[10px] font-label-md">Feed</span>
     </button>
     <button id="tab_logs" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('logs')">
         <span class="material-symbols-outlined text-[24px]">terminal</span>
@@ -413,7 +417,7 @@
     const TAB_TITLES = {
         keywords: 'Keywords',
         groups: 'Groups',
-        posts: 'Seen Feed',
+        posts: 'Feed',
         logs: 'Diagnostics',
         settings: 'Email Settings'
     };
@@ -491,7 +495,7 @@
             // Update Last Run label
             const lastRunText = document.getElementById('last_run_text');
             if (data.last_run) {
-                lastRunText.textContent = 'Last Run: ' + formatDate(data.last_run);
+                lastRunText.textContent = 'Last Run: ' + getRelativeTime(data.last_run);
             } else {
                 lastRunText.textContent = 'Last Run: Never';
             }
@@ -560,8 +564,26 @@
                 isStale = true; // Never run
             }
 
-            const hasSessionIssue = data.log_buffer && data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out'));
+            const hasSessionIssue = (data.session_status && data.session_status !== 'OK') || (data.log_buffer && data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out')));
             
+            // Toggle session alert banner
+            const banner = document.getElementById('session_warning_banner');
+            const bannerMsg = document.getElementById('session_warning_message');
+            if (hasSessionIssue) {
+                if (banner && bannerMsg) {
+                    banner.classList.remove('hidden');
+                    if (data.session_status && data.session_status !== 'OK') {
+                        bannerMsg.innerText = `Facebook Scraper Warning: ${data.session_status}. Please run the login script.`;
+                    } else {
+                        bannerMsg.innerText = 'Facebook Scraper Warning: Logged out or session expired. Please re-run the login script.';
+                    }
+                }
+            } else {
+                if (banner) {
+                    banner.classList.add('hidden');
+                }
+            }
+
             if (hasSessionIssue || isStale) {
                 const statusText = hasSessionIssue ? 'Session Issue' : 'Scraper Offline';
                 if (sidebarStatus) {
@@ -629,6 +651,32 @@
         }
     }
 
+    // Helper to calculate relative time
+    function getRelativeTime(isoString) {
+        if (!isoString) return 'Never';
+        try {
+            const date = new Date(isoString);
+            const now = new Date();
+            const diffMs = now - date;
+            const diffSecs = Math.floor(diffMs / 1000);
+            const diffMins = Math.floor(diffSecs / 60);
+            const diffHours = Math.floor(diffMins / 60);
+            const diffDays = Math.floor(diffHours / 24);
+
+            if (diffSecs < 60) {
+                return diffSecs <= 5 ? 'Just now' : `${diffSecs}s ago`;
+            } else if (diffMins < 60) {
+                return `${diffMins}m ago`;
+            } else if (diffHours < 24) {
+                return `${diffHours}h ago`;
+            } else {
+                return `${diffDays}d ago`;
+            }
+        } catch (e) {
+            return isoString;
+        }
+    }
+
     // Fetch Groups and Keywords, then render keywords grouped by group
     async function loadKeywords() {
         try {
@@ -689,16 +737,16 @@
             groups.forEach(g => {
                 const groupData = kwByGroup[g.id];
                 const groupSection = document.createElement('div');
-                groupSection.className = 'bg-surface-container border border-outline-variant rounded p-6 mb-6';
+                groupSection.className = 'bg-surface-container border border-outline rounded p-6 mb-6';
                 
                 const groupHeader = document.createElement('div');
-                groupHeader.className = 'flex justify-between items-center pb-4 border-b border-outline-variant mb-4';
+                groupHeader.className = 'flex justify-between items-center pb-4 border-b border-outline mb-4';
                 groupHeader.innerHTML = `
                     <div class="min-w-0 pr-4">
                         <h4 class="text-headline-sm font-bold text-primary truncate">${escapeHtml(g.name)}</h4>
                         <p class="text-xs text-on-surface-variant truncate max-w-md">${escapeHtml(g.url)}</p>
                     </div>
-                    <span class="px-2.5 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px] shrink-0">
+                    <span class="px-2.5 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline text-[11px] shrink-0">
                         ${groupData.list.length} ${groupData.list.length === 1 ? 'keyword' : 'keywords'}
                     </span>
                 `;
@@ -712,7 +760,7 @@
                 } else {
                     groupData.list.forEach(kw => {
                         const item = document.createElement('div');
-                        item.className = 'group flex items-center justify-between p-4 bg-surface-container-low border border-outline-variant rounded hover:border-outline transition-colors relative overflow-hidden';
+                        item.className = 'group flex items-center justify-between p-4 bg-surface-container-low border border-outline rounded hover:border-outline transition-colors relative overflow-hidden';
                         
                         const hitsCount = kw.hits_count || 0;
                         const hitsList = kw.hits || [];
@@ -730,7 +778,7 @@
                                     <summary class="flex items-center gap-1 text-primary hover:text-primary-container text-label-md font-label-md transition-colors cursor-pointer outline-none font-bold">
                                         Show matched posts (${hitsCount})
                                     </summary>
-                                    <div class="mt-2 ml-4 space-y-1.5 border-l border-outline-variant pl-4">
+                                    <div class="mt-2 ml-4 space-y-1.5 border-l border-outline pl-4">
                                         ${hitsList.map(h => `
                                             <a href="${h.url}" target="_blank" class="block text-body-sm text-on-surface-variant hover:text-primary transition-colors py-0.5">
                                                 👤 ${escapeHtml(h.author || 'Anonymous')} - <span class="font-mono text-xs text-on-surface-variant/70">${escapeHtml(h.fb_post_time || '')} ↗</span>
@@ -746,7 +794,7 @@
                         cardContent.innerHTML = `
                             <div class="flex items-center gap-3 mb-1">
                                 <span class="text-body-lg font-bold text-on-surface">${escapeHtml(kw.word)}</span>
-                                <span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px]">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
+                                <span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline text-[11px]">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
                             </div>
                             <p class="text-body-md font-body-md text-on-surface-variant text-xs">Created: ${formatDate(kw.created_at)}</p>
                             ${detailsHtml}
@@ -839,7 +887,7 @@
 
             groups.forEach(g => {
                 const item = document.createElement('div');
-                item.className = 'group flex items-center justify-between p-6 bg-surface-container border border-outline-variant rounded hover:border-outline transition-colors relative overflow-hidden';
+                item.className = 'group flex items-center justify-between p-6 bg-surface-container border border-outline rounded hover:border-outline transition-colors relative overflow-hidden';
                 
                 const hitsCount = g.hits_count || 0;
                 
@@ -946,7 +994,7 @@
 
             posts.forEach(p => {
                 const card = document.createElement('article');
-                card.className = 'bg-surface-container-low border border-outline-variant rounded p-6 hover:border-outline transition-colors relative overflow-hidden group';
+                card.className = 'bg-surface-container-low border border-outline rounded p-6 hover:border-outline transition-colors relative overflow-hidden group';
                 
                 if (p.matched_keyword) {
                     const indicator = document.createElement('div');
@@ -981,7 +1029,7 @@
                         ${escapeHtml(p.body || '')}
                     </p>
                     <div class="mt-2 mb-6">
-                        <img src="/api/posts/${p.id}/screenshot" onerror="this.parentNode.style.display='none'" alt="Post Screenshot" class="max-w-full max-h-72 rounded border border-outline-variant hover:border-primary transition-all cursor-pointer" onclick="window.open('/api/posts/${p.id}/screenshot', '_blank')"/>
+                        <img src="/api/posts/${p.id}/screenshot" onerror="this.parentNode.style.display='none'" alt="Post Screenshot" class="max-w-full max-h-72 rounded border border-outline hover:border-primary transition-all cursor-pointer" onclick="window.open('/api/posts/${p.id}/screenshot', '_blank')"/>
                     </div>
                     <div>
                         ${p.link_valid === 0 ? `
@@ -990,7 +1038,7 @@
                                 Expired (Post Deleted)
                             </span>
                         ` : `
-                            <a class="inline-flex items-center gap-2 px-4 py-2 rounded border border-outline-variant hover:bg-surface-variant hover:border-outline text-on-surface transition-all text-label-md font-label-md bg-surface-container decoration-none" href="${p.url}" target="_blank">
+                            <a class="inline-flex items-center gap-2 px-4 py-2 rounded border border-outline hover:bg-surface-variant hover:border-outline text-on-surface transition-all text-label-md font-label-md bg-surface-container decoration-none" href="${p.url}" target="_blank">
                                 <span class="material-symbols-outlined text-[16px] text-[#3b82f6]">link</span>
                                 View on FB
                             </a>
@@ -1087,8 +1135,7 @@
     }
 
     // Initial Load & Polling intervals
-    loadKeywords();
-    loadStatus();
+    switchTab('posts');
     
     // Auto-refresh logs/status and posts list every 12 seconds
     setInterval(() => {
