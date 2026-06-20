@@ -144,13 +144,29 @@ def init_db():
     )
     conn.commit()
 
-    # Keywords schema
+    # Groups schema
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            url TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+
+    # Keywords schema (group-specific support)
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS keywords (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            word TEXT UNIQUE NOT NULL,
-            created_at TEXT NOT NULL
+            group_id INTEGER,
+            word TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(group_id) REFERENCES groups(id) ON DELETE CASCADE,
+            UNIQUE(group_id, word)
         )
         """
     )
@@ -166,6 +182,51 @@ def init_db():
         """
     )
     conn.commit()
+
+    # Migration: add group_id to keywords table if not exists for legacy databases
+    try:
+        cur.execute("ALTER TABLE keywords ADD COLUMN group_id INTEGER")
+        conn.commit()
+        log("[db] Migrated keywords table structure to add group_id")
+    except sqlite3.OperationalError:
+        pass
+
+    # Seed default groups from TARGET_URLS if groups table is empty
+    try:
+        cur.execute("SELECT COUNT(*) FROM groups")
+        if cur.fetchone()[0] == 0 and TARGET_URLS:
+            log("[db] Seeding initial groups from TARGET_URLS environment variable...")
+            now_str = dt.datetime.utcnow().isoformat() + "+00:00"
+            for url in TARGET_URLS:
+                # Clean and convert www.facebook.com to m.facebook.com for headless scraping
+                clean_url = url.replace("www.facebook.com", "m.facebook.com").strip()
+                name = clean_url
+                match = re.search(r"groups/([^/?]+)", clean_url)
+                if match:
+                    name = f"FB Group {match.group(1)}"
+                else:
+                    name = f"FB Group {clean_url[-15:]}"
+
+                try:
+                    cur.execute(
+                        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+                        (name, clean_url, now_str)
+                    )
+                    log(f"[db] Seeded initial group: '{name}' ({clean_url})")
+                except sqlite3.Error as seed_err:
+                    log(f"[db] Error seeding group '{clean_url}': {seed_err}")
+            conn.commit()
+
+            # Migrate orphaned keywords (keywords with no group_id) to the first group
+            cur.execute("SELECT id FROM groups ORDER BY id LIMIT 1")
+            first_group_row = cur.fetchone()
+            if first_group_row:
+                first_group_id = first_group_row[0]
+                cur.execute("UPDATE keywords SET group_id = ? WHERE group_id IS NULL", (first_group_id,))
+                conn.commit()
+                log(f"[db] Migrated orphaned keywords to first group ID {first_group_id}")
+    except sqlite3.Error as migration_err:
+        log(f"[db] Failed during group table migration or seeding: {migration_err}")
 
     # Migration: add group_url column if it doesn't exist (for existing databases)
     try:
@@ -239,7 +300,7 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", ""))
 
-def send_alert(conn, alert_type: str, message: str):
+def send_alert(conn, alert_type: str, message: str, subject_prefix: str = ""):
     """
     Dispatch an email alert using SMTP parameters from database or environment.
     """
@@ -261,6 +322,8 @@ def send_alert(conn, alert_type: str, message: str):
         
     try:
         subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
+        if subject_prefix:
+            subject = f"[FB Watcher] ALERT: {alert_type.upper()} in {subject_prefix}"
         msg = MIMEText(message)
         msg['Subject'] = subject
         msg['From'] = smtp_user
@@ -275,13 +338,13 @@ def send_alert(conn, alert_type: str, message: str):
         log(f"[alert] Failed to send email alert: {e}")
 
 
-def load_db_keywords(conn) -> list[str]:
+def load_db_keywords(conn, group_id: int) -> list[str]:
     cur = conn.cursor()
     try:
-        cur.execute("SELECT word FROM keywords")
+        cur.execute("SELECT word FROM keywords WHERE group_id = ?", (group_id,))
         return [row[0].strip().lower() for row in cur.fetchall() if row[0]]
     except sqlite3.Error as e:
-        log(f"[db] Error loading keywords: {e}")
+        log(f"[db] Error loading keywords for group {group_id}: {e}")
         return []
 
 def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
@@ -930,7 +993,7 @@ def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
 # Save posts
 # --------------------------------------------------------------------
 
-def save_posts(conn, posts, db_keywords):
+def save_posts(conn, posts, db_keywords, group_name: str):
     """
     Save posts into SQLite, avoiding duplicates by URL+group_url and fb_post_id.
 
@@ -998,7 +1061,8 @@ def save_posts(conn, posts, db_keywords):
             send_alert(
                 conn,
                 "keyword_match",
-                f"Keyword '{matched_keyword}' matched in post by {author}: '{body[:100]}...' - Link: {url}"
+                f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}': '{body[:100]}...' - Link: {url}",
+                subject_prefix=group_name
             )
 
         image_json = json.dumps(image_urls or [])
@@ -1123,7 +1187,7 @@ def scroll_feed(driver, count=3, delay=1.5):
             log(f"[scrape] Error during scroll #{i+1}: {e}")
             break
 
-def scrape_once(driver, conn, group_url: str):
+def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     """
     One full scrape cycle on the m.facebook.com UI for a specific group:
 
@@ -1141,7 +1205,7 @@ def scrape_once(driver, conn, group_url: str):
     is_ok, reason = check_session_status(driver)
     if not is_ok:
         log(f"[session] WARNING: {reason}")
-        send_alert(conn, "session_issue", reason)
+        send_alert(conn, "session_issue", reason, subject_prefix=group_name)
         return
 
     # Scroll down the feed to trigger lazy-loaded chronological posts
@@ -1154,9 +1218,9 @@ def scrape_once(driver, conn, group_url: str):
     seen_signatures_this_cycle: set[str] = set()
     posts_to_save = []
 
-    # Fetch active database keywords for this cycle
-    db_keywords = load_db_keywords(conn)
-    log(f"[scrape] Active matching keywords: {db_keywords}")
+    # Fetch active database keywords for this specific group
+    db_keywords = load_db_keywords(conn, group_id)
+    log(f"[scrape] Active matching keywords for '{group_name}': {db_keywords}")
 
     for _ in range(MAX_NEW_POSTS_PER_CYCLE):
         containers = collect_post_containers(driver)
@@ -1217,7 +1281,7 @@ def scrape_once(driver, conn, group_url: str):
             break
 
     log(f"[scrape] Prepared {len(posts_to_save)} posts from feed for group {group_url}")
-    inserted = save_posts(conn, posts_to_save, db_keywords)
+    inserted = save_posts(conn, posts_to_save, db_keywords, group_name)
     log(f"[scrape] Inserted {inserted} new posts into DB for group {group_url}")
 
     # Optional: dump DOM for debugging
@@ -1291,15 +1355,10 @@ def prune_old_posts(conn):
 # --------------------------------------------------------------------
 
 def main_loop():
-    if not TARGET_URLS:
-        raise RuntimeError("TARGET_URL or TARGET_URLS must be set (comma-separated URLs)")
-
     conn = init_db()
     driver = None
 
     log("[main] Starting FB watcher")
-    log(f"       TARGET_URLS={TARGET_URLS}")
-    log(f"       Number of groups: {len(TARGET_URLS)}")
     log(f"       DB_PATH={DB_PATH}")
     log(f"       HEADLESS={HEADLESS}")
     log(f"       MOBILE_USER_AGENT={MOBILE_USER_AGENT}")
@@ -1316,22 +1375,31 @@ def main_loop():
         cleanup_temp_files()
 
         try:
-            # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
-            driver = ensure_driver(None)
-            
-            # Scrape each group in sequence
-            for group_url in TARGET_URLS:
-                log(f"[main] Processing group: {group_url}")
-                try:
-                    scrape_once(driver, conn, group_url)
-                except Exception as e:
-                    log(f"[main] Error scraping group {group_url}: {e}")
-                    # Continue with next group even if one fails
-                    continue
+            # Query watched groups from database
+            cur = conn.cursor()
+            cur.execute("SELECT id, name, url FROM groups ORDER BY id")
+            db_groups = cur.fetchall()
+
+            if not db_groups:
+                log("[main] No groups configured in database. Skipping this cycle.")
+            else:
+                log(f"[main] Processing {len(db_groups)} watched group(s)")
+                # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
+                driver = ensure_driver(None)
                 
-                # Small delay between groups
-                if len(TARGET_URLS) > 1:
-                    time.sleep(random.uniform(2, 5))
+                # Scrape each group in sequence
+                for group_row in db_groups:
+                    group_id, group_name, group_url = group_row
+                    log(f"[main] Processing group: '{group_name}' ({group_url})")
+                    try:
+                        scrape_once(driver, conn, group_id, group_name, group_url)
+                    except Exception as e:
+                        log(f"[main] Error scraping group '{group_name}': {e}")
+                        # Continue with next group even if one fails
+                        continue
+                    
+                    # Small delay between groups
+                    time.sleep(random.uniform(3, 7))
             
             # Prune old posts from DB to prevent SQLite database growth
             prune_old_posts(conn)

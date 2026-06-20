@@ -202,6 +202,11 @@
             <span class="material-symbols-outlined text-[20px]">search</span>
             <span class="text-label-md font-label-md">Keywords</span>
         </button>
+        <!-- Groups -->
+        <button id="side_tab_groups" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('groups')">
+            <span class="material-symbols-outlined text-[20px]">groups</span>
+            <span class="text-label-md font-label-md">Groups</span>
+        </button>
         <!-- Feed -->
         <button id="side_tab_posts" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('posts')">
             <span class="material-symbols-outlined text-[20px]">rss_feed</span>
@@ -253,10 +258,15 @@
             <div id="keywords_panel" class="view-panel space-y-stack-lg">
                 <section>
                     <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Manage Keywords</h3>
-                    <form id="add_kw_form" class="flex gap-4" onsubmit="addKeyword(event)">
+                    <form id="add_kw_form" class="flex flex-col sm:flex-row gap-4" onsubmit="addKeyword(event)">
                         <div class="relative flex-1 group">
                             <span class="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant group-focus-within:text-primary transition-colors pointer-events-none">add</span>
                             <input id="keyword_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 pl-12 pr-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="Enter keyword..." type="text" required autocomplete="off"/>
+                        </div>
+                        <div class="sm:w-64">
+                            <select id="keyword_group_select" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all cursor-pointer text-on-surface" required>
+                                <option value="" disabled selected>Select Group...</option>
+                            </select>
                         </div>
                         <button type="submit" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors shrink-0 font-bold tracking-wide cursor-pointer">
                             Add
@@ -265,8 +275,38 @@
                 </section>
 
                 <section>
-                    <div id="keywords_list" class="space-y-stack-sm">
+                    <div id="keywords_list" class="space-y-stack-md">
                         <!-- Keywords render here dynamically -->
+                    </div>
+                </section>
+            </div>
+
+            <!-- --- GROUPS PANEL --- -->
+            <div id="groups_panel" class="view-panel hidden space-y-stack-lg">
+                <section>
+                    <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Manage Watched Groups</h3>
+                    <form id="add_group_form" class="space-y-4 bg-surface-container border border-outline-variant rounded p-6" onsubmit="addGroup(event)">
+                        <div class="flex flex-col md:flex-row gap-4">
+                            <div class="flex-1 flex flex-col gap-2">
+                                <label class="text-label-md font-label-md text-on-surface-variant" for="group_name_input">Group Name</label>
+                                <input id="group_name_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. My Neighborhood Buy/Sell" type="text" required autocomplete="off"/>
+                            </div>
+                            <div class="flex-[2] flex flex-col gap-2">
+                                <label class="text-label-md font-label-md text-on-surface-variant" for="group_url_input">Facebook Group URL</label>
+                                <input id="group_url_input" class="w-full bg-surface-container-low border border-outline-variant text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. https://www.facebook.com/groups/12345" type="text" required autocomplete="off"/>
+                            </div>
+                        </div>
+                        <div class="flex justify-end">
+                            <button type="submit" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                                Add Group
+                            </button>
+                        </div>
+                    </form>
+                </section>
+
+                <section>
+                    <div id="groups_list" class="space-y-stack-sm">
+                        <!-- Groups render here dynamically -->
                     </div>
                 </section>
             </div>
@@ -346,6 +386,10 @@
         <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: 'FILL' 1;">search</span>
         <span class="text-[10px] font-label-md">Keywords</span>
     </button>
+    <button id="tab_groups" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('groups')">
+        <span class="material-symbols-outlined text-[24px]">groups</span>
+        <span class="text-[10px] font-label-md">Groups</span>
+    </button>
     <button id="tab_posts" class="flex flex-col items-center gap-1 p-2 text-on-surface-variant active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer" onclick="switchTab('posts')">
         <span class="material-symbols-outlined text-[24px]">rss_feed</span>
         <span class="text-[10px] font-label-md">Feed</span>
@@ -368,6 +412,7 @@
     // Tab titles map for the Header
     const TAB_TITLES = {
         keywords: 'Keywords',
+        groups: 'Groups',
         posts: 'Seen Feed',
         logs: 'Diagnostics',
         settings: 'Email Settings'
@@ -386,7 +431,7 @@
         if (pageTitle) pageTitle.textContent = TAB_TITLES[tabId] || 'Panel';
 
         // Update Side Nav Tabs (Desktop)
-        const sideTabs = ['keywords', 'posts', 'logs', 'settings'];
+        const sideTabs = ['keywords', 'groups', 'posts', 'logs', 'settings'];
         sideTabs.forEach(t => {
             const sideEl = document.getElementById(`side_tab_${t}`);
             if (sideEl) {
@@ -419,7 +464,11 @@
         });
 
         // Fetch data if needed
-        if (tabId === 'posts') {
+        if (tabId === 'keywords') {
+            loadKeywords();
+        } else if (tabId === 'groups') {
+            loadGroups();
+        } else if (tabId === 'posts') {
             loadPosts();
         } else if (tabId === 'logs') {
             loadStatus();
@@ -565,79 +614,141 @@
         }
     }
 
-    // Fetch Keywords
+    // Fetch Groups and Keywords, then render keywords grouped by group
     async function loadKeywords() {
         try {
-            const res = await fetch('/api/keywords');
-            if (res.status === 401) {
+            // First fetch groups to populate the select dropdown and get groups list
+            const groupsRes = await fetch('/api/groups');
+            if (groupsRes.status === 401) {
                 window.location.href = '/login';
                 return;
             }
-            const keywords = await res.json();
+            const groups = await groupsRes.json();
+            
+            // Populate select dropdown
+            const groupSelect = document.getElementById('keyword_group_select');
+            if (groupSelect) {
+                const currentVal = groupSelect.value;
+                groupSelect.innerHTML = '<option value="" disabled selected>Select Group...</option>';
+                groups.forEach(g => {
+                    const opt = document.createElement('option');
+                    opt.value = g.id;
+                    opt.textContent = g.name;
+                    groupSelect.appendChild(opt);
+                });
+                if (currentVal && groups.some(g => g.id == currentVal)) {
+                    groupSelect.value = currentVal;
+                }
+            }
+
+            const keywordsRes = await fetch('/api/keywords');
+            const keywords = await keywordsRes.json();
             const list = document.getElementById('keywords_list');
             list.innerHTML = '';
 
-            if (keywords.length === 0) {
+            if (groups.length === 0) {
                 list.innerHTML = `
                     <div class="empty-state py-12 text-center text-on-surface-variant">
-                        <span class="material-symbols-outlined text-4xl block mb-2">search</span>
-                        <p>No keywords defined. Watcher is currently storing all posts.</p>
+                        <span class="material-symbols-outlined text-4xl block mb-2">groups</span>
+                        <p>No watched groups defined. Please add a group first.</p>
                     </div>
                 `;
                 return;
             }
 
+            // Group keywords by group_id
+            const kwByGroup = {};
+            groups.forEach(g => {
+                kwByGroup[g.id] = {
+                    group: g,
+                    list: []
+                };
+            });
+
             keywords.forEach(kw => {
-                const item = document.createElement('div');
-                item.className = 'group flex items-center justify-between p-6 bg-surface-container border border-outline-variant rounded hover:border-outline transition-colors relative overflow-hidden';
-                
-                const hitsCount = kw.hits_count || 0;
-                const hitsList = kw.hits || [];
-                
-                if (hitsCount > 0) {
-                    // Add subtle indicator bar
-                    const indicator = document.createElement('div');
-                    indicator.className = 'absolute left-0 top-0 bottom-0 w-1 bg-primary/40';
-                    item.appendChild(indicator);
+                if (kwByGroup[kw.group_id]) {
+                    kwByGroup[kw.group_id].list.push(kw);
                 }
+            });
+
+            groups.forEach(g => {
+                const groupData = kwByGroup[g.id];
+                const groupSection = document.createElement('div');
+                groupSection.className = 'bg-surface-container border border-outline-variant rounded p-6 mb-6';
                 
-                let detailsHtml = '';
-                if (hitsCount > 0) {
-                    detailsHtml = `
-                        <details class="mt-3 select-none outline-none">
-                            <summary class="flex items-center gap-1 text-primary hover:text-primary-container text-label-md font-label-md transition-colors cursor-pointer outline-none">
-                                Show matched posts (${hitsCount})
-                            </summary>
-                            <div class="mt-3 ml-4 space-y-2 border-l border-outline-variant pl-4">
-                                ${hitsList.map(h => `
-                                    <a href="${h.url}" target="_blank" class="block text-body-sm text-on-surface-variant hover:text-primary transition-colors py-1">
-                                        👤 ${escapeHtml(h.author || 'Anonymous')} - <span class="font-mono text-xs text-on-surface-variant/70">${escapeHtml(h.fb_post_time || '')} ↗</span>
-                                    </a>
-                                `).join('')}
-                            </div>
-                        </details>
-                    `;
-                }
-                
-                const cardContent = document.createElement('div');
-                cardContent.className = 'flex-1';
-                cardContent.innerHTML = `
-                    <div class="flex items-center gap-3 mb-1">
-                        <span class="text-headline-sm font-headline-sm font-bold text-on-surface">${escapeHtml(kw.word)}</span>
-                        <span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px]">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
+                const groupHeader = document.createElement('div');
+                groupHeader.className = 'flex justify-between items-center pb-4 border-b border-outline-variant mb-4';
+                groupHeader.innerHTML = `
+                    <div class="min-w-0 pr-4">
+                        <h4 class="text-headline-sm font-bold text-primary truncate">${escapeHtml(g.name)}</h4>
+                        <p class="text-xs text-on-surface-variant truncate max-w-md">${escapeHtml(g.url)}</p>
                     </div>
-                    <p class="text-body-md font-body-md text-on-surface-variant text-xs">Created: ${formatDate(kw.created_at)}</p>
-                    ${detailsHtml}
+                    <span class="px-2.5 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px] shrink-0">
+                        ${groupData.list.length} ${groupData.list.length === 1 ? 'keyword' : 'keywords'}
+                    </span>
                 `;
-                item.appendChild(cardContent);
+                groupSection.appendChild(groupHeader);
 
-                const deleteBtn = document.createElement('button');
-                deleteBtn.className = 'text-on-surface-variant hover:text-error transition-colors p-2 rounded hover:bg-surface-variant cursor-pointer self-start';
-                deleteBtn.innerHTML = '<span class="material-symbols-outlined">delete</span>';
-                deleteBtn.onclick = () => deleteKeyword(kw.id);
-                item.appendChild(deleteBtn);
+                const kwListContainer = document.createElement('div');
+                kwListContainer.className = 'space-y-3';
 
-                list.appendChild(item);
+                if (groupData.list.length === 0) {
+                    kwListContainer.innerHTML = `<p class="text-sm text-on-surface-variant/70 italic py-2">No keywords added for this group yet.</p>`;
+                } else {
+                    groupData.list.forEach(kw => {
+                        const item = document.createElement('div');
+                        item.className = 'group flex items-center justify-between p-4 bg-surface-container-low border border-outline-variant rounded hover:border-outline transition-colors relative overflow-hidden';
+                        
+                        const hitsCount = kw.hits_count || 0;
+                        const hitsList = kw.hits || [];
+                        
+                        if (hitsCount > 0) {
+                            const indicator = document.createElement('div');
+                            indicator.className = 'absolute left-0 top-0 bottom-0 w-1 bg-primary/40';
+                            item.appendChild(indicator);
+                        }
+
+                        let detailsHtml = '';
+                        if (hitsCount > 0) {
+                            detailsHtml = `
+                                <details class="mt-2 select-none outline-none">
+                                    <summary class="flex items-center gap-1 text-primary hover:text-primary-container text-label-md font-label-md transition-colors cursor-pointer outline-none font-bold">
+                                        Show matched posts (${hitsCount})
+                                    </summary>
+                                    <div class="mt-2 ml-4 space-y-1.5 border-l border-outline-variant pl-4">
+                                        ${hitsList.map(h => `
+                                            <a href="${h.url}" target="_blank" class="block text-body-sm text-on-surface-variant hover:text-primary transition-colors py-0.5">
+                                                👤 ${escapeHtml(h.author || 'Anonymous')} - <span class="font-mono text-xs text-on-surface-variant/70">${escapeHtml(h.fb_post_time || '')} ↗</span>
+                                            </a>
+                                        `).join('')}
+                                    </div>
+                                </details>
+                            `;
+                        }
+
+                        const cardContent = document.createElement('div');
+                        cardContent.className = 'flex-1';
+                        cardContent.innerHTML = `
+                            <div class="flex items-center gap-3 mb-1">
+                                <span class="text-body-lg font-bold text-on-surface">${escapeHtml(kw.word)}</span>
+                                <span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px]">${hitsCount} ${hitsCount === 1 ? 'hit' : 'hits'}</span>
+                            </div>
+                            <p class="text-body-md font-body-md text-on-surface-variant text-xs">Created: ${formatDate(kw.created_at)}</p>
+                            ${detailsHtml}
+                        `;
+                        item.appendChild(cardContent);
+
+                        const deleteBtn = document.createElement('button');
+                        deleteBtn.className = 'text-on-surface-variant hover:text-error transition-colors p-2 rounded hover:bg-surface-variant cursor-pointer self-start';
+                        deleteBtn.innerHTML = '<span class="material-symbols-outlined">delete</span>';
+                        deleteBtn.onclick = () => deleteKeyword(kw.id);
+                        item.appendChild(deleteBtn);
+
+                        kwListContainer.appendChild(item);
+                    });
+                }
+                groupSection.appendChild(kwListContainer);
+                list.appendChild(groupSection);
             });
         } catch (err) {
             console.error('Error fetching keywords:', err);
@@ -648,11 +759,14 @@
     async function addKeyword(e) {
         e.preventDefault();
         const input = document.getElementById('keyword_input');
+        const select = document.getElementById('keyword_group_select');
         const word = input.value.trim();
-        if (!word) return;
+        const groupId = select.value;
+        if (!word || !groupId) return;
 
         const formData = new FormData();
         formData.append('word', word);
+        formData.append('group_id', groupId);
 
         try {
             const res = await fetch('/api/keywords', {
@@ -683,6 +797,113 @@
             }
         } catch (err) {
             console.error('Error deleting keyword:', err);
+        }
+    }
+
+    // Load Groups
+    async function loadGroups() {
+        try {
+            const res = await fetch('/api/groups');
+            if (res.status === 401) {
+                window.location.href = '/login';
+                return;
+            }
+            const groups = await res.json();
+            const list = document.getElementById('groups_list');
+            list.innerHTML = '';
+
+            if (groups.length === 0) {
+                list.innerHTML = `
+                    <div class="empty-state py-12 text-center text-on-surface-variant">
+                        <span class="material-symbols-outlined text-4xl block mb-2">groups</span>
+                        <p>No watched groups defined.</p>
+                    </div>
+                `;
+                return;
+            }
+
+            groups.forEach(g => {
+                const item = document.createElement('div');
+                item.className = 'group flex items-center justify-between p-6 bg-surface-container border border-outline-variant rounded hover:border-outline transition-colors relative overflow-hidden';
+                
+                const hitsCount = g.hits_count || 0;
+                
+                if (hitsCount > 0) {
+                    const indicator = document.createElement('div');
+                    indicator.className = 'absolute left-0 top-0 bottom-0 w-1 bg-primary/40';
+                    item.appendChild(indicator);
+                }
+
+                const cardContent = document.createElement('div');
+                cardContent.className = 'flex-1 min-w-0 pr-4';
+                cardContent.innerHTML = `
+                    <div class="flex items-center gap-3 mb-1">
+                        <span class="text-headline-sm font-headline-sm font-bold text-on-surface truncate">${escapeHtml(g.name)}</span>
+                        <span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant text-code font-code rounded border border-outline-variant text-[11px] shrink-0">${hitsCount} ${hitsCount === 1 ? 'match' : 'matches'}</span>
+                    </div>
+                    <p class="text-body-md font-body-md text-on-surface-variant text-xs truncate mb-2">
+                        URL: <a href="${g.url}" target="_blank" class="text-primary hover:underline">${escapeHtml(g.url)}</a>
+                    </p>
+                    <p class="text-body-md font-body-md text-on-surface-variant text-[11px]">Added: ${formatDate(g.created_at)}</p>
+                `;
+                item.appendChild(cardContent);
+
+                const deleteBtn = document.createElement('button');
+                deleteBtn.className = 'text-on-surface-variant hover:text-error transition-colors p-2 rounded hover:bg-surface-variant cursor-pointer self-start';
+                deleteBtn.innerHTML = '<span class="material-symbols-outlined">delete</span>';
+                deleteBtn.onclick = () => deleteGroup(g.id);
+                item.appendChild(deleteBtn);
+
+                list.appendChild(item);
+            });
+        } catch (err) {
+            console.error('Error fetching groups:', err);
+        }
+    }
+
+    // Add Group
+    async function addGroup(e) {
+        e.preventDefault();
+        const nameInput = document.getElementById('group_name_input');
+        const urlInput = document.getElementById('group_url_input');
+        const name = nameInput.value.trim();
+        const url = urlInput.value.trim();
+        if (!name || !url) return;
+
+        const formData = new FormData();
+        formData.append('name', name);
+        formData.append('url', url);
+
+        try {
+            const res = await fetch('/api/groups', {
+                method: 'POST',
+                body: formData
+            });
+            if (res.ok) {
+                nameInput.value = '';
+                urlInput.value = '';
+                loadGroups();
+            } else {
+                const data = await res.json();
+                alert(data.detail || 'Error adding group');
+            }
+        } catch (err) {
+            console.error('Error adding group:', err);
+        }
+    }
+
+    // Delete Group
+    async function deleteGroup(id) {
+        if (!confirm('Are you sure you want to delete this group? All associated keywords will also be deleted.')) return;
+        try {
+            const res = await fetch(`/api/groups/${id}`, {
+                method: 'DELETE'
+            });
+            if (res.ok) {
+                loadGroups();
+            }
+        } catch (err) {
+            console.error('Error deleting group:', err);
         }
     }
 
