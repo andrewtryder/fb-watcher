@@ -1690,6 +1690,12 @@ def attempt_auto_login(driver, conn=None):
             return False
 
         # Clear and type email with human-like delays
+        try:
+            email_field.click()
+            time.sleep(random.uniform(0.1, 0.3))
+        except Exception as ce:
+            log(f"[login] Warning: could not click email field: {ce}")
+            
         email_field.clear()
         time.sleep(random.uniform(0.3, 0.8))
         for char in FB_EMAIL:
@@ -1707,6 +1713,12 @@ def attempt_auto_login(driver, conn=None):
             dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
             return False
 
+        try:
+            pass_field.click()
+            time.sleep(random.uniform(0.1, 0.3))
+        except Exception as ce:
+            log(f"[login] Warning: could not click password field: {ce}")
+
         pass_field.clear()
         time.sleep(random.uniform(0.3, 0.8))
         for char in FB_PASSWORD:
@@ -1720,6 +1732,9 @@ def attempt_auto_login(driver, conn=None):
         login_clicked = False
         # Try multiple selector strategies for the login button
         button_selectors = [
+            "div[role='button'][aria-label='Log in']",
+            "[role='button'][aria-label='Log in']",
+            "[aria-label='Log in']",
             "button[name='login']",
             "button[type='submit']",
             "input[type='submit']",
@@ -1738,8 +1753,24 @@ def attempt_auto_login(driver, conn=None):
                 continue
 
         if not login_clicked:
-            # Fallback: try submitting the form directly
+            # Fallback 1: try clicking the Bloks div button via JS
             try:
+                log("[login] Attempting JS button click fallback...")
+                driver.execute_script(
+                    "var btn = document.querySelector('[aria-label=\"Log in\"]') || "
+                    "document.querySelector('[role=\"button\"][aria-label=\"Log in\"]') || "
+                    "Array.from(document.querySelectorAll('[role=\"button\"]')).find(el => el.textContent.includes('Log in'));"
+                    "if (btn) { btn.click(); return true; } return false;"
+                )
+                login_clicked = True
+                log("[login] Clicked button via JS fallback")
+            except Exception as js_err:
+                log(f"[login] JS button click fallback failed: {js_err}")
+
+        if not login_clicked:
+            # Fallback 2: try submitting the form directly
+            try:
+                log("[login] Attempting JS form submit fallback...")
                 driver.execute_script(
                     "document.querySelector('form').submit();"
                 )
