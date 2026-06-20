@@ -479,6 +479,108 @@ def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
     return None
 
 
+def find_matching_keyword_in_labels(labels: list[str], keywords: list[str]) -> str | None:
+    if not labels or not keywords:
+        return None
+    for label in labels:
+        label_lower = label.lower()
+        for kw in keywords:
+            kw_lower = kw.lower().strip()
+            if not kw_lower:
+                continue
+            if kw_lower in label_lower:
+                return kw
+    return None
+
+
+def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) -> tuple[str | None, str | None, list[str]]:
+    """
+    Downloads the first N images (max 2) and sends them to Google Cloud Vision API.
+    Returns (matched_keyword, base64_image_data, detected_labels_list) if a keyword matched, or (None, None, []).
+    """
+    if not keywords or not image_urls:
+        return None, None, []
+
+    # Check if Google Vision credentials are configured
+    has_creds = (
+        os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or
+        os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON") or
+        os.environ.get("GOOGLE_VISION_API_KEY")
+    )
+    if not has_creds:
+        log("[vision] Credentials/API key not configured. Skipping image analysis.")
+        return None, None, []
+
+    try:
+        from google.cloud import vision
+        from google.api_core.client_options import ClientOptions
+        
+        # Support writing GOOGLE_APPLICATION_CREDENTIALS_JSON on the fly
+        creds_json = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON")
+        if creds_json and not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+            temp_creds_path = "/tmp/google_creds.json"
+            with open(temp_creds_path, "w", encoding="utf-8") as f:
+                f.write(creds_json)
+            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = temp_creds_path
+            log(f"[vision] Wrote temporary Google credentials file to {temp_creds_path}")
+
+        api_key = os.environ.get("GOOGLE_VISION_API_KEY")
+        if api_key:
+            client_options = ClientOptions(api_key=api_key)
+            client = vision.ImageAnnotatorClient(client_options=client_options)
+        else:
+            client = vision.ImageAnnotatorClient()
+    except Exception as e:
+        log(f"[vision] Failed to initialize Google Vision client: {e}")
+        return None, None, []
+
+    import requests
+    import base64
+
+    # Process up to 2 images
+    max_images = 2
+    for idx, img_url in enumerate(image_urls[:max_images]):
+        try:
+            log(f"[vision] Downloading image #{idx+1} for Vision API: {img_url[:80]}...")
+            resp = requests.get(img_url, timeout=10)
+            if resp.status_code != 200:
+                log(f"[vision] Failed to download image (status {resp.status_code})")
+                continue
+            
+            image_bytes = resp.content
+            image = vision.Image(content=image_bytes)
+
+            # 1. Label Detection
+            log("[vision] Calling label detection...")
+            label_response = client.label_detection(image=image, max_results=20)
+            labels = [label.description for label in label_response.label_annotations if label.description]
+            log(f"[vision] Detected labels: {labels}")
+
+            matched_kw = find_matching_keyword_in_labels(labels, keywords)
+            if matched_kw:
+                img_b64 = base64.b64encode(image_bytes).decode("utf-8")
+                return matched_kw, img_b64, labels
+
+            # 2. Object Localization (Object Detection)
+            log("[vision] Calling object localization...")
+            object_response = client.object_localization(image=image, max_results=20)
+            objects = [obj.name for obj in object_response.localized_object_annotations if obj.name]
+            log(f"[vision] Detected objects: {objects}")
+
+            matched_kw = find_matching_keyword_in_labels(objects, keywords)
+            if matched_kw:
+                img_b64 = base64.b64encode(image_bytes).decode("utf-8")
+                all_tags = list(set(labels + objects))
+                return matched_kw, img_b64, all_tags
+
+        except Exception as img_err:
+            log(f"[vision] Error analyzing image #{idx+1}: {img_err}")
+            continue
+
+    return None, None, []
+
+
+
 def capture_element_screenshot_base64(driver, element) -> str | None:
     """
     Capture a screenshot of a specific element by:
@@ -597,14 +699,20 @@ def normalize_for_signature(text: str | None) -> str:
     return " ".join(text.lower().split())
 
 
-def make_post_signature(author: str, time_text: str, body: str) -> str:
+def make_post_signature(author: str, time_text: str, body: str, image_urls: list[str] = None) -> str:
     """
     A stable-ish identity for a feed card, ignoring dynamic/relative time updates.
     The time_text parameter is kept for signature compatibility but ignored.
+    For image-only posts, uses a hash of the first image URL to avoid collisions.
     """
     a = normalize_for_signature(author)
     b = normalize_for_signature(body)[:160]  # first ~160 chars is enough
+    if not b and image_urls:
+        import hashlib
+        img_sig = hashlib.md5(image_urls[0].encode("utf-8", errors="ignore")).hexdigest()[:16]
+        return f"{a}|image_only|{img_sig}"
     return f"{a}|{b}"
+
 
 
 def install_copy_link_hook(driver):
@@ -1114,11 +1222,6 @@ def extract_post_from_container(container):
             body_raw = txt
             body_el = el
 
-    if not body_raw or body_el is None:
-        # Probably not a real text post (e.g. image-only) – you can
-        # choose to keep or skip these. For now, we skip.
-        return None
-
     body = clean_body(body_raw)
 
     # --- Images: anything large that's not clearly an avatar --------
@@ -1154,6 +1257,10 @@ def extract_post_from_container(container):
 
         if src not in image_urls:
             image_urls.append(src)
+
+    # If there is no body text AND no images, skip the post
+    if not body and not image_urls:
+        return None
 
     return author, fb_post_time, body, body_el, image_urls
 
@@ -1273,16 +1380,21 @@ def save_posts(conn, posts, db_keywords, group_name: str):
     seen_signatures_this_batch: set[str] = set()
 
     for post_tuple in posts:
-        if len(post_tuple) == 9:
+        if len(post_tuple) == 10:
+            signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64, matched_keyword = post_tuple
+        elif len(post_tuple) == 9:
             signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64 = post_tuple
+            matched_keyword = None
         elif len(post_tuple) == 8:
             signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url = post_tuple
             screenshot_b64 = None
+            matched_keyword = None
         else:
             # Backward compatibility: old format without group_url
             signature, fb_post_id, url, fb_post_time, author, body, image_urls = post_tuple
             group_url = None
             screenshot_b64 = None
+            matched_keyword = None
 
         sig_for_log = signature or ""
         snippet = (body or "")[:80].replace("\n", " ")
@@ -1311,8 +1423,9 @@ def save_posts(conn, posts, db_keywords, group_name: str):
             log("[db]   SKIP: (url, group_url) pair already in DB")
             continue
 
-        # Match against keywords from database
-        matched_keyword = find_matching_keyword(body, db_keywords)
+        # Match against keywords from database if not already set (e.g. by Vision API)
+        if not matched_keyword:
+            matched_keyword = find_matching_keyword(body, db_keywords)
         alert_sent = 0
         if matched_keyword:
             alert_sent = 1
@@ -1525,7 +1638,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 continue
 
             author, fb_post_time, body, body_el, image_urls = extracted
-            signature = make_post_signature(author, fb_post_time, body)
+            signature = make_post_signature(author, fb_post_time, body, image_urls)
 
             log(
                 f"[scrape] Candidate #{idx}: author='{author}', "
@@ -1567,8 +1680,24 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 # Move on to the next candidate.
                 continue
 
+            # If we didn't match via text, and we have images, run Google Vision API
+            if not matched_keyword and image_urls:
+                log(f"[scrape] No text match. Running Google Vision API on {len(image_urls)} images...")
+                vision_keyword, matched_image_b64, detected_tags = analyze_post_images_with_vision(image_urls, db_keywords)
+                if vision_keyword:
+                    log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
+                    matched_keyword = vision_keyword
+                    screenshot_b64 = matched_image_b64
+                    tag_str = ", ".join(detected_tags)
+                    if not body:
+                        body = f"[Vision API matched keyword '{vision_keyword}' from detected tags: {tag_str}] (Image-only post)"
+                    else:
+                        body = f"{body}\n\n[Vision API matched keyword '{vision_keyword}' from detected tags: {tag_str}]"
+                else:
+                    log("[scrape] Vision API: No matching objects/labels found.")
+
             posts_to_save.append(
-                (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64)
+                (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64, matched_keyword)
             )
             seen_signatures_this_cycle.add(signature)
             clicked_this_round = True

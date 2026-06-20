@@ -53,6 +53,75 @@ def test_make_post_signature_time_agnostic():
     assert sig1 == sig2
     assert sig1 == "alice|selling treadmill"
 
+
+def test_make_post_signature_image_only():
+    from scraper.scraper import make_post_signature
+    
+    # Empty body, but has image_urls
+    sig1 = make_post_signature("Bob", "1h ago", "", ["https://cdn.xx.fbcdn.net/v/t39.30808-6/123_n.jpg"])
+    sig2 = make_post_signature("Bob", "2h ago", "", ["https://cdn.xx.fbcdn.net/v/t39.30808-6/123_n.jpg"])
+    
+    assert sig1 == sig2
+    assert "bob|image_only|" in sig1
+    
+    # Different image url must result in different signature
+    sig3 = make_post_signature("Bob", "1h ago", "", ["https://cdn.xx.fbcdn.net/v/t39.30808-6/456_n.jpg"])
+    assert sig1 != sig3
+
+
+def test_find_matching_keyword_in_labels():
+    from scraper.scraper import find_matching_keyword_in_labels
+    
+    keywords = ["treadmill", "plant"]
+    
+    # Matches case insensitively & substring
+    assert find_matching_keyword_in_labels(["Houseplant", "Flora"], keywords) == "plant"
+    assert find_matching_keyword_in_labels(["Treadmill machine"], keywords) == "treadmill"
+    
+    # No match
+    assert find_matching_keyword_in_labels(["Car", "Wheel"], keywords) is None
+    assert find_matching_keyword_in_labels([], keywords) is None
+
+
+def test_analyze_post_images_with_vision_mock():
+    from unittest.mock import patch, MagicMock
+    from scraper.scraper import analyze_post_images_with_vision
+    import os
+    
+    # Set env vars to bypass credentials check
+    with patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "fake_api_key"}):
+        # Mock requests.get and vision client
+        with patch("requests.get") as mock_get, \
+             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
+            
+            # Mock requests response
+            mock_resp = MagicMock()
+            mock_resp.status_code = 200
+            mock_resp.content = b"fake_image_bytes"
+            mock_get.return_value = mock_resp
+            
+            # Mock Vision client and response
+            mock_client = MagicMock()
+            mock_client_cls.return_value = mock_client
+            
+            # Setup labels response
+            mock_label_ann = MagicMock()
+            mock_label_ann.description = "We found a Houseplant"
+            mock_label_resp = MagicMock()
+            mock_label_resp.label_annotations = [mock_label_ann]
+            mock_client.label_detection.return_value = mock_label_resp
+            
+            # Run image analysis
+            matched_kw, img_b64, tags = analyze_post_images_with_vision(
+                ["http://example.com/img.jpg"],
+                ["plant"]
+            )
+            
+            assert matched_kw == "plant"
+            assert img_b64 is not None
+            assert "We found a Houseplant" in tags
+
+
 def test_capture_element_screenshot_base64_resize():
     from unittest.mock import MagicMock, patch
     from scraper.scraper import capture_element_screenshot_base64
