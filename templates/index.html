@@ -957,7 +957,10 @@
                             <h2 class="text-headline-sm font-headline-sm text-on-surface font-semibold">${escapeHtml(p.author || 'Anonymous')}</h2>
                             ${matchPill}
                         </div>
-                        <span class="text-label-md font-label-md text-on-surface-variant text-xs">${escapeHtml(p.fb_post_time || '')}</span>
+                        <div class="text-right flex flex-col items-end">
+                            <span class="text-label-md font-label-md text-on-surface-variant text-xs">${escapeHtml(p.fb_post_time || '')}</span>
+                            <span class="text-[10px] font-mono text-on-surface-variant/60 mt-1">Found: ${formatDate(p.created_at)}</span>
+                        </div>
                     </div>
                     <p class="text-body-md font-body-md text-on-surface-variant mb-6 leading-relaxed">
                         ${escapeHtml(p.body || '')}
@@ -966,10 +969,17 @@
                         <img src="/api/posts/${p.id}/screenshot" onerror="this.parentNode.style.display='none'" alt="Post Screenshot" class="max-w-full max-h-72 rounded border border-outline-variant hover:border-primary transition-all cursor-pointer" onclick="window.open('/api/posts/${p.id}/screenshot', '_blank')"/>
                     </div>
                     <div>
-                        <a class="inline-flex items-center gap-2 px-4 py-2 rounded border border-outline-variant hover:bg-surface-variant hover:border-outline text-on-surface transition-all text-label-md font-label-md bg-surface-container decoration-none" href="${p.url}" target="_blank">
-                            <span class="material-symbols-outlined text-[16px] text-[#3b82f6]">link</span>
-                            View on FB
-                        </a>
+                        ${p.link_valid === 0 ? `
+                            <span class="inline-flex items-center gap-2 px-4 py-2 rounded border border-error/30 bg-error/10 text-error text-label-md font-label-md select-none">
+                                <span class="material-symbols-outlined text-[16px]">link_off</span>
+                                Expired (Post Deleted)
+                            </span>
+                        ` : `
+                            <a class="inline-flex items-center gap-2 px-4 py-2 rounded border border-outline-variant hover:bg-surface-variant hover:border-outline text-on-surface transition-all text-label-md font-label-md bg-surface-container decoration-none" href="${p.url}" target="_blank">
+                                <span class="material-symbols-outlined text-[16px] text-[#3b82f6]">link</span>
+                                View on FB
+                            </a>
+                        `}
                     </div>
                 `;
                 list.appendChild(card);

@@ -294,7 +294,7 @@ def list_posts(db: sqlite3.Connection = Depends(get_db)):
     # Fetch last 150 posts, excluding screenshot column to avoid large JSON payloads
     cursor.execute(
         """
-        SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time, signature, group_url, matched_keyword, alert_sent 
+        SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time, signature, group_url, matched_keyword, alert_sent, link_valid 
         FROM posts 
         ORDER BY 
             CASE WHEN matched_keyword IS NOT NULL THEN 0 ELSE 1 END,

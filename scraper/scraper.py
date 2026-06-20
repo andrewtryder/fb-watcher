@@ -263,6 +263,14 @@ def init_db():
     except sqlite3.OperationalError:
         pass
 
+    # Migration: add link_valid column if it doesn't exist
+    try:
+        cur.execute("ALTER TABLE posts ADD COLUMN link_valid INTEGER")
+        conn.commit()
+        log("[db] Added link_valid column to existing database")
+    except sqlite3.OperationalError:
+        pass
+
     # Ensure there is a UNIQUE index on url (avoid dup rows by URL)
     try:
         cur.execute("DROP INDEX IF EXISTS idx_posts_url")
@@ -1436,6 +1444,79 @@ def prune_old_posts(conn):
         log(f"[db] Error pruning old posts: {e}")
 
 
+def check_post_link_validity(driver, url: str) -> bool:
+    try:
+        driver.get(url)
+        time.sleep(3.0) # wait for page to load
+        
+        # Get page source/text
+        body_text = ""
+        try:
+            body_text = driver.find_element(By.TAG_NAME, "body").text.lower()
+        except Exception:
+            pass
+        
+        # Check for typical Facebook deletion/unavailable messages
+        unavailable_phrases = [
+            "content isn't available",
+            "link you followed may have expired",
+            "page isn't available",
+            "attachment unavailable",
+            "content not found",
+            "link may be broken",
+            "page not found"
+        ]
+        
+        for phrase in unavailable_phrases:
+            if phrase in body_text:
+                return False
+                
+        return True
+    except Exception as e:
+        log(f"[validity] Error checking validity for {url}: {e}")
+        return True # Default to True on errors to avoid false negatives
+
+
+def verify_matched_links_validity(driver, conn):
+    log("[validity] Checking validity of recently matched post links...")
+    cur = conn.cursor()
+    # Fetch up to 5 recently matched posts (from last 48 hours) that are still marked as valid or untested
+    forty_eight_hours_ago = (dt.datetime.utcnow() - dt.timedelta(hours=48)).isoformat()
+    try:
+        cur.execute(
+            """
+            SELECT id, url, author FROM posts 
+            WHERE matched_keyword IS NOT NULL 
+              AND (link_valid IS NULL OR link_valid = 1)
+              AND created_at > ?
+            ORDER BY created_at DESC
+            LIMIT 5
+            """,
+            (forty_eight_hours_ago,)
+        )
+        posts_to_check = cur.fetchall()
+        if not posts_to_check:
+            log("[validity] No recent matched posts to verify.")
+            return
+            
+        for row in posts_to_check:
+            post_id, url, author = row
+            if not url:
+                continue
+            log(f"[validity] Checking link for post #{post_id} by {author}...")
+            is_valid = check_post_link_validity(driver, url)
+            
+            if not is_valid:
+                log(f"[validity]   Post #{post_id} link is INVALID (deleted or unavailable)")
+                cur.execute("UPDATE posts SET link_valid = 0 WHERE id = ?", (post_id,))
+            else:
+                log(f"[validity]   Post #{post_id} link is still valid")
+                cur.execute("UPDATE posts SET link_valid = 1 WHERE id = ?", (post_id,))
+            conn.commit()
+    except sqlite3.Error as e:
+        log(f"[validity] Database error during link validity check: {e}")
+
+
 # --------------------------------------------------------------------
 # Main loop
 # --------------------------------------------------------------------
@@ -1486,6 +1567,13 @@ def main_loop():
                     
                     # Small delay between groups
                     time.sleep(random.uniform(3, 7))
+                
+                # Verify matched links validity in the background using the same driver
+                if driver is not None:
+                    try:
+                        verify_matched_links_validity(driver, conn)
+                    except Exception as e:
+                        log(f"[main] Error checking link validity: {e}")
             
             # Prune old posts from DB to prevent SQLite database growth
             prune_old_posts(conn)
