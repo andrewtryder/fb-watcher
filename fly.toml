@@ -1,0 +1,39 @@
+# fly.toml app configuration file generated for fb-watcher on 2026-06-19T23:54:55-04:00
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
+
+app = 'fb-watcher'
+primary_region = 'ewr'
+
+[build]
+  dockerfile = 'scraper/Dockerfile'
+
+[env]
+  ALERT_RECIPIENT = 'user@example.com'
+  CHROME_PROFILE_PATH = '/data/chrome-profile'
+  DB_PATH = '/data/posts.db'
+  HEADLESS = '1'
+  MAX_INTERVAL_SECONDS = '240'
+  MIN_INTERVAL_SECONDS = '60'
+  SMTP_PORT = '587'
+  SMTP_SERVER = 'smtp.gmail.com'
+  SMTP_USER = 'user@example.com'
+  TARGET_URL = 'https://m.facebook.com/groups/freecyclesandown/?sorting_setting=CHRONOLOGICAL'
+
+[[mounts]]
+  source = 'watcher_data'
+  destination = '/data'
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = 'off'
+  auto_start_machines = true
+  min_machines_running = 1
+
+[[vm]]
+  memory = '1gb'
+  cpu_kind = 'shared'
+  cpus = 1
+  memory_mb = 1024

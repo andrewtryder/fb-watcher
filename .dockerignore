@@ -1,0 +1,15 @@
+# Exclude local runtime data, caches, and environment files from Docker build context
+.git
+.github
+.venv
+venv
+chrome-profile
+selenium-profile
+data
+__pycache__
+*.pyc
+*.pyo
+*.pyd
+.env
+.dockerignore
+fly.toml

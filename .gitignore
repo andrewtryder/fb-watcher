@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+env/
+.env
+
+# Profiles and large assets
+chrome-profile/
+chrome-profile.tar.gz
+selenium-profile/
+data/
+*.db
+*.log
+fb_dom_dump*.html
+
+# System files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db

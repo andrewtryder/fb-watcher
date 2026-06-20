@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>FB Watcher - Control Center</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-color: hsl(222, 47%, 6%);
+            --card-bg: hsla(222, 47%, 12%, 0.7);
+            --card-hover: hsla(222, 47%, 16%, 0.85);
+            --border-color: hsla(210, 100%, 56%, 0.15);
+            --primary-accent: hsl(210, 100%, 56%);
+            --primary-accent-hover: hsl(210, 100%, 66%);
+            --accent-success: hsl(145, 80%, 45%);
+            --accent-warning: hsl(40, 100%, 55%);
+            --accent-error: hsl(0, 100%, 60%);
+            --text-color: hsl(210, 40%, 96%);
+            --text-muted: hsl(210, 15%, 70%);
+            --terminal-bg: hsl(222, 50%, 4%);
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Outfit', sans-serif;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(at 0% 0%, hsla(210, 100%, 56%, 0.06) 0px, transparent 50%),
+                radial-gradient(at 100% 100%, hsla(270, 100%, 56%, 0.06) 0px, transparent 50%);
+            color: var(--text-color);
+            min-height: 100vh;
+            padding-bottom: 80px; /* Safe space for mobile bottom tabs */
+        }
+
+        header {
+            background: rgba(12, 20, 36, 0.8);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border-bottom: 1px solid var(--border-color);
+            padding: 15px 20px;
+            position: sticky;
+            top: 0;
+            z-index: 100;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .header-logo {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            text-decoration: none;
+            color: inherit;
+        }
+
+        .header-logo span {
+            font-size: 1.5rem;
+            text-shadow: 0 0 10px rgba(30, 144, 255, 0.4);
+        }
+
+        .header-logo h1 {
+            font-size: 1.25rem;
+            font-weight: 800;
+            letter-spacing: -0.5px;
+        }
+
+        .status-badge {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            background: rgba(46, 204, 113, 0.1);
+            border: 1px solid rgba(46, 204, 113, 0.2);
+            color: var(--accent-success);
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+
+        .status-badge.warning {
+            background: rgba(243, 156, 18, 0.1);
+            border: 1px solid rgba(243, 156, 18, 0.2);
+            color: var(--accent-warning);
+        }
+
+        .status-dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background-color: currentColor;
+            animation: pulse-dot 1.5s infinite;
+        }
+
+        @keyframes pulse-dot {
+            0%, 100% { opacity: 0.5; }
+            50% { opacity: 1; }
+        }
+
+        main {
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+
+        .view-panel {
+            display: none;
+            animation: fadeIn 0.4s ease-out;
+        }
+
+        .view-panel.active {
+            display: block;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        /* --- Tab Navigation (Bottom Bar for Mobile) --- */
+        .bottom-nav {
+            position: fixed;
+            bottom: 0;
+            left: 0;
+            right: 0;
+            background: rgba(12, 20, 36, 0.95);
+            backdrop-filter: blur(20px);
+            -webkit-backdrop-filter: blur(20px);
+            border-top: 1px solid var(--border-color);
+            display: flex;
+            justify-content: space-around;
+            padding: 10px 0;
+            z-index: 100;
+        }
+
+        .nav-tab {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            color: var(--text-muted);
+            text-decoration: none;
+            font-size: 0.75rem;
+            font-weight: 500;
+            background: none;
+            border: none;
+            cursor: pointer;
+            transition: all 0.3s;
+            flex: 1;
+        }
+
+        .nav-tab.active {
+            color: var(--primary-accent);
+        }
+
+        .nav-tab span.icon {
+            font-size: 1.4rem;
+        }
+
+        /* --- Keywords View CSS --- */
+        .add-kw-form {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 25px;
+        }
+
+        .input-kw {
+            flex: 1;
+            padding: 14px 18px;
+            border-radius: 12px;
+            background: rgba(0, 0, 0, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            color: #fff;
+            font-size: 1rem;
+            outline: none;
+            transition: all 0.3s;
+        }
+
+        .input-kw:focus {
+            border-color: var(--primary-accent);
+            box-shadow: 0 0 0 3px rgba(30, 144, 255, 0.25);
+        }
+
+        .btn-add {
+            padding: 0 24px;
+            border-radius: 12px;
+            background: var(--primary-accent);
+            border: none;
+            color: #fff;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .btn-add:hover {
+            background: var(--primary-accent-hover);
+        }
+
+        .kw-list {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .kw-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 16px 20px;
+            background: var(--card-bg);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 14px;
+            transition: all 0.3s;
+        }
+
+        .kw-item:hover {
+            background: var(--card-hover);
+            border-color: var(--border-color);
+        }
+
+        .kw-name {
+            font-weight: 600;
+            font-size: 1.05rem;
+            letter-spacing: -0.2px;
+        }
+
+        .kw-actions button {
+            background: rgba(255, 59, 48, 0.1);
+            border: 1px solid rgba(255, 59, 48, 0.2);
+            color: var(--accent-error);
+            width: 36px;
+            height: 36px;
+            border-radius: 8px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .kw-actions button:hover {
+            background: var(--accent-error);
+            color: #fff;
+            transform: scale(1.05);
+        }
+
+        /* --- Posts View CSS --- */
+        .post-card {
+            background: var(--card-bg);
+            border: 1px solid rgba(255, 255, 255, 0.04);
+            border-radius: 18px;
+            padding: 20px;
+            margin-bottom: 20px;
+            transition: all 0.3s;
+            position: relative;
+            overflow: hidden;
+        }
+
+        .post-card:hover {
+            background: var(--card-hover);
+            border-color: var(--border-color);
+        }
+
+        .post-card.matched {
+            border-left: 4px solid var(--accent-warning);
+        }
+
+        .post-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: start;
+            margin-bottom: 12px;
+        }
+
+        .post-author {
+            font-weight: 700;
+            font-size: 1.1rem;
+        }
+
+        .post-time {
+            color: var(--text-muted);
+            font-size: 0.8rem;
+        }
+
+        .post-match-pill {
+            background: rgba(243, 156, 18, 0.15);
+            border: 1px solid rgba(243, 156, 18, 0.3);
+            color: var(--accent-warning);
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 0.75rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            display: inline-block;
+            margin-bottom: 10px;
+        }
+
+        .post-body {
+            font-size: 0.95rem;
+            line-height: 1.5;
+            color: hsl(210, 20%, 90%);
+            margin-bottom: 15px;
+            white-space: pre-wrap;
+        }
+
+        .post-link-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            text-decoration: none;
+            background: rgba(30, 144, 255, 0.1);
+            border: 1px solid rgba(30, 144, 255, 0.2);
+            color: var(--primary-accent);
+            padding: 8px 16px;
+            border-radius: 8px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            transition: all 0.3s;
+        }
+
+        .post-link-btn:hover {
+            background: var(--primary-accent);
+            color: #fff;
+        }
+
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: var(--text-muted);
+        }
+
+        .empty-state span.icon {
+            font-size: 3rem;
+            margin-bottom: 15px;
+            display: block;
+        }
+
+        /* --- Logs View CSS --- */
+        .terminal-container {
+            background: var(--terminal-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 16px;
+            padding: 20px;
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.85rem;
+            color: hsl(120, 100%, 75%);
+            max-height: 500px;
+            overflow-y: auto;
+            box-shadow: inset 0 0 15px rgba(0, 0, 0, 0.8);
+        }
+
+        .log-line {
+            margin-bottom: 6px;
+            line-height: 1.4;
+            white-space: pre-wrap;
+            word-break: break-all;
+        }
+
+        /* --- Page titles --- */
+        .section-title {
+            font-size: 1.4rem;
+            font-weight: 800;
+            margin-bottom: 20px;
+            letter-spacing: -0.3px;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <a href="/" class="header-logo">
+            <span>👁️</span>
+            <h1>Watcher Panel</h1>
+        </a>
+        <div id="session_badge" class="status-badge">
+            <span class="status-dot"></span>
+            <span id="badge_text">Active</span>
+        </div>
+    </header>
+
+    <main>
+        <!-- --- KEYWORDS PANEL --- -->
+        <div id="keywords_panel" class="view-panel active">
+            <h2 class="section-title">Manage Keywords</h2>
+            <form id="add_kw_form" class="add-kw-form" onsubmit="addKeyword(event)">
+                <input type="text" id="keyword_input" class="input-kw" placeholder="Enter keyword..." required autocomplete="off">
+                <button type="submit" id="add_keyword_button" class="btn-add">Add</button>
+            </form>
+            <div id="keywords_list" class="kw-list">
+                <!-- Keywords will be rendered here dynamically -->
+            </div>
+        </div>
+
+        <!-- --- POSTS PANEL --- -->
+        <div id="posts_panel" class="view-panel">
+            <h2 class="section-title">Seen Posts</h2>
+            <div id="posts_list">
+                <!-- Posts will be rendered here dynamically -->
+            </div>
+        </div>
+
+        <!-- --- LOGS PANEL --- -->
+        <div id="logs_panel" class="view-panel">
+            <h2 class="section-title">Diagnostics Terminal</h2>
+            <div id="terminal" class="terminal-container">
+                <!-- Logs will be loaded here dynamically -->
+            </div>
+        </div>
+    </main>
+
+    <!-- Bottom Navigation Bar for Mobile Tapping -->
+    <nav class="bottom-nav">
+        <button id="tab_keywords" class="nav-tab active" onclick="switchTab('keywords')">
+            <span class="icon">🔑</span>
+            <span>Keywords</span>
+        </button>
+        <button id="tab_posts" class="nav-tab" onclick="switchTab('posts')">
+            <span class="icon">📮</span>
+            <span>Feed</span>
+        </button>
+        <button id="tab_logs" class="nav-tab" onclick="switchTab('logs')">
+            <span class="icon">💻</span>
+            <span>Logs</span>
+        </button>
+        <a href="/logout" class="nav-tab">
+            <span class="icon">🚪</span>
+            <span>Logout</span>
+        </a>
+    </nav>
+
+    <script>
+        // Switch Navigation Tabs
+        function switchTab(tabId) {
+            // Remove active class from all tabs & panels
+            document.querySelectorAll('.nav-tab').forEach(t => t.classList.remove('active'));
+            document.querySelectorAll('.view-panel').forEach(p => p.classList.remove('active'));
+
+            // Add active class to target tab & panel
+            document.getElementById(`tab_${tabId}`).classList.add('active');
+            document.getElementById(`${tabId}_panel`).classList.add('active');
+
+            if (tabId === 'posts') {
+                loadPosts();
+            } else if (tabId === 'logs') {
+                loadStatus();
+                scrollTerminalToBottom();
+            }
+        }
+
+        // Fetch Status & Logs
+        async function loadStatus() {
+            try {
+                const res = await fetch('/api/status');
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return;
+                }
+                const data = await res.json();
+                
+                // Render Logs
+                const terminal = document.getElementById('terminal');
+                const wasAtBottom = terminal.scrollHeight - terminal.clientHeight <= terminal.scrollTop + 20;
+                
+                terminal.innerHTML = '';
+                if (data.log_buffer && data.log_buffer.length > 0) {
+                    data.log_buffer.forEach(line => {
+                        const div = document.createElement('div');
+                        div.className = 'log-line';
+                        
+                        // Style warnings or errors
+                        if (line.includes('WARNING') || line.includes('session_issue')) {
+                            div.style.color = 'var(--accent-warning)';
+                        } else if (line.includes('ALERT') || line.includes('Error') || line.includes('Failed')) {
+                            div.style.color = 'var(--accent-error)';
+                        }
+                        
+                        div.textContent = line;
+                        terminal.appendChild(div);
+                    });
+                    
+                    if (wasAtBottom) {
+                        scrollTerminalToBottom();
+                    }
+                } else {
+                    terminal.innerHTML = '<div class="empty-state">No logs captured yet.</div>';
+                }
+
+                // Update session badge if log contains session warning
+                const badge = document.getElementById('session_badge');
+                const badgeText = document.getElementById('badge_text');
+                const hasSessionIssue = data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out'));
+                
+                if (hasSessionIssue) {
+                    badge.className = 'status-badge warning';
+                    badgeText.textContent = 'Session Issue';
+                } else {
+                    badge.className = 'status-badge';
+                    badgeText.textContent = 'Scraper Active';
+                }
+            } catch (err) {
+                console.error('Error loading status:', err);
+            }
+        }
+
+        function scrollTerminalToBottom() {
+            const terminal = document.getElementById('terminal');
+            terminal.scrollTop = terminal.scrollHeight;
+        }
+
+        // Fetch Keywords
+        async function loadKeywords() {
+            try {
+                const res = await fetch('/api/keywords');
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return;
+                }
+                const keywords = await res.json();
+                const list = document.getElementById('keywords_list');
+                list.innerHTML = '';
+
+                if (keywords.length === 0) {
+                    list.innerHTML = `
+                        <div class="empty-state">
+                            <span class="icon">🔑</span>
+                            <p>No keywords defined. Watcher is currently storing all posts.</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                keywords.forEach(kw => {
+                    const item = document.createElement('div');
+                    item.className = 'kw-item';
+                    item.innerHTML = `
+                        <span class="kw-name">${escapeHtml(kw.word)}</span>
+                        <div class="kw-actions">
+                            <button onclick="deleteKeyword(${kw.id})">🗑️</button>
+                        </div>
+                    `;
+                    list.appendChild(item);
+                });
+            } catch (err) {
+                console.error('Error fetching keywords:', err);
+            }
+        }
+
+        // Add Keyword
+        async function addKeyword(e) {
+            e.preventDefault();
+            const input = document.getElementById('keyword_input');
+            const word = input.value.trim();
+            if (!word) return;
+
+            const formData = new FormData();
+            formData.append('word', word);
+
+            try {
+                const res = await fetch('/api/keywords', {
+                    method: 'POST',
+                    body: formData
+                });
+                if (res.ok) {
+                    input.value = '';
+                    loadKeywords();
+                } else {
+                    const data = await res.json();
+                    alert(data.detail || 'Error adding keyword');
+                }
+            } catch (err) {
+                console.error('Error adding keyword:', err);
+            }
+        }
+
+        // Delete Keyword
+        async function deleteKeyword(id) {
+            try {
+                const res = await fetch(`/api/keywords/${id}`, {
+                    method: 'DELETE'
+                });
+                if (res.ok) {
+                    loadKeywords();
+                }
+            } catch (err) {
+                console.error('Error deleting keyword:', err);
+            }
+        }
+
+        // Fetch Posts
+        async function loadPosts() {
+            try {
+                const res = await fetch('/api/posts');
+                if (res.status === 401) {
+                    window.location.href = '/login';
+                    return;
+                }
+                const posts = await res.json();
+                const list = document.getElementById('posts_list');
+                list.innerHTML = '';
+
+                if (posts.length === 0) {
+                    list.innerHTML = `
+                        <div class="empty-state">
+                            <span class="icon">📮</span>
+                            <p>No posts saved in database yet.</p>
+                        </div>
+                    `;
+                    return;
+                }
+
+                posts.forEach(p => {
+                    const card = document.createElement('div');
+                    card.className = p.matched_keyword ? 'post-card matched' : 'post-card';
+                    
+                    let matchPill = '';
+                    if (p.matched_keyword) {
+                        matchPill = `<div class="post-match-pill">✨ Matches: ${escapeHtml(p.matched_keyword)}</div>`;
+                    }
+
+                    card.innerHTML = `
+                        <div class="post-header">
+                            <div>
+                                <span class="post-author">${escapeHtml(p.author || 'Anonymous')}</span>
+                                ${matchPill}
+                            </div>
+                            <span class="post-time">${escapeHtml(p.fb_post_time || '')}</span>
+                        </div>
+                        <p class="post-body">${escapeHtml(p.body || '')}</p>
+                        <a href="${p.url}" target="_blank" class="post-link-btn">🔗 View on FB</a>
+                    `;
+                    list.appendChild(card);
+                });
+            } catch (err) {
+                console.error('Error loading posts:', err);
+            }
+        }
+
+        // Helper to escape HTML characters
+        function escapeHtml(str) {
+            if (!str) return '';
+            return str
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#039;");
+        }
+
+        // Initial Load & Polling intervals
+        loadKeywords();
+        loadStatus();
+        
+        // Auto-refresh logs/status and posts list every 12 seconds
+        setInterval(() => {
+            loadStatus();
+            if (document.getElementById('posts_panel').classList.contains('active')) {
+                loadPosts();
+            }
+        }, 12000);
+    </script>
+</body>
+</html>

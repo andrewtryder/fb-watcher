@@ -1,0 +1,16 @@
+services:
+  scraper:
+    build:
+      context: .
+      dockerfile: scraper/Dockerfile
+    platform: linux/amd64 # Force amd64 to run Google Chrome reliably via emulation on Mac M-chips
+    shm_size: 2g          # Provide enough shared memory to prevent headless Chrome from crashing
+    ports:
+      - "8000:8000"       # Expose FastAPI web server port
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./chrome-profile:/app/chrome-profile
+    command: ["python", "-u", "main.py"]
+    restart: unless-stopped

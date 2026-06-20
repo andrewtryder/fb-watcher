@@ -1,0 +1,10 @@
+selenium>=4.25.0
+undetected-chromedriver>=3.5.5
+setuptools
+fastapi
+uvicorn[standard]
+jinja2
+python-multipart
+
+
+

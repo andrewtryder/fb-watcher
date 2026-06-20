@@ -1,0 +1,1205 @@
+# scraper/scraper.py
+
+import os
+import time
+import random
+import json
+import sqlite3
+import datetime as dt
+import re
+import subprocess
+import smtplib
+from email.mime.text import MIMEText
+
+
+from selenium import webdriver
+from selenium.webdriver.common.by import By
+from selenium.common.exceptions import (
+    NoSuchElementException,
+    StaleElementReferenceException,
+)
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
+import undetected_chromedriver as uc
+
+# --------------------------------------------------------------------
+# Config from environment
+# --------------------------------------------------------------------
+
+# Load .env file if it exists locally
+env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+if os.path.exists(env_path):
+    with open(env_path) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, val = line.split("=", 1)
+                os.environ.setdefault(key.strip(), val.strip())
+
+
+# Support both TARGET_URL (single) and TARGET_URLS (comma-separated) for backward compatibility
+TARGET_URL = os.getenv("TARGET_URL")
+TARGET_URLS_STR = os.getenv("TARGET_URLS", "")
+if TARGET_URLS_STR:
+    # Parse comma-separated URLs
+    TARGET_URLS = [url.strip() for url in TARGET_URLS_STR.split(",") if url.strip()]
+elif TARGET_URL:
+    # Backward compatibility: single TARGET_URL
+    TARGET_URLS = [TARGET_URL]
+else:
+    TARGET_URLS = []
+
+# Persistent Chrome profile directory
+CHROME_PROFILE_PATH = os.getenv("CHROME_PROFILE_PATH", os.getenv("FIREFOX_PROFILE_PATH", "/app/chrome-profile"))
+
+
+# Mobile UA – can be overridden via MOBILE_USER_AGENT env if you want
+MOBILE_USER_AGENT = os.getenv(
+    "MOBILE_USER_AGENT",
+    "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/129.0.0.0 Mobile Safari/537.36",
+)
+
+KEYWORDS = [
+    k.strip().lower()
+    for k in os.getenv("KEYWORDS", "").split(",")
+    if k.strip()
+]
+
+DB_PATH = os.getenv("DB_PATH", "data/posts.db")
+
+# Support both old and new env variable names for intervals
+MIN_INTERVAL_SECONDS = int(
+    os.getenv("MIN_INTERVAL_SECONDS", os.getenv("CYCLE_MIN_SECONDS", "240"))
+)
+MAX_INTERVAL_SECONDS = int(
+    os.getenv("MAX_INTERVAL_SECONDS", os.getenv("CYCLE_MAX_SECONDS", "600"))
+)
+
+# HEADLESS: 1 => headless, 0 => visible in VNC
+HEADLESS = (
+    os.getenv("HEADLESS", "0") == "1"
+    or os.getenv("FIREFOX_HEADLESS", "0") == "1"
+)
+
+# How many *new* posts to click per cycle at most
+MAX_NEW_POSTS_PER_CYCLE = int(os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"))
+
+# We can see story.php URLs plus /posts/ and /permalink/ patterns
+POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|story_fbid=)(\d+)")
+
+
+# --------------------------------------------------------------------
+# Logging helper
+# --------------------------------------------------------------------
+
+LOG_BUFFER = []
+
+def log(msg: str) -> None:
+    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    formatted = f"[{now} UTC] {msg}"
+    print(formatted, flush=True)
+    LOG_BUFFER.append(formatted)
+    if len(LOG_BUFFER) > 100:
+        LOG_BUFFER.pop(0)
+
+
+
+# --------------------------------------------------------------------
+# DB setup
+# --------------------------------------------------------------------
+
+def init_db():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    cur = conn.cursor()
+
+    # Base schema (includes signature column for lightweight de-dupe)
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at   TEXT NOT NULL,
+            author       TEXT,
+            body         TEXT,
+            url          TEXT,
+            image_urls   TEXT,
+            fb_post_id   TEXT,
+            fb_post_time TEXT,
+            signature    TEXT,
+            group_url    TEXT,
+            matched_keyword TEXT,
+            alert_sent   INTEGER DEFAULT 0
+        )
+        """
+    )
+    conn.commit()
+
+    # Keywords schema
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS keywords (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            word TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+
+    # Migration: add group_url column if it doesn't exist (for existing databases)
+    try:
+        cur.execute("ALTER TABLE posts ADD COLUMN group_url TEXT")
+        conn.commit()
+        log("[db] Added group_url column to existing database")
+    except sqlite3.OperationalError:
+        pass
+
+    # Migration: add matched_keyword column if it doesn't exist
+    try:
+        cur.execute("ALTER TABLE posts ADD COLUMN matched_keyword TEXT")
+        conn.commit()
+        log("[db] Added matched_keyword column to existing database")
+    except sqlite3.OperationalError:
+        pass
+
+    # Migration: add alert_sent column if it doesn't exist
+    try:
+        cur.execute("ALTER TABLE posts ADD COLUMN alert_sent INTEGER DEFAULT 0")
+        conn.commit()
+        log("[db] Added alert_sent column to existing database")
+    except sqlite3.OperationalError:
+        pass
+
+    # Ensure there is a UNIQUE index on url (avoid dup rows by URL)
+    try:
+        cur.execute("DROP INDEX IF EXISTS idx_posts_url")
+        conn.commit()
+    except sqlite3.Error:
+        pass
+
+    # Create composite unique index on (url, group_url) to allow same URL in different groups
+    try:
+        cur.execute("CREATE UNIQUE INDEX idx_posts_url_group ON posts(url, group_url)")
+        conn.commit()
+    except sqlite3.Error:
+        pass
+
+    return conn
+
+
+# --------------------------------------------------------------------
+# Alerting and Keyword Matching Helpers
+# --------------------------------------------------------------------
+
+SMTP_SERVER = os.getenv("SMTP_SERVER", "smtp.gmail.com")
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
+SMTP_USER = os.getenv("SMTP_USER", "")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
+ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", ""))
+
+def send_alert(alert_type: str, message: str):
+    """
+    Dispatch an email alert using smtplib.
+    """
+    log(f"🔔 [ALERT] [{alert_type.upper()}] {message}")
+    
+    if not SMTP_USER or not SMTP_PASSWORD:
+        log("[alert] SMTP credentials not configured, skipping email dispatch.")
+        return
+        
+    try:
+        subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
+        msg = MIMEText(message)
+        msg['Subject'] = subject
+        msg['From'] = SMTP_USER
+        msg['To'] = ALERT_RECIPIENT
+
+        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASSWORD)
+            server.sendmail(SMTP_USER, [ALERT_RECIPIENT], msg.as_string())
+        log(f"[alert] Email dispatched successfully to {ALERT_RECIPIENT}")
+    except Exception as e:
+        log(f"[alert] Failed to send email alert: {e}")
+
+
+def load_db_keywords(conn) -> list[str]:
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT word FROM keywords")
+        return [row[0].strip().lower() for row in cur.fetchall() if row[0]]
+    except sqlite3.Error as e:
+        log(f"[db] Error loading keywords: {e}")
+        return []
+
+def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
+    """Return the first keyword that matches the text, or None if no match."""
+    if not keywords:
+        return None
+    lower = (text or "").lower()
+    for kw in keywords:
+        if kw in lower:
+            return kw
+    return None
+
+
+def extract_post_id(url: str | None):
+    if not url:
+        return None
+    m = POST_ID_RE.search(url)
+    return m.group(1) if m else None
+
+
+def canonicalize_url(url: str | None) -> str | None:
+    """
+    For m.facebook.com story URLs we MUST keep the query string,
+    because the post ID lives in story_fbid=...
+
+    So we ONLY strip the fragment (#...) and trim whitespace.
+    """
+    if not url:
+        return None
+    # Drop only the fragment
+    url = url.split("#", 1)[0].strip()
+    return url
+
+
+def normalize_for_signature(text: str | None) -> str:
+    if not text:
+        return ""
+    # Collapse whitespace and lowercase
+    return " ".join(text.lower().split())
+
+
+def make_post_signature(author: str, time_text: str, body: str) -> str:
+    """
+    A stable-ish identity for a feed card, ignoring edits to trailing text.
+    """
+    a = normalize_for_signature(author)
+    t = normalize_for_signature(time_text)
+    b = normalize_for_signature(body)[:160]  # first ~160 chars is enough
+    return f"{a}|{t}|{b}"
+
+def install_copy_link_hook(driver):
+    """
+    Monkey-patch navigator.clipboard.writeText so that we can
+    capture 'Copy link' permalinks into window.__lastCopiedLink.
+    Safe to call multiple times; it no-ops after the first.
+    """
+    script = """
+    (function () {
+      if (window.__fbCopyHookInstalled) {
+        return;
+      }
+      window.__fbCopyHookInstalled = true;
+      window.__lastCopiedLink = null;
+      if (!navigator.clipboard || !navigator.clipboard.writeText) {
+        return;
+      }
+      const origWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
+      navigator.clipboard.writeText = function (text) {
+        try {
+          window.__lastCopiedLink = text;
+        } catch (e) {}
+        try {
+          return origWriteText(text);
+        } catch (e) {
+          // ignore errors from the original, we only care about our capture
+          return Promise.resolve();
+        }
+      };
+    })();
+    """
+    try:
+        driver.execute_script(script)
+        log("[hook] Installed navigator.clipboard.writeText hook")
+    except Exception as e:
+        log(f"[hook] Failed to install clipboard hook: {e}")
+
+
+def get_permalink_via_copy_link(driver, author: str, timeout: int = 10):
+    """
+    Fallback path: use the 'More options for {author}' menu + 'Copy link'
+    and read the permalink from our clipboard hook
+
+    Returns (canonical_url, fb_post_id) or (None, None) on failure.
+    """
+    # aria-label usually like: "More options for Destinee Wise's post"
+    xpath_menu = (
+        f"//div[@aria-label=\"More options for {author}'s post\"]"
+        " | "
+        f"//div[starts-with(@aria-label, 'More options for ')"
+        f" and contains(@aria-label, \"{author}\")]"
+    )
+
+    try:
+        menu_btn = WebDriverWait(driver, timeout).until(
+            EC.element_to_be_clickable((By.XPATH, xpath_menu))
+        )
+    except Exception:
+        log(f"[nav] Could not find 'More options' button for author={author}")
+        return None, None
+
+    # Scroll into view and click the menu
+    try:
+        driver.execute_script(
+            "arguments[0].scrollIntoView({block:'center'});", menu_btn
+        )
+    except Exception:
+        pass
+
+    try:
+        driver.execute_script("arguments[0].click();", menu_btn)
+    except Exception:
+        try:
+            menu_btn.click()
+        except Exception as e:
+            log(f"[nav] Failed to click 'More options' for {author}: {e}")
+            return None, None
+
+    # Now wait for the 'Copy link' button
+    try:
+        copy_btn = WebDriverWait(driver, timeout).until(
+            EC.element_to_be_clickable(
+                (By.XPATH, "//span[normalize-space()='Copy link']/ancestor::div[@role='button']")
+            )
+        )
+    except Exception:
+        log(f"[nav] 'Copy link' not found in menu for author={author}")
+        return None, None
+
+    try:
+        driver.execute_script("arguments[0].click();", copy_btn)
+    except Exception:
+        try:
+            copy_btn.click()
+        except Exception as e:
+            log(f"[nav] Failed to click 'Copy link' for {author}: {e}")
+            return None, None
+
+    # Give FB a moment to call navigator.clipboard.writeText(...)
+    time.sleep(1)
+
+    try:
+        link = driver.execute_script("return window.__lastCopiedLink || null;")
+    except Exception as e:
+        log(f"[nav] Failed to read __lastCopiedLink: {e}")
+        return None, None
+
+    if not link:
+        log("[nav] Clipboard hook did not capture a link")
+        return None, None
+
+    canon = canonicalize_url(link)
+    fb_post_id = extract_post_id(link)
+    log(f"[nav] Copy-link result: raw='{link}', canonical='{canon}', fb_post_id={fb_post_id}")
+    return canon, fb_post_id
+
+
+# --------------------------------------------------------------------
+# Selenium driver bootstrap
+# --------------------------------------------------------------------
+
+def get_chrome_major_version() -> int | None:
+    try:
+        # Check macOS path
+        macos_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+        if os.path.exists(macos_path):
+            cmd = [macos_path, "--version"]
+            out = subprocess.check_output(cmd).decode("utf-8").strip()
+            m = re.search(r"Google Chrome (\d+)", out)
+            if m:
+                return int(m.group(1))
+        # Check standard Linux paths
+        for binary in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]:
+            try:
+                out = subprocess.check_output([binary, "--version"]).decode("utf-8").strip()
+                m = re.search(r"(\d+)\.\d+\.\d+", out)
+                if m:
+                    return int(m.group(1))
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return None
+
+def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4):
+    """
+    Return a live Selenium WebDriver using undetected-chromedriver Chrome.
+
+    - Reuses an existing driver if it's still alive.
+    - If not, creates a local Chrome driver with our persistent profile.
+    - Retries launch up to `max_attempts` times.
+    """
+    # Reuse existing driver if it's alive
+    if current_driver is not None:
+        try:
+            _ = current_driver.current_url
+            return current_driver
+        except Exception:
+            try:
+                current_driver.quit()
+            except Exception:
+                pass
+            current_driver = None
+
+    chrome_version = get_chrome_major_version()
+    if chrome_version:
+        log(f"[driver] Auto-detected Chrome major version: {chrome_version}")
+    else:
+        log("[driver] Could not auto-detect Chrome version; letting undetected-chromedriver self-detect.")
+
+    last_exc = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            options = uc.ChromeOptions()
+            
+            # Enable headless mode if configured
+            if HEADLESS:
+                options.add_argument("--headless")
+                
+            # Map persistent profile
+            if CHROME_PROFILE_PATH:
+                options.user_data_dir = os.path.abspath(CHROME_PROFILE_PATH)
+
+            # Disable typical automation flags / bypass detection
+            options.add_argument('--no-sandbox')
+            options.add_argument('--disable-dev-shm-usage')
+            options.add_argument('--disable-gpu')
+            options.add_argument('--window-size=1280,720')
+            
+            # Low-memory Chrome options
+            options.add_argument('--js-flags=--max-old-space-size=128')
+            options.add_argument('--disable-extensions')
+            options.add_argument('--disable-background-networking')
+            options.add_argument('--disable-background-timer-throttling')
+            options.add_argument('--disable-renderer-backgrounding')
+            options.add_argument('--disable-sync')
+            options.add_argument('--mute-audio')
+            
+            # Avoid Chrome automation flags
+            options.add_argument('--disable-blink-features=AutomationControlled')
+
+            # Force the mobile UA
+            options.add_argument(f"--user-agent={MOBILE_USER_AGENT}")
+
+            # Disable notifications and credentials popups
+            options.add_experimental_option('prefs', {
+                'profile.default_content_setting_values.notifications': 2,
+                'profile.password_manager_enabled': False,
+                'credentials_enable_service': False
+            })
+
+            log(
+                f"[driver] Launching local Chrome using undetected-chromedriver, "
+                f"headless={HEADLESS}, profile={CHROME_PROFILE_PATH}, "
+                f"attempt {attempt}/{max_attempts}"
+            )
+            driver = uc.Chrome(
+                options=options,
+                user_data_dir=os.path.abspath(CHROME_PROFILE_PATH) if CHROME_PROFILE_PATH else None,
+                headless=HEADLESS,
+                use_subprocess=True,
+                version_main=chrome_version
+            )
+            # Confirm effective UA from within the browser
+            try:
+                ua = driver.execute_script("return navigator.userAgent;")
+                log(f"[driver] navigator.userAgent = {ua}")
+            except Exception as e:
+                log(f"[driver] Could not read navigator.userAgent: {e}")
+
+            log(f"[driver] Connected, session id={driver.session_id}")
+            return driver
+        except Exception as e:
+            last_exc = e
+            log(
+                f"[driver] Failed to launch Chrome "
+                f"(attempt {attempt}/{max_attempts}): {e}"
+            )
+            time.sleep(delay_seconds)
+
+    raise RuntimeError(
+        f"Could not launch Chrome after {max_attempts} attempts: {last_exc}"
+    )
+
+
+# --------------------------------------------------------------------
+# DOM helpers for the m.facebook.com group feed
+# --------------------------------------------------------------------
+
+UI_NOISE_TOKENS = [
+    # NOTE: deliberately *no* bare "like" or "share" here,
+    # to avoid hitting real sentences like "feel like" in post text.
+    "write a comment",
+    "comment as",
+    "view previous comments",
+    "view more comments",
+    "previous comments",
+    "comments",
+    "top contributor",
+    "get the best experience on the app",
+    "loading",
+]
+
+
+def clean_time(text: str | None) -> str:
+    """
+    Strip FB's invisible / icon glyphs and normalize the time text.
+    Examples:
+      '‎‎13h‎󰞋󱙫' -> '13h ago'
+      'Yesterday at 4:30 PM' -> 'Yesterday at 4:30 PM'
+    """
+    if not text:
+        return ""
+    # keep only basic printable ASCII (space through ~)
+    cleaned = re.sub(r"[^\x20-\x7E]", "", text)
+    cleaned = cleaned.strip()
+
+    # Optional: add 'ago' for relative times like '13h', '2d', '45m'
+    if re.fullmatch(r"\d+[hdmw]", cleaned):
+        return cleaned + " ago"
+    return cleaned
+
+
+def clean_body(text: str | None) -> str:
+    """
+    Remove FB zero-width / icon glyphs and normalize whitespace.
+    """
+    if not text:
+        return ""
+    # Drop non-printable / non-ASCII (kills emojis + FB icons)
+    cleaned = re.sub(r"[^\x09\x0A\x0D\x20-\x7E]", "", text)
+    # Collapse all whitespace (including newlines) to single spaces
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned.strip()
+
+
+def load_existing_signatures(conn, group_url: str) -> set[str]:
+    """
+    Load signatures from DB for a specific group so we don't re-click posts we've already stored.
+    If the column doesn't exist (older DB), just return empty set.
+    """
+    cur = conn.cursor()
+    try:
+        # Filter by group_url if the column exists
+        cur.execute(
+            "SELECT signature FROM posts WHERE signature IS NOT NULL AND group_url = ?",
+            (group_url,)
+        )
+        sigs = {row[0] for row in cur.fetchall() if row[0]}
+        log(f"[scrape] Loaded {len(sigs)} existing signatures from DB for group {group_url}")
+        return sigs
+    except sqlite3.OperationalError as e:
+        if "no such column" in str(e).lower():
+            # Fallback: try without group_url filter (for old DBs)
+            try:
+                cur.execute("SELECT signature FROM posts WHERE signature IS NOT NULL")
+                sigs = {row[0] for row in cur.fetchall() if row[0]}
+                log(f"[scrape] Loaded {len(sigs)} existing signatures from DB (no group filter)")
+                return sigs
+            except sqlite3.OperationalError:
+                log("[scrape] WARNING: posts.signature column missing; existing-signature de-dupe disabled")
+                return set()
+        raise
+
+
+def collect_post_containers(driver):
+    """
+    Find the top-level "cards" that correspond to posts in the group feed.
+
+    We require:
+      - data-tracking-duration-id
+      - a post-profile-image avatar (data-testid starts with 'post-profile-image')
+      - an author span.f2.a
+      - at least one time span.f5
+
+    NOTE: We deliberately do *not* require an ancestor with role='main'
+    because the m.facebook.com DOM you shared does not have that wrapper.
+    """
+    log("[scrape] Collecting post containers from feed (no scrolling)...")
+    try:
+        containers = driver.find_elements(
+            By.XPATH,
+            "//div[@data-tracking-duration-id and "
+            ".//div[starts-with(@data-testid, 'post-profile-image')] and "
+            ".//span[contains(@class,'f2') and contains(@class,'a')] and "
+            ".//span[contains(@class,'f5')]]"
+        )
+    except Exception as e:
+        log(f"[scrape] Error while finding post containers: {e}")
+        containers = []
+
+    log(f"[scrape] Found {len(containers)} candidate post containers on feed page")
+    return containers
+
+
+
+
+def extract_post_from_container(container):
+    """
+    Given a single post container (one card in the feed), extract:
+
+      - author
+      - fb_post_time (cleaned, e.g. '13h ago')
+      - body (cleaned)
+      - body_el (WebElement for the body text)
+      - image_urls (list[str])
+
+    Returns None on failure.
+    """
+    # --- Author -----------------------------------------------------
+    try:
+        author_span = container.find_element(By.CSS_SELECTOR, "span.f2.a")
+        author = (author_span.text or "").strip()
+    except NoSuchElementException:
+        return None
+
+    if not author:
+        return None
+
+    # --- Time text (first time-ish span.f5) -------------------------
+    fb_post_time_raw = ""
+    try:
+        time_spans = container.find_elements(By.CSS_SELECTOR, "span.f5")
+    except NoSuchElementException:
+        time_spans = []
+
+    for span in time_spans:
+        txt = (span.text or "").strip()
+        if not txt:
+            continue
+        lower = txt.lower()
+        # Rough heuristic: '13h', '2d', 'Yesterday at 4:30 PM', etc.
+        if any(ch in txt for ch in "hmdw") or "yesterday" in lower or " at " in lower:
+            fb_post_time_raw = txt
+            break
+
+    fb_post_time = clean_time(fb_post_time_raw)
+
+    # --- Body text: largest non-UI native-text block ----------------
+    body_raw = ""
+    body_el = None
+    best_len = 0
+
+    try:
+        text_blocks = container.find_elements(
+            By.XPATH, ".//div[contains(@class,'native-text')]"
+        )
+    except NoSuchElementException:
+        text_blocks = []
+
+    for el in text_blocks:
+        try:
+            txt = (el.text or "").strip()
+        except Exception:
+            continue
+
+        if not txt:
+            continue
+
+        lower = txt.lower()
+
+        # Skip author name itself
+        if txt == author:
+            continue
+
+        # Skip obvious UI / noise if it's short-ish
+        if any(tok in lower for tok in UI_NOISE_TOKENS) and len(txt) < 60:
+            continue
+
+        # Heuristic: longest remaining block is the body
+        if len(txt) > best_len:
+            best_len = len(txt)
+            body_raw = txt
+            body_el = el
+
+    if not body_raw or body_el is None:
+        # Probably not a real text post (e.g. image-only) – you can
+        # choose to keep or skip these. For now, we skip.
+        return None
+
+    body = clean_body(body_raw)
+
+    # --- Images: anything large that's not clearly an avatar --------
+    image_urls: list[str] = []
+    try:
+        img_elems = container.find_elements(By.TAG_NAME, "img")
+    except NoSuchElementException:
+        img_elems = []
+
+    for img in img_elems:
+        src = img.get_attribute("src") or ""
+        if not src:
+            continue
+        lower_src = src.lower()
+
+        # Skip emoji/icons/ui bits
+        if "emoji.php" in lower_src:
+            continue
+        if lower_src.startswith("data:image/svg+xml"):
+            continue
+        if "/rsrc.php/" in lower_src:
+            continue
+
+        # Ignore tiny icons / likely avatars
+        try:
+            w = int(img.get_attribute("width") or "0")
+            h = int(img.get_attribute("height") or "0")
+        except ValueError:
+            w = h = 0
+
+        if w and h and (w < 80 or h < 80):
+            continue
+
+        if src not in image_urls:
+            image_urls.append(src)
+
+    return author, fb_post_time, body, body_el, image_urls
+
+
+def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
+    """
+    Navigate from a feed card to its standalone story/permalink URL.
+
+    Strategy:
+      1. Prefer explicit <a> anchors with story.php or /permalink/.
+      2. If none are present, fall back to the 'Copy link' menu path.
+
+    Returns (url, fb_post_id) or (None, None) on failure.
+    """
+    try:
+        start_url = driver.current_url
+    except Exception:
+        return None, None
+
+    # --- 1) Try explicit anchors inside the card -------------------
+    try:
+        anchors = card_element.find_elements(
+            By.CSS_SELECTOR,
+            "a[href*='story.php'], a[href*='/permalink/']"
+        )
+    except StaleElementReferenceException:
+        log("[nav] Card element went stale before we could find anchors; skipping")
+        anchors = []
+
+    if anchors:
+        link_el = anchors[0]
+
+        # Scroll into view
+        try:
+            driver.execute_script(
+                "arguments[0].scrollIntoView({block:'center'});", link_el
+            )
+        except Exception:
+            pass
+
+        # Click via JS to avoid overlay issues
+        try:
+            driver.execute_script("arguments[0].click();", link_el)
+        except StaleElementReferenceException:
+            log("[nav] Link element became stale during click; skipping anchor path")
+        except Exception as e:
+            log(f"[nav] Error clicking story/permalink link: {e}")
+        else:
+            # Wait for URL to change
+            try:
+                WebDriverWait(driver, timeout).until(EC.url_changes(start_url))
+            except Exception:
+                try:
+                    current = driver.current_url
+                except Exception:
+                    current = None
+                log(
+                    f"[nav] URL did not change after clicking link; "
+                    f"start='{start_url}', current='{current}'"
+                )
+            else:
+                # We navigated to the story page
+                try:
+                    current_raw = driver.current_url
+                    current = canonicalize_url(current_raw)
+                except Exception:
+                    current_raw = current = None
+
+                fb_post_id = extract_post_id(current_raw or "") if current_raw else None
+                log(
+                    f"[nav] URL after click: raw='{current_raw}', "
+                    f"canonical='{current}', fb_post_id={fb_post_id}"
+                )
+
+                # Best-effort: go back to the feed
+                try:
+                    driver.back()
+                    time.sleep(2)
+                except Exception as e:
+                    log(f"[nav] Failed to navigate back to feed after anchor click: {e}")
+
+                return current, fb_post_id
+
+    # --- 2) Fallback: 'Copy link' menu path ------------------------
+    log("[nav] No usable story/permalink anchor inside card; trying Copy link fallback")
+    return get_permalink_via_copy_link(driver, author, timeout=timeout)
+
+
+
+# --------------------------------------------------------------------
+# Save posts
+# --------------------------------------------------------------------
+
+def save_posts(conn, posts, db_keywords):
+    """
+    Save posts into SQLite, avoiding duplicates by URL+group_url and fb_post_id.
+
+    Each post tuple is:
+       (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url)
+    """
+    if not posts:
+        log("[db] No posts to save")
+        return 0
+
+    cur = conn.cursor()
+
+    # Cache existing (url, group_url) pairs and fb_post_ids so we don't reinsert the same thing
+    cur.execute("SELECT url, group_url FROM posts WHERE url IS NOT NULL")
+    existing_url_group_pairs = {(row[0], row[1] or "") for row in cur.fetchall() if row[0]}
+
+    cur.execute("SELECT fb_post_id FROM posts WHERE fb_post_id IS NOT NULL")
+    existing_ids = {row[0] for row in cur.fetchall() if row[0]}
+
+    inserted = 0
+    created_at = dt.datetime.utcnow().isoformat() + "+00:00"
+
+    seen_signatures_this_batch: set[str] = set()
+
+    for post_tuple in posts:
+        if len(post_tuple) == 8:
+            signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url = post_tuple
+        else:
+            # Backward compatibility: old format without group_url
+            signature, fb_post_id, url, fb_post_time, author, body, image_urls = post_tuple
+            group_url = None
+
+        sig_for_log = signature or ""
+        snippet = (body or "")[:80].replace("\n", " ")
+
+        log(
+            "[db] Considering post: "
+            f"author='{author}', time='{fb_post_time}', "
+            f"sig='{sig_for_log}', url='{url}', group_url='{group_url}', body_snippet='{snippet}'"
+        )
+
+        # Signature de-dupe within this batch
+        if signature and signature in seen_signatures_this_batch:
+            log("[db]   SKIP: signature already seen in this batch")
+            continue
+        if signature:
+            seen_signatures_this_batch.add(signature)
+
+        # De-dupe by fb_post_id (across all groups)
+        if fb_post_id and fb_post_id in existing_ids:
+            log("[db]   SKIP: fb_post_id already in DB")
+            continue
+
+        # De-dupe by (url, group_url) pair
+        url_group_key = (url, group_url or "")
+        if url and url_group_key in existing_url_group_pairs:
+            log("[db]   SKIP: (url, group_url) pair already in DB")
+            continue
+
+        # Match against keywords from database
+        matched_keyword = find_matching_keyword(body, db_keywords)
+        alert_sent = 0
+        if matched_keyword:
+            alert_sent = 1
+            send_alert(
+                "keyword_match",
+                f"Keyword '{matched_keyword}' matched in post by {author}: '{body[:100]}...' - Link: {url}"
+            )
+
+        image_json = json.dumps(image_urls or [])
+
+        try:
+            cur.execute(
+                """
+                INSERT INTO posts (
+                    created_at,
+                    author,
+                    body,
+                    url,
+                    image_urls,
+                    fb_post_id,
+                    fb_post_time,
+                    signature,
+                    group_url,
+                    matched_keyword,
+                    alert_sent
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    created_at,
+                    author,
+                    body,
+                    url,
+                    image_json,
+                    fb_post_id,
+                    fb_post_time,
+                    signature,
+                    group_url,
+                    matched_keyword,
+                    alert_sent,
+                ),
+            )
+            inserted += 1
+
+            if url:
+                existing_url_group_pairs.add(url_group_key)
+            if fb_post_id:
+                existing_ids.add(fb_post_id)
+
+            log("[db]   INSERTED")
+        except sqlite3.IntegrityError:
+            # UNIQUE(url, group_url) constraint hit – ignore
+            log("[db]   SKIP: UNIQUE(url, group_url) constraint")
+            continue
+        except sqlite3.Error as e:
+            log(f"[db]   SQLite error inserting row: {e}")
+
+    conn.commit()
+    log(f"[db] Commit done, {inserted} rows inserted this cycle")
+    return inserted
+
+
+# --------------------------------------------------------------------
+# Debug helper: dump rendered DOM
+# --------------------------------------------------------------------
+
+def dump_dom_via_js(driver, path="/tmp/fb_dom_dump.html"):
+    try:
+        html = driver.execute_script("return document.documentElement.outerHTML;")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(html)
+        log(f"[debug] Wrote JS DOM dump to {path}")
+    except Exception as e:
+        log(f"[debug] Failed to dump DOM: {e}")
+
+
+# --------------------------------------------------------------------
+# One scrape cycle
+# --------------------------------------------------------------------
+
+def ensure_on_group_feed(driver, group_url: str):
+    """
+    Make sure we are on the group feed (group_url).
+    """
+    try:
+        current = driver.current_url
+    except Exception:
+        current = ""
+
+    if not current or "facebook.com" not in current:
+        log(f"[nav] Loading group feed fresh: {group_url}")
+        driver.get(group_url)
+        time.sleep(5)
+    elif group_url and group_url not in current:
+        log(f"[nav] Navigating from {current} to {group_url}")
+        driver.get(group_url)
+        time.sleep(5)
+    else:
+        log(f"[nav] Refreshing group page: {group_url}")
+        driver.refresh()
+        time.sleep(random.uniform(3, 6))
+
+def check_session_status(driver) -> tuple[bool, str]:
+    """
+    Check if we are logged out or hit a Captcha.
+    Returns (is_ok, reason).
+    """
+    try:
+        url = driver.current_url.lower()
+        if "login" in url or "checkpoint" in url:
+            return False, f"Logged out or redirected to login/checkpoint URL: {driver.current_url}"
+        
+        # Check for standard captcha elements or headers
+        page_text = driver.find_element(By.TAG_NAME, "body").text.lower()
+        if "captcha" in page_text or "confirm your identity" in page_text or "prove you're not a robot" in page_text:
+            return False, "CAPTCHA / Identity Verification detected on page."
+            
+        return True, "OK"
+    except Exception as e:
+        return True, f"OK (status check failed: {e})"
+
+def scroll_feed(driver, count=3, delay=1.5):
+    log(f"[scrape] Scrolling down feed {count} times to load more posts...")
+    for i in range(count):
+        try:
+            driver.execute_script("window.scrollTo(0, document.body.scrollHeight);")
+            time.sleep(delay)
+        except Exception as e:
+            log(f"[scrape] Error during scroll #{i+1}: {e}")
+            break
+
+def scrape_once(driver, conn, group_url: str):
+    """
+    One full scrape cycle on the m.facebook.com UI for a specific group:
+
+      1. Ensure we're on the group feed.
+      2. Check session status (logout/captcha).
+      3. Scroll down the feed to trigger lazy-loaded posts.
+      4. Install clipboard hook (for 'Copy link' fallback).
+      5. Load existing post signatures from DB for this group.
+      6. Collect posts and match against keywords.
+      7. Save all posts with group_url and match metadata.
+    """
+    ensure_on_group_feed(driver, group_url)
+
+    # Check session status
+    is_ok, reason = check_session_status(driver)
+    if not is_ok:
+        log(f"[session] WARNING: {reason}")
+        send_alert("session_issue", reason)
+        return
+
+    # Scroll down the feed to trigger lazy-loaded chronological posts
+    scroll_feed(driver, count=4, delay=2.0)
+
+    # Make sure our clipboard hook is installed (cheap no-op if already done)
+    install_copy_link_hook(driver)
+
+    existing_signatures = load_existing_signatures(conn, group_url)
+    seen_signatures_this_cycle: set[str] = set()
+    posts_to_save = []
+
+    # Fetch active database keywords for this cycle
+    db_keywords = load_db_keywords(conn)
+    log(f"[scrape] Active matching keywords: {db_keywords}")
+
+    for _ in range(MAX_NEW_POSTS_PER_CYCLE):
+        containers = collect_post_containers(driver)
+        if not containers:
+            log(f"[scrape] No post containers found for group {group_url}; stopping this cycle")
+            break
+
+        clicked_this_round = False
+
+        for idx, container in enumerate(containers):
+            extracted = extract_post_from_container(container)
+            if extracted is None:
+                continue
+
+            author, fb_post_time, body, body_el, image_urls = extracted
+            signature = make_post_signature(author, fb_post_time, body)
+
+            log(
+                f"[scrape] Candidate #{idx}: author='{author}', "
+                f"time='{fb_post_time}', body='{body}'"
+            )
+            log(f"[scrape]   Signature: '{signature}'")
+
+            # Already stored in previous cycles?
+            if signature and signature in existing_signatures:
+                log("[scrape]   SKIP: signature already in DB")
+                continue
+
+            # Already processed earlier in THIS scrape cycle?
+            if signature and signature in seen_signatures_this_cycle:
+                log("[scrape]   SKIP: signature already seen in this cycle")
+                continue
+
+            log(f"[scrape]   Found {len(image_urls)} image(s)")
+
+            # Navigate to standalone post:
+            #  - Prefer anchors in the card
+            #  - Fallback to 'Copy link' menu if no anchor
+            url, fb_post_id = click_into_post(driver, container, author)
+            log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
+
+            if not url:
+                # We didn't get a permalink; don't mark this signature as processed.
+                # Move on to the next candidate.
+                continue
+
+            posts_to_save.append(
+                (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url)
+            )
+            seen_signatures_this_cycle.add(signature)
+            clicked_this_round = True
+            # Important: DOM may have changed (due to navigation/back or menus),
+            # so break and re-collect containers in the next outer iteration.
+            break
+
+        if not clicked_this_round:
+            log(f"[scrape] No more new posts found on current feed view for group {group_url}")
+            break
+
+    log(f"[scrape] Prepared {len(posts_to_save)} posts from feed for group {group_url}")
+    inserted = save_posts(conn, posts_to_save, db_keywords)
+    log(f"[scrape] Inserted {inserted} new posts into DB for group {group_url}")
+
+    # Optional: dump DOM for debugging
+    dump_dom_via_js(driver)
+
+
+# --------------------------------------------------------------------
+# Main loop
+# --------------------------------------------------------------------
+
+def main_loop():
+    if not TARGET_URLS:
+        raise RuntimeError("TARGET_URL or TARGET_URLS must be set (comma-separated URLs)")
+
+    conn = init_db()
+    driver = None
+
+    log("[main] Starting FB watcher")
+    log(f"       TARGET_URLS={TARGET_URLS}")
+    log(f"       Number of groups: {len(TARGET_URLS)}")
+    log(f"       DB_PATH={DB_PATH}")
+    log(f"       HEADLESS={HEADLESS}")
+    log(f"       MOBILE_USER_AGENT={MOBILE_USER_AGENT}")
+    log(f"       Interval={MIN_INTERVAL_SECONDS}-{MAX_INTERVAL_SECONDS} seconds")
+    log("")
+
+    while True:
+        cycle_start = dt.datetime.utcnow().isoformat() + "+00:00"
+        log(f"[main] === New cycle at {cycle_start} UTC ===")
+
+        try:
+            # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
+            driver = ensure_driver(None)
+            
+            # Scrape each group in sequence
+            for group_url in TARGET_URLS:
+                log(f"[main] Processing group: {group_url}")
+                try:
+                    scrape_once(driver, conn, group_url)
+                except Exception as e:
+                    log(f"[main] Error scraping group {group_url}: {e}")
+                    # Continue with next group even if one fails
+                    continue
+                
+                # Small delay between groups
+                if len(TARGET_URLS) > 1:
+                    time.sleep(random.uniform(2, 5))
+                    
+        except Exception as e:
+            log(f"[main] Error during cycle: {e}")
+        finally:
+            # Guarantee the browser is closed after every cycle
+            if driver is not None:
+                try:
+                    driver.quit()
+                    log("[driver] Closed Chrome instance to release memory")
+                except Exception as e:
+                    log(f"[driver] Error closing Chrome instance: {e}")
+                driver = None
+
+        wait_s = random.uniform(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)
+        log(f"[main] Sleeping for {int(wait_s)} seconds...")
+        time.sleep(wait_s)
+
+
+if __name__ == "__main__":
+    main_loop()
