@@ -291,10 +291,11 @@ def delete_keyword(keyword_id: int, db: sqlite3.Connection = Depends(get_db)):
 @app.get("/api/posts", dependencies=[Depends(verify_api_auth)])
 def list_posts(db: sqlite3.Connection = Depends(get_db)):
     cursor = db.cursor()
-    # Fetch last 150 posts, showing matched keywords first
+    # Fetch last 150 posts, excluding screenshot column to avoid large JSON payloads
     cursor.execute(
         """
-        SELECT * FROM posts 
+        SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time, signature, group_url, matched_keyword, alert_sent 
+        FROM posts 
         ORDER BY 
             CASE WHEN matched_keyword IS NOT NULL THEN 0 ELSE 1 END,
             created_at DESC 
@@ -303,6 +304,21 @@ def list_posts(db: sqlite3.Connection = Depends(get_db)):
     )
     rows = cursor.fetchall()
     return [dict(row) for row in rows]
+
+@app.get("/api/posts/{post_id}/screenshot", dependencies=[Depends(verify_api_auth)])
+def get_post_screenshot(post_id: int, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("SELECT screenshot FROM posts WHERE id = ?", (post_id,))
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+    
+    import base64
+    try:
+        img_bytes = base64.b64decode(row[0])
+        return Response(content=img_bytes, media_type="image/png")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Invalid screenshot data")
 
 
 if __name__ == "__main__":

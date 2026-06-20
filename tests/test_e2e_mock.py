@@ -36,6 +36,7 @@ def temp_db():
 @patch("scraper.scraper.install_copy_link_hook")
 @patch("scraper.scraper.collect_post_containers")
 @patch("scraper.scraper.extract_post_from_container")
+@patch("scraper.scraper.capture_element_screenshot_base64")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
 @patch("scraper.scraper.send_alert")
@@ -43,6 +44,7 @@ def test_scrape_once_lifecycle(
     mock_send_alert,
     mock_dump_dom,
     mock_click_into,
+    mock_capture_screenshot,
     mock_extract_post,
     mock_collect_containers,
     mock_install_hook,
@@ -72,7 +74,10 @@ def test_scrape_once_lifecycle(
         ("Bob", "2 hours ago", "Selling baby clothes in great condition", mock_body_el, [])
     ]
     
-    # 4. Setup mock click_into_post (url, fb_post_id)
+    # 4. Setup mock screenshot capture
+    mock_capture_screenshot.return_value = "mock_base64_data"
+    
+    # 5. Setup mock click_into_post (url, fb_post_id)
     mock_click_into.side_effect = [
         ("https://m.facebook.com/groups/test/permalink/111", "111"),
         ("https://m.facebook.com/groups/test/permalink/222", "222")
@@ -103,9 +108,10 @@ def test_scrape_once_lifecycle(
     alert_args = mock_send_alert.call_args[0]
     assert "baby clothes" in alert_args[2]
     assert mock_send_alert.call_args[1]["subject_prefix"] == "Test Group"
+    assert mock_send_alert.call_args[1]["screenshot_base64"] == "mock_base64_data"
     
-    # Verify post records were saved to db
-    cur.execute("SELECT author, body, matched_keyword, alert_sent FROM posts ORDER BY id")
+    # Verify post records were saved to db (including screenshot column)
+    cur.execute("SELECT author, body, matched_keyword, alert_sent, screenshot FROM posts ORDER BY id")
     rows = cur.fetchall()
     assert len(rows) == 2
     
@@ -113,8 +119,10 @@ def test_scrape_once_lifecycle(
     assert rows[0][0] == "Alice"
     assert rows[0][2] is None
     assert rows[0][3] == 0
+    assert rows[0][4] is None
     
-    # Row 2: baby clothes (match, alert sent)
+    # Row 2: baby clothes (match, alert sent, screenshot saved)
     assert rows[1][0] == "Bob"
     assert rows[1][2] == "baby clothes"
     assert rows[1][3] == 1
+    assert rows[1][4] == "mock_base64_data"

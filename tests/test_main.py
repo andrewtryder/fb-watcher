@@ -146,3 +146,16 @@ def test_settings_api(client, auth_cookie):
     assert settings["smtp_user"] == "test@gmail.com"
     assert settings["alert_recipient"] == "recv@gmail.com"
     assert settings["has_password"] is True
+
+def test_posts_and_screenshots(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    
+    # Check listing posts
+    resp = client.get("/api/posts", cookies=cookies)
+    assert resp.status_code == 200
+    posts = resp.json()
+    assert isinstance(posts, list)
+    
+    # 404 for invalid screenshot
+    resp_screenshot = client.get("/api/posts/99999/screenshot", cookies=cookies)
+    assert resp_screenshot.status_code == 404

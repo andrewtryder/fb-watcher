@@ -962,6 +962,9 @@
                     <p class="text-body-md font-body-md text-on-surface-variant mb-6 leading-relaxed">
                         ${escapeHtml(p.body || '')}
                     </p>
+                    <div class="mt-2 mb-6">
+                        <img src="/api/posts/${p.id}/screenshot" onerror="this.parentNode.style.display='none'" alt="Post Screenshot" class="max-w-full max-h-72 rounded border border-outline-variant hover:border-primary transition-all cursor-pointer" onclick="window.open('/api/posts/${p.id}/screenshot', '_blank')"/>
+                    </div>
                     <div>
                         <a class="inline-flex items-center gap-2 px-4 py-2 rounded border border-outline-variant hover:bg-surface-variant hover:border-outline text-on-surface transition-all text-label-md font-label-md bg-surface-container decoration-none" href="${p.url}" target="_blank">
                             <span class="material-symbols-outlined text-[16px] text-[#3b82f6]">link</span>

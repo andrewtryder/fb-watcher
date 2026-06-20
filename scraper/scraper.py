@@ -10,6 +10,9 @@ import re
 import subprocess
 import smtplib
 from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
+import base64
 
 
 from selenium import webdriver
@@ -252,6 +255,14 @@ def init_db():
     except sqlite3.OperationalError:
         pass
 
+    # Migration: add screenshot column if it doesn't exist
+    try:
+        cur.execute("ALTER TABLE posts ADD COLUMN screenshot TEXT")
+        conn.commit()
+        log("[db] Added screenshot column to existing database")
+    except sqlite3.OperationalError:
+        pass
+
     # Ensure there is a UNIQUE index on url (avoid dup rows by URL)
     try:
         cur.execute("DROP INDEX IF EXISTS idx_posts_url")
@@ -300,7 +311,7 @@ SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", ""))
 
-def send_alert(conn, alert_type: str, message: str, subject_prefix: str = ""):
+def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", screenshot_base64: str = None):
     """
     Dispatch an email alert using SMTP parameters from database or environment.
     """
@@ -324,10 +335,54 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = ""):
         subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
         if subject_prefix:
             subject = f"[FB Watcher] ALERT: {alert_type.upper()} in {subject_prefix}"
-        msg = MIMEText(message)
-        msg['Subject'] = subject
-        msg['From'] = smtp_user
-        msg['To'] = alert_recipient
+
+        if screenshot_base64:
+            # Create a multipart/related message to embed inline image
+            msg = MIMEMultipart("related")
+            msg['Subject'] = subject
+            msg['From'] = smtp_user
+            msg['To'] = alert_recipient
+
+            # HTML body with cid to screenshot
+            html_body = f"""
+            <html>
+              <body style="font-family: sans-serif; color: #333;">
+                <p>{message.replace('\n', '<br/>')}</p>
+                <br/>
+                <h3 style="border-bottom: 1px solid #ddd; padding-bottom: 8px;">Post Screenshot</h3>
+                <img src="cid:screenshot_image" alt="Post Screenshot" style="max-width: 100%; border: 1px solid #ddd; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);"/>
+              </body>
+            </html>
+            """
+            
+            msg_alternative = MIMEMultipart("alternative")
+            msg.attach(msg_alternative)
+
+            # Plain text part
+            msg_alternative.attach(MIMEText(message, "plain"))
+
+            # HTML part
+            msg_alternative.attach(MIMEText(html_body, "html"))
+
+            # Attach inline image
+            try:
+                image_data = base64.b64decode(screenshot_base64)
+                msg_image = MIMEImage(image_data, name="screenshot.png")
+                msg_image.add_header("Content-ID", "<screenshot_image>")
+                msg_image.add_header("Content-Disposition", "inline", filename="screenshot.png")
+                msg.attach(msg_image)
+            except Exception as img_err:
+                log(f"[alert] Failed to parse and attach screenshot image: {img_err}")
+                # Fallback to plain email body
+                msg = MIMEText(message)
+                msg['Subject'] = subject
+                msg['From'] = smtp_user
+                msg['To'] = alert_recipient
+        else:
+            msg = MIMEText(message)
+            msg['Subject'] = subject
+            msg['From'] = smtp_user
+            msg['To'] = alert_recipient
 
         with smtplib.SMTP(smtp_server, smtp_port) as server:
             server.starttls()
@@ -355,6 +410,19 @@ def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
     for kw in keywords:
         if kw in lower:
             return kw
+    return None
+
+
+def capture_element_screenshot_base64(driver, element) -> str | None:
+    try:
+        # Scroll the element into view (centered)
+        driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", element)
+        time.sleep(0.5) # Allow half a second for scrolling/rendering to settle
+        png_bytes = element.screenshot_as_png
+        if png_bytes:
+            return base64.b64encode(png_bytes).decode("utf-8")
+    except Exception as e:
+        log(f"[screenshot] Failed to capture element screenshot: {e}")
     return None
 
 
@@ -1019,12 +1087,16 @@ def save_posts(conn, posts, db_keywords, group_name: str):
     seen_signatures_this_batch: set[str] = set()
 
     for post_tuple in posts:
-        if len(post_tuple) == 8:
+        if len(post_tuple) == 9:
+            signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64 = post_tuple
+        elif len(post_tuple) == 8:
             signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url = post_tuple
+            screenshot_b64 = None
         else:
             # Backward compatibility: old format without group_url
             signature, fb_post_id, url, fb_post_time, author, body, image_urls = post_tuple
             group_url = None
+            screenshot_b64 = None
 
         sig_for_log = signature or ""
         snippet = (body or "")[:80].replace("\n", " ")
@@ -1062,7 +1134,8 @@ def save_posts(conn, posts, db_keywords, group_name: str):
                 conn,
                 "keyword_match",
                 f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}': '{body[:100]}...' - Link: {url}",
-                subject_prefix=group_name
+                subject_prefix=group_name,
+                screenshot_base64=screenshot_b64
             )
 
         image_json = json.dumps(image_urls or [])
@@ -1081,8 +1154,9 @@ def save_posts(conn, posts, db_keywords, group_name: str):
                     signature,
                     group_url,
                     matched_keyword,
-                    alert_sent
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    alert_sent,
+                    screenshot
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -1096,6 +1170,7 @@ def save_posts(conn, posts, db_keywords, group_name: str):
                     group_url,
                     matched_keyword,
                     alert_sent,
+                    screenshot_b64
                 ),
             )
             inserted += 1
@@ -1253,6 +1328,17 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             if signature and signature in seen_signatures_this_cycle:
                 log("[scrape]   SKIP: signature already seen in this cycle")
                 continue
+            
+            # Check for keyword match before navigating
+            matched_keyword = find_matching_keyword(body, db_keywords)
+            screenshot_b64 = None
+            if matched_keyword:
+                log(f"[scrape] Keyword '{matched_keyword}' matched! Capturing post screenshot...")
+                screenshot_b64 = capture_element_screenshot_base64(driver, container)
+                if screenshot_b64:
+                    log("[scrape]   Screenshot captured successfully")
+                else:
+                    log("[scrape]   Screenshot capture failed or empty")
 
             log(f"[scrape]   Found {len(image_urls)} image(s)")
 
@@ -1268,7 +1354,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 continue
 
             posts_to_save.append(
-                (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url)
+                (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64)
             )
             seen_signatures_this_cycle.add(signature)
             clicked_this_round = True
