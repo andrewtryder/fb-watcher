@@ -243,9 +243,9 @@
         </div>
         <div class="flex items-center gap-4">
             <span id="last_run_text" class="text-label-md font-label-md text-on-surface-variant font-mono">Last Run: Never</span>
-            <div id="main_status" class="hidden md:flex items-center gap-2 px-3 py-1.5 border border-outline-variant rounded bg-surface-container-low">
-                <span class="w-2 h-2 rounded-full bg-primary block animate-pulse"></span>
-                <span class="text-code font-code text-primary uppercase tracking-wider text-[10px]">Scraper Active</span>
+            <div id="main_status" class="hidden md:flex items-center gap-2 px-3 py-1.5 border border-emerald-500/30 rounded bg-emerald-500/10">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 block animate-pulse"></span>
+                <span class="text-code font-code text-emerald-500 uppercase tracking-wider text-[10px]">Scraper Active</span>
             </div>
         </div>
     </header>
@@ -546,23 +546,38 @@
             // Update session badges (Sidebar and Main Content Bar)
             const sidebarStatus = document.getElementById('sidebar_status');
             const mainStatus = document.getElementById('main_status');
-            const hasSessionIssue = data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out'));
             
-            if (hasSessionIssue) {
+            // Calculate if the scraper is offline/stale (e.g. last run was > 20 minutes ago)
+            let isStale = false;
+            if (data.last_run) {
+                const lastRunTime = new Date(data.last_run);
+                const now = new Date();
+                const diffMinutes = (now - lastRunTime) / (1000 * 60);
+                if (diffMinutes > 20) {
+                    isStale = true;
+                }
+            } else {
+                isStale = true; // Never run
+            }
+
+            const hasSessionIssue = data.log_buffer && data.log_buffer.some(line => line.includes('session_issue') || line.includes('Logged out'));
+            
+            if (hasSessionIssue || isStale) {
+                const statusText = hasSessionIssue ? 'Session Issue' : 'Scraper Offline';
                 if (sidebarStatus) {
-                    sidebarStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-error inline-block animate-pulse"></span><span class="text-error font-semibold">Session Issue</span>';
+                    sidebarStatus.innerHTML = `<span class="w-2 h-2 rounded-full bg-red-500 inline-block ${hasSessionIssue ? 'animate-pulse' : ''}"></span><span class="text-red-500 font-semibold">${statusText}</span>`;
                 }
                 if (mainStatus) {
-                    mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-error rounded bg-error/10';
-                    mainStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-error block animate-pulse"></span><span class="text-code font-code text-error uppercase tracking-wider text-[10px]">Session Issue</span>';
+                    mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-red-500/30 rounded bg-red-500/10';
+                    mainStatus.innerHTML = `<span class="w-2 h-2 rounded-full bg-red-500 block ${hasSessionIssue ? 'animate-pulse' : ''}"></span><span class="text-code font-code text-red-500 uppercase tracking-wider text-[10px]">${statusText}</span>`;
                 }
             } else {
                 if (sidebarStatus) {
-                    sidebarStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-primary inline-block"></span><span class="text-primary font-semibold">Scraper Active</span>';
+                    sidebarStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span><span class="text-emerald-500 font-semibold">Scraper Active</span>';
                 }
                 if (mainStatus) {
-                    mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-outline-variant rounded bg-surface-container-low';
-                    mainStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-primary block animate-pulse"></span><span class="text-code font-code text-primary uppercase tracking-wider text-[10px]">Scraper Active</span>';
+                    mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-emerald-500/30 rounded bg-emerald-500/10';
+                    mainStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 block animate-pulse"></span><span class="text-code font-code text-emerald-500 uppercase tracking-wider text-[10px]">Scraper Active</span>';
                 }
             }
         } catch (err) {
