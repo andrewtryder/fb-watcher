@@ -130,6 +130,45 @@ def index(request: Request):
 # --- API Routes ---
 
 import urllib.parse
+import platform
+
+def get_system_metrics():
+    metrics = {}
+
+    # Only report real metrics if we are on fly.io (Linux)
+    if "FLY_APP_NAME" in os.environ:
+        try:
+            with open("/proc/meminfo", "r") as f:
+                meminfo = f.read()
+
+            mem_total = 0
+            mem_free = 0
+            mem_available = 0
+
+            for line in meminfo.splitlines():
+                if line.startswith("MemTotal:"):
+                    mem_total = int(line.split()[1]) * 1024
+                elif line.startswith("MemFree:"):
+                    mem_free = int(line.split()[1]) * 1024
+                elif line.startswith("MemAvailable:"):
+                    mem_available = int(line.split()[1]) * 1024
+
+            if mem_total > 0:
+                used = mem_total - (mem_available if mem_available > 0 else mem_free)
+                metrics["ram_usage_bytes"] = used
+                metrics["ram_total_bytes"] = mem_total
+                metrics["ram_percent"] = round((used / mem_total) * 100, 1)
+
+            # Very basic load average for CPU
+            with open("/proc/loadavg", "r") as f:
+                loadavg = f.read().split()
+                metrics["cpu_load_1m"] = float(loadavg[0])
+
+        except Exception as e:
+            metrics["error"] = str(e)
+
+    return metrics
+
 
 def canonicalize_group_url(url: str) -> str:
     url = url.strip()
@@ -170,6 +209,8 @@ def get_status(db: sqlite3.Connection = Depends(get_db)):
     except Exception:
         pass
 
+    sys_metrics = get_system_metrics()
+
     return {
         "status": "active",
         "headless": scr.HEADLESS,
@@ -179,7 +220,8 @@ def get_status(db: sqlite3.Connection = Depends(get_db)):
         "keywords": active_keywords,
         "log_buffer": scr.LOG_BUFFER,
         "last_run": scr.LAST_RUN,
-        "session_status": scr.SESSION_STATUS
+        "session_status": scr.SESSION_STATUS,
+        "system_metrics": sys_metrics
     }
 
 @app.get("/api/groups", dependencies=[Depends(verify_api_auth)])

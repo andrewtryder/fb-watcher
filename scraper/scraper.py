@@ -710,7 +710,7 @@ def normalize_for_signature(text: str | None) -> str:
     return " ".join(text.lower().split())
 
 
-def make_post_signature(author: str, time_text: str, body: str, image_urls: list[str] = None) -> str:
+def make_post_signature(author: str, time_text: str, body: str, image_urls: list[str] = None, fb_post_id: str = None) -> str:
     """
     A stable-ish identity for a feed card, ignoring dynamic/relative time updates.
     The time_text parameter is kept for signature compatibility but ignored.
@@ -718,6 +718,8 @@ def make_post_signature(author: str, time_text: str, body: str, image_urls: list
     """
     a = normalize_for_signature(author)
     b = normalize_for_signature(body)[:160]  # first ~160 chars is enough
+    if fb_post_id:
+        return f"{fb_post_id}|{a}|{b}"
     if not b and image_urls:
         import hashlib
         img_sig = hashlib.md5(image_urls[0].encode("utf-8", errors="ignore")).hexdigest()[:16]
@@ -1303,11 +1305,25 @@ def extract_post_from_container(container):
         if src not in image_urls:
             image_urls.append(src)
 
+    # --- Post ID: extract from permalink/story.php anchors ---
+    fb_post_id = None
+    try:
+        anchors = container.find_elements(By.CSS_SELECTOR, "a[href*='story.php'], a[href*='/permalink/']")
+        for a in anchors:
+            href = a.get_attribute("href")
+            if href:
+                extracted_id = extract_post_id(href)
+                if extracted_id:
+                    fb_post_id = extracted_id
+                    break
+    except Exception:
+        pass
+
     # If there is no body text AND no images, skip the post
     if not body and not image_urls:
         return None
 
-    return author, fb_post_time, body, body_el, image_urls
+    return author, fb_post_time, body, body_el, image_urls, fb_post_id
 
 
 def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
@@ -2037,8 +2053,8 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             if extracted is None:
                 continue
 
-            author, fb_post_time, body, body_el, image_urls = extracted
-            signature = make_post_signature(author, fb_post_time, body, image_urls)
+            author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card = extracted
+            signature = make_post_signature(author, fb_post_time, body, image_urls, fb_post_id_from_card)
 
             log(
                 f"[scrape] Candidate #{idx}: author='{author}', "

@@ -158,6 +158,17 @@
         </div>
         <div class="flex items-center gap-4">
             <span id="last_run_text" class="text-label-md font-label-md text-on-surface-variant font-mono">Last Run: Never</span>
+            <div id="system_metrics_badge" class="hidden md:flex items-center gap-3 px-3 py-1.5 border border-outline rounded bg-surface text-on-surface-variant font-code text-[10px] tracking-wide">
+                <div class="flex items-center gap-1" title="RAM Usage">
+                    <span class="material-symbols-outlined text-[14px]">memory</span>
+                    <span id="ram_usage_text">--</span>
+                </div>
+                <div class="w-px h-3 bg-outline"></div>
+                <div class="flex items-center gap-1" title="CPU Load (1m)">
+                    <span class="material-symbols-outlined text-[14px]">speed</span>
+                    <span id="cpu_load_text">--</span>
+                </div>
+            </div>
             <div id="main_status" class="hidden md:flex items-center gap-2 px-3 py-1.5 border border-emerald-500/30 rounded bg-emerald-500/10">
                 <span class="w-2 h-2 rounded-full bg-emerald-500 block animate-pulse"></span>
                 <span class="text-code font-code text-emerald-500 uppercase tracking-wider text-[10px]">Active</span>
@@ -363,6 +374,22 @@
             else               lastRunText.textContent = 'Last Run: Never';
 
             // Terminal
+            if (data.system_metrics && data.system_metrics.ram_percent !== undefined) {
+                document.getElementById('system_metrics_badge').classList.remove('hidden');
+                document.getElementById('system_metrics_badge').classList.add('flex');
+
+                const mbUsed = Math.round(data.system_metrics.ram_usage_bytes / (1024 * 1024));
+                const mbTotal = Math.round(data.system_metrics.ram_total_bytes / (1024 * 1024));
+                document.getElementById('ram_usage_text').textContent = `${mbUsed}MB / ${mbTotal}MB (${data.system_metrics.ram_percent}%)`;
+
+                if (data.system_metrics.cpu_load_1m !== undefined) {
+                    document.getElementById('cpu_load_text').textContent = data.system_metrics.cpu_load_1m.toFixed(2);
+                }
+            } else {
+                document.getElementById('system_metrics_badge').classList.add('hidden');
+                document.getElementById('system_metrics_badge').classList.remove('flex');
+            }
+
             const terminal = document.getElementById('terminal');
             const wasAtBottom = terminal.scrollHeight - terminal.clientHeight <= terminal.scrollTop + 20;
             terminal.innerHTML = '';
