@@ -70,8 +70,8 @@ def test_scrape_once_lifecycle(
     # 3. Setup mock post extraction (5-tuple)
     mock_body_el = MagicMock()
     mock_extract_post.side_effect = [
-        ("Alice", "1 hour ago", "Looking for some shoes", mock_body_el, []),
-        ("Bob", "2 hours ago", "Selling baby clothes in great condition", mock_body_el, [])
+        ("Alice", "1 hour ago", "Looking for some shoes", mock_body_el, [], "111"),
+        ("Bob", "2 hours ago", "Selling baby clothes in great condition", mock_body_el, [], "222")
     ]
     
     # 4. Setup mock screenshot capture
