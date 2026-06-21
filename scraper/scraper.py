@@ -100,8 +100,8 @@ MAX_NEW_POSTS_PER_CYCLE = int(os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"))
 FB_EMAIL = os.getenv("FB_EMAIL", "").strip("'\"")
 FB_PASSWORD = os.getenv("FB_PASSWORD", "").strip("'\"")
 
-# We can see story.php URLs plus /posts/ and /permalink/ patterns
-POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|story_fbid=)(\d+)")
+# We can see story.php URLs plus /posts/, /permalink/, and /share/[a-z]/ patterns
+POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|/share/[a-z]/|story_fbid=)([a-zA-Z0-9_-]+)")
 
 
 # --------------------------------------------------------------------
@@ -548,8 +548,8 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
     import requests
     import base64
 
-    # Process up to 2 images
-    max_images = 2
+    # Process up to 5 images
+    max_images = 5
     for idx, img_url in enumerate(image_urls[:max_images]):
         try:
             log(f"[vision] Downloading image #{idx+1} for Vision API: {img_url[:80]}...")
@@ -678,6 +678,7 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 def canonicalize_url(url: str | None) -> str | None:
     """
     Canonicalize Facebook URLs to strip mutable/tracking parameters.
+    - Normalizes hostname to 'www.facebook.com' for consistent DB de-duplication.
     - Keeps only 'story_fbid', 'id', 'fbid' (sorted) for story.php URLs.
     - Strips all query parameters for permalinks, share URLs, posts, etc.
     """
@@ -686,6 +687,10 @@ def canonicalize_url(url: str | None) -> str | None:
     url = url.split("#", 1)[0].strip()
     try:
         parsed = urlparse(url)
+        netloc = parsed.netloc.lower()
+        if "facebook.com" in netloc:
+            parsed = parsed._replace(netloc="www.facebook.com")
+
         if "story.php" in parsed.path:
             query_params = parse_qsl(parsed.query)
             keep_params = []
