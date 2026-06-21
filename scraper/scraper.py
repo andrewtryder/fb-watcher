@@ -97,11 +97,11 @@ HEADLESS = (
 MAX_NEW_POSTS_PER_CYCLE = int(os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"))
 
 # Facebook credentials for auto re-login when session expires
-FB_EMAIL = os.getenv("FB_EMAIL", "")
-FB_PASSWORD = os.getenv("FB_PASSWORD", "")
+FB_EMAIL = os.getenv("FB_EMAIL", "").strip("'\"")
+FB_PASSWORD = os.getenv("FB_PASSWORD", "").strip("'\"")
 
-# We can see story.php URLs plus /posts/ and /permalink/ patterns
-POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|story_fbid=)(\d+)")
+# We can see story.php URLs plus /posts/, /permalink/, and /share/[a-z]/ patterns
+POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|/share/[a-z]/|story_fbid=)([a-zA-Z0-9_-]+)")
 
 
 # --------------------------------------------------------------------
@@ -172,20 +172,52 @@ def init_db():
     )
     conn.commit()
 
-    # Keywords schema (group-specific support)
+    # Keywords schema (global support)
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS keywords (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER,
-            word TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(group_id) REFERENCES groups(id) ON DELETE CASCADE,
-            UNIQUE(group_id, word)
+            word TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL
         )
         """
     )
     conn.commit()
+
+    # Migration check: if old keywords table has group_id, migrate it to the new global unique structure
+    try:
+        cur.execute("PRAGMA table_info(keywords)")
+        columns = [row[1] for row in cur.fetchall()]
+        if "group_id" in columns:
+            log("[db] Migrating keywords table structure to drop group_id (global keywords)...")
+            # 1. Fetch all distinct words and their oldest created_at
+            cur.execute("SELECT DISTINCT word, MIN(created_at) FROM keywords GROUP BY word")
+            existing_keywords = cur.fetchall()
+            
+            # 2. Drop the old table
+            cur.execute("DROP TABLE keywords")
+            
+            # 3. Create the new global table
+            cur.execute(
+                """
+                CREATE TABLE keywords (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    word TEXT UNIQUE NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            
+            # 4. Re-insert unique keywords
+            for word, created_at in existing_keywords:
+                cur.execute(
+                    "INSERT OR IGNORE INTO keywords (word, created_at) VALUES (?, ?)",
+                    (word.strip().lower(), created_at)
+                )
+            conn.commit()
+            log("[db] Successfully migrated keywords table to global schema")
+    except sqlite3.Error as migration_err:
+        log(f"[db] Failed during keywords table migration: {migration_err}")
 
     # Settings schema
     cur.execute(
@@ -197,14 +229,6 @@ def init_db():
         """
     )
     conn.commit()
-
-    # Migration: add group_id to keywords table if not exists for legacy databases
-    try:
-        cur.execute("ALTER TABLE keywords ADD COLUMN group_id INTEGER")
-        conn.commit()
-        log("[db] Migrated keywords table structure to add group_id")
-    except sqlite3.OperationalError:
-        pass
 
     # Seed default groups from TARGET_URLS if groups table is empty
     try:
@@ -231,17 +255,8 @@ def init_db():
                 except sqlite3.Error as seed_err:
                     log(f"[db] Error seeding group '{clean_url}': {seed_err}")
             conn.commit()
-
-            # Migrate orphaned keywords (keywords with no group_id) to the first group
-            cur.execute("SELECT id FROM groups ORDER BY id LIMIT 1")
-            first_group_row = cur.fetchone()
-            if first_group_row:
-                first_group_id = first_group_row[0]
-                cur.execute("UPDATE keywords SET group_id = ? WHERE group_id IS NULL", (first_group_id,))
-                conn.commit()
-                log(f"[db] Migrated orphaned keywords to first group ID {first_group_id}")
     except sqlite3.Error as migration_err:
-        log(f"[db] Failed during group table migration or seeding: {migration_err}")
+        log(f"[db] Failed during group table seeding: {migration_err}")
 
     # Migration: add group_url column if it doesn't exist (for existing databases)
     try:
@@ -344,11 +359,11 @@ def set_setting(conn, key: str, value: str):
 # Alerting and Keyword Matching Helpers
 # --------------------------------------------------------------------
 
-SMTP_SERVER = os.getenv("SMTP_SERVER", "smtp.gmail.com")
+SMTP_SERVER = os.getenv("SMTP_SERVER", "smtp.gmail.com").strip("'\"")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USER = os.getenv("SMTP_USER", "")
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
-ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", ""))
+SMTP_USER = os.getenv("SMTP_USER", "").strip("'\"")
+SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip("'\"")
+ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")).strip("'\"")
 
 def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", screenshot_base64: str = None, post_url: str = None, author: str = None, keyword: str = None, body_snippet: str = None):
     """
@@ -470,13 +485,13 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
         log(f"[alert] Failed to send email alert: {e}")
 
 
-def load_db_keywords(conn, group_id: int) -> list[str]:
+def load_db_keywords(conn, group_id: int = None) -> list[str]:
     cur = conn.cursor()
     try:
-        cur.execute("SELECT word FROM keywords WHERE group_id = ?", (group_id,))
+        cur.execute("SELECT DISTINCT word FROM keywords")
         return [row[0].strip().lower() for row in cur.fetchall() if row[0]]
     except sqlite3.Error as e:
-        log(f"[db] Error loading keywords for group {group_id}: {e}")
+        log(f"[db] Error loading global keywords: {e}")
         return []
 
 def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
@@ -548,8 +563,8 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
     import requests
     import base64
 
-    # Process up to 2 images
-    max_images = 2
+    # Process up to 5 images
+    max_images = 5
     for idx, img_url in enumerate(image_urls[:max_images]):
         try:
             log(f"[vision] Downloading image #{idx+1} for Vision API: {img_url[:80]}...")
@@ -678,6 +693,7 @@ from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
 def canonicalize_url(url: str | None) -> str | None:
     """
     Canonicalize Facebook URLs to strip mutable/tracking parameters.
+    - Normalizes hostname to 'www.facebook.com' for consistent DB de-duplication.
     - Keeps only 'story_fbid', 'id', 'fbid' (sorted) for story.php URLs.
     - Strips all query parameters for permalinks, share URLs, posts, etc.
     """
@@ -686,6 +702,10 @@ def canonicalize_url(url: str | None) -> str | None:
     url = url.split("#", 1)[0].strip()
     try:
         parsed = urlparse(url)
+        netloc = parsed.netloc.lower()
+        if "facebook.com" in netloc:
+            parsed = parsed._replace(netloc="www.facebook.com")
+
         if "story.php" in parsed.path:
             query_params = parse_qsl(parsed.query)
             keep_params = []
@@ -1610,6 +1630,35 @@ def save_cookies_after_login(driver):
         log(f"[login] Failed to save cookies after login: {e}")
 
 
+def set_input_value_react_compat(driver, element, value):
+    """
+    Set the value of a text input element in a React-compatible way
+    so that React's internal state tracker notices the change.
+    """
+    try:
+        # We use the descriptor setter from HTMLInputElement prototype
+        js_code = """
+        var input = arguments[0];
+        var val = arguments[1];
+        var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+        nativeSetter.call(input, val);
+        var ev1 = new Event('input', { bubbles: true });
+        input.dispatchEvent(ev1);
+        var ev2 = new Event('change', { bubbles: true });
+        input.dispatchEvent(ev2);
+        """
+        driver.execute_script(js_code, element, value)
+        log("[login] Programmatically set input value React-compatibly via JS")
+    except Exception as e:
+        log(f"[login] React-compatible JS input set failed: {e}. Falling back to standard JS set.")
+        try:
+            driver.execute_script("arguments[0].value = arguments[1];", element, value)
+            driver.execute_script("arguments[0].dispatchEvent(new Event('input', { bubbles: true }));", element)
+            driver.execute_script("arguments[0].dispatchEvent(new Event('change', { bubbles: true }));", element)
+        except Exception as e2:
+            log(f"[login] Standard JS input set fallback failed: {e2}")
+
+
 def dismiss_continue_as_dialog(driver) -> bool:
     """
     Handle the 'Continue as [Name]' modal that Facebook shows when the
@@ -1630,40 +1679,60 @@ def dismiss_continue_as_dialog(driver) -> bool:
 
             log(f"[login] Found 'Continue as' dialog. Attempting to click Continue...")
             dump_screenshot_for_debug(driver, "/tmp/fb_continue_dialog.png")
+            dump_dom_via_js(driver, "/tmp/fb_continue_dialog.html")
 
             # Try to click the primary Continue button inside the dialog
-            # Avoid clicking 'Log into another account', 'Create new account', or the X close button
-            skip_texts = {"x", "log into another account", "create new account", ""}
-            for sel in ["button", "a[role='button']"]:
+            # Check standard button elements, custom role=button wrappers, divs and links
+            for sel in ["button", "[role='button']", "a", "div"]:
                 try:
                     buttons = dialog.find_elements(By.CSS_SELECTOR, sel)
                     for btn in buttons:
-                        btn_text = (btn.text or "").strip()
-                        if btn_text.lower() not in skip_texts:
-                            log(f"[login] Clicking dialog button: '{btn_text}'")
-                            btn.click()
-                            time.sleep(random.uniform(3, 5))
+                        btn_text = (btn.text or "").strip().lower()
+                        aria_label = (btn.get_attribute("aria-label") or "").strip().lower()
+                        if btn_text == "continue" or aria_label == "continue":
+                            log(f"[login] Clicking dialog button: '{btn.text}' using CSS selector '{sel}' (aria-label: '{aria_label}')")
+                            try:
+                                btn.click()
+                            except Exception as ce:
+                                log(f"[login] Standard click failed on dialog button: {ce}")
+                            # Always attempt JS click as well to be absolutely sure the handler is triggered
+                            try:
+                                driver.execute_script("arguments[0].click();", btn)
+                            except Exception as je:
+                                log(f"[login] JS click failed on dialog button: {je}")
+                            
+                            time.sleep(random.uniform(4, 6))
                             log(f"[login] Clicked Continue. Current URL: {driver.current_url}")
+                            dump_screenshot_for_debug(driver, "/tmp/fb_after_continue.png")
+                            dump_dom_via_js(driver, "/tmp/fb_after_continue.html")
                             return True
-                except Exception:
+                except Exception as e:
+                    log(f"[login] Failed clicking selector '{sel}': {e}")
                     continue
 
-            # Fallback: XPATH search for any element with text 'continue'
+            # Fallback: XPATH search for any element whose text is exactly 'continue'
             try:
-                continues = driver.find_elements(
+                continues = dialog.find_elements(
                     By.XPATH,
-                    "//*[contains(translate(normalize-space(text()),"
-                    " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'continue')]"
-                    "[not(contains(translate(normalize-space(text()),"
-                    " 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'another'))]"
+                    ".//*[translate(normalize-space(text()), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='continue']"
                 )
                 if continues:
                     log(f"[login] Clicking fallback continue element: '{continues[0].text}'")
-                    continues[0].click()
-                    time.sleep(random.uniform(3, 5))
+                    try:
+                        continues[0].click()
+                    except Exception as ce:
+                        log(f"[login] Standard click on fallback failed: {ce}")
+                    try:
+                        driver.execute_script("arguments[0].click();", continues[0])
+                    except Exception as je:
+                        log(f"[login] JS click on fallback failed: {je}")
+                    
+                    time.sleep(random.uniform(4, 6))
+                    dump_screenshot_for_debug(driver, "/tmp/fb_after_continue.png")
+                    dump_dom_via_js(driver, "/tmp/fb_after_continue.html")
                     return True
-            except Exception:
-                pass
+            except Exception as e:
+                log(f"[login] Fallback continue XPATH failed: {e}")
 
     except Exception as e:
         log(f"[login] Error trying to dismiss Continue dialog: {e}")
@@ -1671,8 +1740,8 @@ def dismiss_continue_as_dialog(driver) -> bool:
     return False
 
 
-def attempt_auto_login(driver, conn=None):
 
+def attempt_auto_login(driver, conn=None):
     """
     Attempt to automatically log in to Facebook when the session has expired.
     Uses FB_EMAIL and FB_PASSWORD environment variables.
@@ -1685,50 +1754,51 @@ def attempt_auto_login(driver, conn=None):
 
     log(f"[login] Attempting auto re-login with email: {FB_EMAIL[:3]}***")
     dump_screenshot_for_debug(driver, "/tmp/fb_pre_login.png")
+    dump_dom_via_js(driver, "/tmp/fb_pre_login.html")
 
     try:
         current_url = driver.current_url.lower()
 
-        # If we're not already on a login page, navigate there
-        if "login" not in current_url and "checkpoint" not in current_url:
-            log("[login] Navigating to m.facebook.com/login/")
+        # Check if password field is already present on the page (e.g. from the 'Continue' dialog transition)
+        pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")
+        email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
+
+        # If there are no password inputs, navigate to the login page
+        if not pass_inputs:
+            log("[login] No password field on current page. Navigating to m.facebook.com/login/")
             driver.get("https://m.facebook.com/login/")
-            time.sleep(random.uniform(3, 5))
+            time.sleep(random.uniform(4, 6))
+            # Re-read inputs after navigation
+            pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")
+            email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
 
-        # Wait for email input to appear
-        try:
-            email_field = WebDriverWait(driver, 10).until(
-                EC.presence_of_element_located((By.CSS_SELECTOR, "input[name='email']"))
-            )
-        except Exception:
-            log("[login] Could not find email input field within 10s")
+        if not pass_inputs:
+            log("[login] Could not find password input field even after navigation")
             dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+            dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
             return False
 
-        # Clear and type email with human-like delays
-        try:
-            email_field.click()
-            time.sleep(random.uniform(0.1, 0.3))
-        except Exception as ce:
-            log(f"[login] Warning: could not click email field: {ce}")
+        # Fill email field if it exists
+        if email_inputs:
+            email_field = email_inputs[0]
+            try:
+                email_field.click()
+                time.sleep(random.uniform(0.1, 0.3))
+            except Exception as ce:
+                log(f"[login] Warning: could not click email field: {ce}")
             
-        email_field.clear()
-        time.sleep(random.uniform(0.3, 0.8))
-        for char in FB_EMAIL:
-            email_field.send_keys(char)
-            time.sleep(random.uniform(0.05, 0.15))
+            email_field.clear()
+            time.sleep(random.uniform(0.3, 0.8))
+            for char in FB_EMAIL:
+                email_field.send_keys(char)
+                time.sleep(random.uniform(0.05, 0.15))
+            log("[login] Typed email address")
 
-        log("[login] Typed email address")
-        time.sleep(random.uniform(0.5, 1.0))
+            # Programmatically inject value React-compatibly to ensure state is synchronized
+            set_input_value_react_compat(driver, email_field, FB_EMAIL)
 
-        # Find and fill password field
-        try:
-            pass_field = driver.find_element(By.CSS_SELECTOR, "input[name='pass']")
-        except NoSuchElementException:
-            log("[login] Could not find password input field")
-            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
-            return False
-
+        # Fill password field
+        pass_field = pass_inputs[0]
         try:
             pass_field.click()
             time.sleep(random.uniform(0.1, 0.3))
@@ -1740,13 +1810,15 @@ def attempt_auto_login(driver, conn=None):
         for char in FB_PASSWORD:
             pass_field.send_keys(char)
             time.sleep(random.uniform(0.05, 0.15))
-
         log("[login] Typed password")
+
+        # Programmatically inject value React-compatibly to ensure state is synchronized
+        set_input_value_react_compat(driver, pass_field, FB_PASSWORD)
+
         time.sleep(random.uniform(0.5, 1.5))
 
         # Find and click the login/submit button
         login_clicked = False
-        # Try multiple selector strategies for the login button
         button_selectors = [
             "div[role='button'][aria-label='Log in']",
             "[role='button'][aria-label='Log in']",
@@ -1756,30 +1828,51 @@ def attempt_auto_login(driver, conn=None):
             "input[type='submit']",
             "button[data-testid='royal_login_button']",
             "button[value='Log In']",
+            "button",
+            "[role='button']"
         ]
         for selector in button_selectors:
             try:
-                btn = driver.find_element(By.CSS_SELECTOR, selector)
-                btn.click()
-                login_clicked = True
-                log(f"[login] Clicked login button via: {selector}")
-                break
+                elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                for btn in elements:
+                    btn_text = (btn.text or "").strip().lower()
+                    aria_label = (btn.get_attribute("aria-label") or "").strip().lower()
+                    name = (btn.get_attribute("name") or "").strip().lower()
+                    
+                    if "log in" in btn_text or "log in" in aria_label or "login" in name or "submit" in name or "login" in btn_text:
+                        log(f"[login] Clicking login button via CSS selector '{selector}' ('{btn.text}')")
+                        try:
+                            btn.click()
+                        except Exception as ce:
+                            log(f"[login] Standard click on login button failed: {ce}")
+                        try:
+                            driver.execute_script("arguments[0].click();", btn)
+                        except Exception as je:
+                            log(f"[login] JS click on login button failed: {je}")
+                        login_clicked = True
+                        break
+                if login_clicked:
+                    break
             except Exception as click_err:
-                log(f"[login] Selector '{selector}' failed or was not interactable: {click_err}")
+                log(f"[login] Selector '{selector}' click failed: {click_err}")
                 continue
 
         if not login_clicked:
             # Fallback 1: try clicking the Bloks div button via JS
             try:
                 log("[login] Attempting JS button click fallback...")
-                driver.execute_script(
+                login_clicked = driver.execute_script(
                     "var btn = document.querySelector('[aria-label=\"Log in\"]') || "
                     "document.querySelector('[role=\"button\"][aria-label=\"Log in\"]') || "
-                    "Array.from(document.querySelectorAll('[role=\"button\"]')).find(el => el.textContent.includes('Log in'));"
+                    "Array.from(document.querySelectorAll('[role=\"button\"], button, div')).find(el => { "
+                    "  var txt = (el.textContent || '').toLowerCase();"
+                    "  var lbl = (el.getAttribute('aria-label') || '').toLowerCase();"
+                    "  return txt.includes('log in') || lbl.includes('log in');"
+                    "});"
                     "if (btn) { btn.click(); return true; } return false;"
                 )
-                login_clicked = True
-                log("[login] Clicked button via JS fallback")
+                if login_clicked:
+                    log("[login] Clicked button via JS fallback")
             except Exception as js_err:
                 log(f"[login] JS button click fallback failed: {js_err}")
 
@@ -1788,7 +1881,7 @@ def attempt_auto_login(driver, conn=None):
             try:
                 log("[login] Attempting JS form submit fallback...")
                 driver.execute_script(
-                    "document.querySelector('form').submit();"
+                    "var form = document.querySelector('form'); if (form) { form.submit(); return true; } return false;"
                 )
                 login_clicked = True
                 log("[login] Submitted form via JS fallback")
@@ -1811,8 +1904,9 @@ def attempt_auto_login(driver, conn=None):
                 pass
 
         # Check if we're actually logged in now
-        time.sleep(random.uniform(2, 4))
+        time.sleep(random.uniform(3, 5))
         dump_screenshot_for_debug(driver, "/tmp/fb_post_login.png")
+        dump_dom_via_js(driver, "/tmp/fb_post_login.html")
 
         is_ok, reason = check_session_status(driver)
         if is_ok:
@@ -1835,6 +1929,7 @@ def attempt_auto_login(driver, conn=None):
             return True
         else:
             log(f"[login] Auto re-login FAILED. Still not OK: {reason}")
+            dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
             if conn is not None:
                 try:
                     send_alert(
@@ -1851,6 +1946,7 @@ def attempt_auto_login(driver, conn=None):
     except Exception as e:
         log(f"[login] Auto re-login exception: {e}")
         dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+        dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
         if honeybadger_key:
             from honeybadger import honeybadger
             honeybadger.notify(e)
@@ -1936,7 +2032,7 @@ def check_session_status(driver) -> tuple[bool, str]:
     except Exception as e:
         return True, f"OK (status check failed: {e})"
 
-def scroll_feed(driver, count=8, delay=2.5):
+def scroll_feed(driver, count=15, delay=2.5):
     """
     Scroll down the feed incrementally to trigger FB's lazy-loading.
     Uses incremental pixel-based scrolling rather than scrolling to
@@ -1979,6 +2075,10 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
       7. Save all posts with group_url and match metadata.
     """
     ensure_on_group_feed(driver, group_url)
+
+    # Save debug assets for status endpoints
+    dump_screenshot_for_debug(driver)
+    dump_dom_via_js(driver)
 
     # Check session status
     is_ok, reason = check_session_status(driver)
@@ -2027,7 +2127,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
 
 
     # Scroll down the feed to trigger lazy-loaded chronological posts
-    scroll_feed(driver, count=8, delay=2.5)
+    scroll_feed(driver, count=15, delay=2.5)
 
     # Make sure our clipboard hook is installed (cheap no-op if already done)
     install_copy_link_hook(driver)
@@ -2306,26 +2406,37 @@ def main_loop():
             if not db_groups:
                 log("[main] No groups configured in database. Skipping this cycle.")
             else:
-                log(f"[main] Processing {len(db_groups)} watched group(s)")
-                # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
-                driver = ensure_driver(None)
-                
-                # Scrape each group in sequence
-                for group_row in db_groups:
-                    group_id, group_name, group_url = group_row
-                    log(f"[main] Processing group: '{group_name}' ({group_url})")
-                    try:
-                        scrape_once(driver, conn, group_id, group_name, group_url)
-                    except Exception as e:
-                        log(f"[main] Error scraping group '{group_name}': {e}")
-                        if honeybadger_key:
-                            from honeybadger import honeybadger
-                            honeybadger.notify(e)
-                        # Continue with next group even if one fails
-                        continue
+                # If we have global keywords, we scrape all configured groups; otherwise, we skip the cycle.
+                global_keywords = load_db_keywords(conn)
+                if not global_keywords:
+                    log("[main] No active keywords configured. Skipping this cycle.")
+                    active_groups_to_scrape = []
+                else:
+                    active_groups_to_scrape = db_groups
+
+                if not active_groups_to_scrape:
+                    pass
+                else:
+                    log(f"[main] Processing {len(active_groups_to_scrape)} watched group(s) with {len(global_keywords)} global keyword(s)")
+                    # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
+                    driver = ensure_driver(None)
                     
-                    # Small delay between groups
-                    time.sleep(random.uniform(3, 7))
+                    # Scrape each group in sequence
+                    for group_row in active_groups_to_scrape:
+                        group_id, group_name, group_url = group_row
+                        log(f"[main] Processing group: '{group_name}' ({group_url})")
+                        try:
+                            scrape_once(driver, conn, group_id, group_name, group_url)
+                        except Exception as e:
+                            log(f"[main] Error scraping group '{group_name}': {e}")
+                            if honeybadger_key:
+                                from honeybadger import honeybadger
+                                honeybadger.notify(e)
+                            # Continue with next group even if one fails
+                            continue
+                        
+                        # Small delay between groups
+                        time.sleep(random.uniform(3, 7))
                 
                 # Verify matched links validity in the background using the same driver
                 if driver is not None:

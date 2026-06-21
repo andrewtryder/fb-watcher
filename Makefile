@@ -14,7 +14,7 @@ install:
 	.venv/bin/pip install pytest httpx
 
 test:
-	PYTHONPATH=. .venv/bin/pytest -v
+	PYTHONPATH=. .venv/bin/pytest -v tests/
 
 run:
 	PYTHONPATH=. .venv/bin/python main.py

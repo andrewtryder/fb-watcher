@@ -210,31 +210,68 @@
             <!-- GROUPS & KEYWORDS PANEL                                       -->
             <!-- ══════════════════════════════════════════════════════════════ -->
             <div id="groups_panel" class="view-panel hidden space-y-stack-lg">
-                <section>
-                    <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Watched Groups</h3>
-                    <form id="add_group_form" class="space-y-4 bg-surface-container border border-outline rounded p-6 mb-6" onsubmit="addGroup(event)">
-                        <div class="flex flex-col md:flex-row gap-4">
-                            <div class="flex-1 flex flex-col gap-2">
-                                <label class="text-label-md font-label-md text-on-surface-variant" for="group_name_input">Group Name</label>
-                                <input id="group_name_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. Buy Nothing Sandown" type="text" required autocomplete="off"/>
+                <div class="space-y-10">
+                    <!-- Global Keywords Section -->
+                    <section class="space-y-6">
+                        <div>
+                            <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-2">Global Keywords</h3>
+                            <p class="text-body-md text-on-surface-variant/80">
+                                Keywords are matched globally across posts from all watched groups.
+                            </p>
+                        </div>
+                        
+                        <form id="add_keyword_form" class="space-y-4 bg-surface-container border border-outline rounded p-6 max-w-xl" onsubmit="addGlobalKeyword(event)">
+                            <div class="flex flex-col gap-2">
+                                <label class="text-label-md font-label-md text-on-surface-variant" for="global_keyword_input">Add New Keyword</label>
+                                <div class="flex gap-2">
+                                    <input id="global_keyword_input" class="flex-1 bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50 text-sm" placeholder="e.g. legos" type="text" required autocomplete="off"/>
+                                    <button type="submit" class="bg-primary text-on-primary px-6 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                                        + Add
+                                    </button>
+                                </div>
                             </div>
-                            <div class="flex-[2] flex flex-col gap-2">
-                                <label class="text-label-md font-label-md text-on-surface-variant" for="group_url_input">Facebook Group URL</label>
-                                <input id="group_url_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="https://www.facebook.com/groups/12345" type="text" required autocomplete="off"/>
+                        </form>
+
+                        <div class="bg-surface-container border border-outline rounded p-6">
+                            <div class="text-label-md font-label-md text-on-surface-variant mb-4 uppercase tracking-wider text-[10px]">Active Global Keywords</div>
+                            <div id="global_keywords_list" class="flex flex-wrap gap-2">
+                                <!-- Global keyword chips render here -->
                             </div>
                         </div>
-                        <div class="flex justify-end">
-                            <button type="submit" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
-                                Add Group
-                            </button>
+                    </section>
+
+                    <!-- Watched Groups Section -->
+                    <section class="space-y-6">
+                        <div>
+                            <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-2">Watched Groups</h3>
+                            <p class="text-body-md text-on-surface-variant/80">
+                                Facebook groups currently being monitored.
+                            </p>
                         </div>
-                    </form>
-                </section>
-                <section>
-                    <div id="groups_list" class="space-y-stack-sm">
-                        <!-- Groups with inline keyword editors render here -->
-                    </div>
-                </section>
+                        
+                        <form id="add_group_form" class="space-y-4 bg-surface-container border border-outline rounded p-6" onsubmit="addGroup(event)">
+                            <div class="flex flex-col md:flex-row gap-4">
+                                <div class="flex-1 flex flex-col gap-2">
+                                    <label class="text-label-md font-label-md text-on-surface-variant" for="group_name_input">Group Name</label>
+                                    <input id="group_name_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50 text-sm" placeholder="e.g. Buy Nothing Sandown" type="text" required autocomplete="off"/>
+                                </div>
+                                <div class="flex-[2] flex flex-col gap-2">
+                                    <label class="text-label-md font-label-md text-on-surface-variant" for="group_url_input">Facebook Group URL</label>
+                                    <input id="group_url_input" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50 text-sm" placeholder="https://www.facebook.com/groups/12345" type="text" required autocomplete="off"/>
+                                </div>
+                            </div>
+                            <div class="flex justify-end">
+                                <button type="submit" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                                    Add Group
+                                </button>
+                            </div>
+                        </form>
+
+                        <div id="groups_list" class="space-y-stack-sm">
+                            <!-- Groups list renders here -->
+                        </div>
+                    </section>
+                </div>
             </div>
 
             <!-- ══════════════════════════════════════════════════════════════ -->
@@ -290,6 +327,17 @@
                         </button>
                     </form>
                     <div id="settings_status" class="mt-4 text-center text-body-md font-semibold min-h-[24px]"></div>
+
+                    <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mt-10">Database Management</h3>
+                    <div class="mt-6 bg-surface-container border border-outline rounded p-8 space-y-4">
+                        <p class="text-body-md text-on-surface-variant">
+                            Clear all keyword-matched posts stored in the database. This action is permanent and cannot be undone.
+                        </p>
+                        <button type="button" onclick="confirmClearMatchedPosts()" class="w-full bg-error text-on-error py-3 rounded text-label-md font-label-md hover:bg-error/80 transition-colors font-bold tracking-wide cursor-pointer">
+                            Clear Matching Posts
+                        </button>
+                        <div id="db_status" class="mt-4 text-center text-body-md font-semibold min-h-[24px]"></div>
+                    </div>
                 </div>
             </div>
 
@@ -355,7 +403,7 @@
         });
 
         if      (tabId === 'matches')  loadMatches();
-        else if (tabId === 'groups')   loadGroups();
+        else if (tabId === 'groups')   { loadGroups(); loadGlobalKeywords(); }
         else if (tabId === 'logs')   { loadStatus(); scrollTerminalToBottom(); }
         else if (tabId === 'settings') loadSettings();
     }
@@ -590,57 +638,78 @@
                 card.className = 'bg-surface-container border border-outline rounded-xl p-6 mb-4';
                 card.dataset.groupId = g.id;
 
-                // Keywords chips HTML
-                const chipsHtml = (g.keywords || []).map(kw => `
-                    <span class="kw-chip" id="kw-chip-${kw.id}">
-                        <span class="material-symbols-outlined text-[13px]">label</span>
-                        ${escapeHtml(kw.word)}
-                        <button onclick="deleteKeyword(${kw.id})" title="Remove keyword" aria-label="Remove ${escapeHtml(kw.word)}">
-                            <span class="material-symbols-outlined text-[14px]">close</span>
-                        </button>
-                    </span>`).join('');
-
                 const matchBadge = g.hits_count > 0
                     ? `<span class="px-2 py-0.5 bg-primary/12 text-primary border border-primary/20 rounded text-code font-code text-[11px] shrink-0">${g.hits_count} ${g.hits_count === 1 ? 'match' : 'matches'}</span>`
                     : `<span class="px-2 py-0.5 bg-surface-variant text-on-surface-variant border border-outline rounded text-code font-code text-[11px] shrink-0">0 matches</span>`;
 
                 card.innerHTML = `
-                    <div class="flex items-start justify-between mb-4">
-                        <div class="min-w-0 pr-3">
-                            <div class="flex items-center gap-3 mb-1">
-                                <h4 class="text-headline-sm font-bold text-on-surface">${escapeHtml(g.name)}</h4>
+                    <div class="flex items-start justify-between mb-2">
+                        <div class="min-w-0 pr-3 flex-1">
+                            <div class="flex items-center gap-3 mb-1" id="group-title-container-${g.id}">
+                                <h4 class="text-headline-sm font-bold text-on-surface truncate">${escapeHtml(g.name)}</h4>
+                                <button onclick="startEditGroupTitle(${g.id})" class="text-on-surface-variant hover:text-primary transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer shrink-0" title="Edit group name">
+                                    <span class="material-symbols-outlined text-[16px]">edit</span>
+                                </button>
                                 ${matchBadge}
+                            </div>
+                            <div class="flex items-center gap-2 mb-1 hidden" id="group-title-edit-${g.id}">
+                                <input id="group-title-input-${g.id}" type="text" value="${escapeHtml(g.name)}" class="bg-surface-container-low border border-outline text-on-surface text-body-md rounded py-1 px-2 focus:outline-none focus:border-primary text-sm font-bold w-full max-w-xs"/>
+                                <button onclick="saveGroupTitle(${g.id})" class="text-primary hover:text-primary-container transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer" title="Save">
+                                    <span class="material-symbols-outlined text-[18px]">check</span>
+                                </button>
+                                <button onclick="cancelEditGroupTitle(${g.id})" class="text-on-surface-variant hover:text-error transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer" title="Cancel">
+                                    <span class="material-symbols-outlined text-[18px]">close</span>
+                                </button>
                             </div>
                             <p class="text-xs text-on-surface-variant/60 font-mono truncate max-w-xs">${escapeHtml(g.url)}</p>
                         </div>
                         <button onclick="deleteGroup(${g.id})" class="text-on-surface-variant hover:text-error transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer shrink-0" title="Delete group">
                             <span class="material-symbols-outlined text-[20px]">delete</span>
                         </button>
-                    </div>
-
-                    <!-- Keywords section -->
-                    <div class="border-t border-outline/50 pt-4">
-                        <div class="text-label-md font-label-md text-on-surface-variant mb-3 uppercase tracking-wider text-[10px]">Keywords</div>
-                        <div id="chips-${g.id}" class="flex flex-wrap gap-2 mb-3">
-                            ${chipsHtml || '<span class="text-xs text-on-surface-variant/50 italic">No keywords yet</span>'}
-                        </div>
-                        <form class="flex gap-2" onsubmit="addKeyword(event, ${g.id})">
-                            <input
-                                id="kw-input-${g.id}"
-                                type="text"
-                                placeholder="Add keyword…"
-                                autocomplete="off"
-                                required
-                                class="flex-1 bg-surface-container-low border border-outline text-on-surface text-body-md rounded py-2 px-3 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/40 text-sm"/>
-                            <button type="submit" class="px-4 py-2 bg-primary/15 hover:bg-primary/25 text-primary border border-primary/20 rounded text-label-md font-label-md transition-colors cursor-pointer font-bold">
-                                + Add
-                            </button>
-                        </form>
                     </div>`;
 
                 list.appendChild(card);
             });
         } catch (err) { console.error('Error loading groups:', err); }
+    }
+
+    function startEditGroupTitle(id) {
+        document.getElementById(`group-title-container-${id}`).classList.add('hidden');
+        document.getElementById(`group-title-edit-${id}`).classList.remove('hidden');
+        document.getElementById(`group-title-input-${id}`).focus();
+    }
+
+    function cancelEditGroupTitle(id) {
+        document.getElementById(`group-title-container-${id}`).classList.remove('hidden');
+        document.getElementById(`group-title-edit-${id}`).classList.add('hidden');
+    }
+
+    async function saveGroupTitle(id) {
+        const input = document.getElementById(`group-title-input-${id}`);
+        const newName = input.value.trim();
+        if (!newName) {
+            alert('Group name cannot be empty');
+            return;
+        }
+        try {
+            const formData = new FormData();
+            formData.append('name', newName);
+            const res = await fetch(`/api/groups/${id}`, {
+                method: 'POST',
+                body: formData
+            });
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                loadGroups();
+                if (typeof loadFeed === 'function') loadFeed();
+            } else {
+                alert('Failed to save group title: ' + (data.detail || 'unknown error'));
+            }
+        } catch (err) {
+            console.error('Error saving group title:', err);
+            alert('Network error saving group title');
+        }
     }
 
     async function addGroup(e) {
@@ -659,23 +728,57 @@
     }
 
     async function deleteGroup(id) {
-        if (!confirm('Delete this group? All its keywords will also be removed.')) return;
+        if (!confirm('Delete this group?')) return;
         try {
             const res = await fetch(`/api/groups/${id}`, { method: 'DELETE' });
             if (res.ok) loadGroups();
         } catch (err) { console.error(err); }
     }
 
-    async function addKeyword(e, groupId) {
+    async function loadGlobalKeywords() {
+        try {
+            const res = await fetch('/api/keywords');
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const keywords = await res.json();
+            const list = document.getElementById('global_keywords_list');
+            list.innerHTML = '';
+
+            if (keywords.length === 0) {
+                list.innerHTML = '<span class="text-xs text-on-surface-variant/50 italic">No global keywords configured.</span>';
+                return;
+            }
+
+            keywords.forEach(kw => {
+                const chip = document.createElement('span');
+                chip.className = 'kw-chip';
+                chip.id = `kw-chip-${kw.id}`;
+                
+                const badge = kw.hits_count > 0 
+                    ? `<span class="ml-1.5 px-1.5 py-0.5 bg-primary/20 text-[9px] font-bold rounded-full text-primary">${kw.hits_count}</span>` 
+                    : '';
+
+                chip.innerHTML = `
+                    <span class="material-symbols-outlined text-[13px]">label</span>
+                    ${escapeHtml(kw.word)}
+                    ${badge}
+                    <button onclick="deleteKeyword(${kw.id})" title="Remove keyword" aria-label="Remove ${escapeHtml(kw.word)}">
+                        <span class="material-symbols-outlined text-[14px]">close</span>
+                    </button>`;
+                list.appendChild(chip);
+            });
+        } catch (err) { console.error('Error loading global keywords:', err); }
+    }
+
+    async function addGlobalKeyword(e) {
         e.preventDefault();
-        const input = document.getElementById(`kw-input-${groupId}`);
-        const word  = (input.value || '').trim();
+        const input = document.getElementById('global_keyword_input');
+        const word = (input.value || '').trim();
         if (!word) return;
         const formData = new FormData();
-        formData.append('word', word); formData.append('group_id', groupId);
+        formData.append('word', word);
         try {
             const res = await fetch('/api/keywords', { method: 'POST', body: formData });
-            if (res.ok) { input.value = ''; loadGroups(); }
+            if (res.ok) { input.value = ''; loadGlobalKeywords(); }
             else { const d = await res.json(); alert(d.detail || 'Error adding keyword'); }
         } catch (err) { console.error(err); }
     }
@@ -685,7 +788,7 @@
             const chip = document.getElementById(`kw-chip-${id}`);
             if (chip) { chip.style.opacity = '0.4'; chip.style.pointerEvents = 'none'; }
             const res = await fetch(`/api/keywords/${id}`, { method: 'DELETE' });
-            if (res.ok) loadGroups();
+            if (res.ok) loadGlobalKeywords();
             else { if (chip) { chip.style.opacity = ''; chip.style.pointerEvents = ''; } }
         } catch (err) { console.error(err); }
     }
@@ -726,6 +829,30 @@
                 statusDiv.textContent = '✓ Settings saved!';
                 statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
                 setTimeout(loadSettings, 1500);
+            } else {
+                statusDiv.textContent = 'Failed: ' + (data.detail || 'unknown error');
+                statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+            }
+        } catch (err) {
+            statusDiv.textContent = 'Network error.';
+            statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+        }
+    }
+
+    async function confirmClearMatchedPosts() {
+        if (!confirm('Are you sure you want to clear all keyword-matched posts from the database? This action is permanent and cannot be undone.')) return;
+        const statusDiv = document.getElementById('db_status');
+        statusDiv.textContent = 'Clearing...';
+        statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-on-surface-variant';
+        try {
+            const res = await fetch('/api/posts', { method: 'DELETE' });
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                statusDiv.textContent = '✓ Matching posts cleared successfully.';
+                statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
+                if (typeof loadFeed === 'function') loadFeed();
+                setTimeout(() => { statusDiv.textContent = ''; }, 3000);
             } else {
                 statusDiv.textContent = 'Failed: ' + (data.detail || 'unknown error');
                 statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';

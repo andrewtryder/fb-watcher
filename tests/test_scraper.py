@@ -24,20 +24,21 @@ def test_extract_post_id():
     assert extract_post_id("https://m.facebook.com/groups/123/permalink/456789/?ref=share") == "456789"
     assert extract_post_id("https://www.facebook.com/groups/abc/posts/112233/?_rdr") == "112233"
     assert extract_post_id("https://m.facebook.com/story.php?story_fbid=556677&id=8899") == "556677"
+    assert extract_post_id("https://www.facebook.com/share/p/18aL9e94t2/?mibextid=NSMWBT") == "18aL9e94t2"
     assert extract_post_id(None) is None
     assert extract_post_id("https://google.com") is None
 
 def test_canonicalize_url():
     from scraper.scraper import canonicalize_url
     
-    # story.php keeping and sorting story_fbid and id
-    assert canonicalize_url("https://m.facebook.com/story.php?story_fbid=556677&id=8899&mibextid=123") == "https://m.facebook.com/story.php?id=8899&story_fbid=556677"
-    assert canonicalize_url("https://m.facebook.com/story.php?id=8899&story_fbid=556677") == "https://m.facebook.com/story.php?id=8899&story_fbid=556677"
+    # story.php keeping and sorting story_fbid and id, normalizing domain
+    assert canonicalize_url("https://m.facebook.com/story.php?story_fbid=556677&id=8899&mibextid=123") == "https://www.facebook.com/story.php?id=8899&story_fbid=556677"
+    assert canonicalize_url("https://m.facebook.com/story.php?id=8899&story_fbid=556677") == "https://www.facebook.com/story.php?id=8899&story_fbid=556677"
     
-    # permalinks stripping all parameters
-    assert canonicalize_url("https://m.facebook.com/groups/123/permalink/456789/?ref=share&mibextid=123") == "https://m.facebook.com/groups/123/permalink/456789/"
+    # permalinks stripping all parameters and normalizing domain
+    assert canonicalize_url("https://m.facebook.com/groups/123/permalink/456789/?ref=share&mibextid=123") == "https://www.facebook.com/groups/123/permalink/456789/"
     
-    # share links stripping all parameters
+    # share links stripping all parameters and normalizing domain
     assert canonicalize_url("https://www.facebook.com/share/p/18aL9e94t2/?mibextid=NSMWBT") == "https://www.facebook.com/share/p/18aL9e94t2/"
     
     # handles None/empty

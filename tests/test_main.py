@@ -102,10 +102,9 @@ def test_group_crud(client, auth_cookie):
     assert groups[0]["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share&sorting_setting=CHRONOLOGICAL"
     group_id = groups[0]["id"]
     
-    # Add a keyword to this group
+    # Add a global keyword
     add_kw = client.post("/api/keywords", data={
-        "word": "baby clothes",
-        "group_id": group_id
+        "word": "baby clothes"
     }, cookies=cookies)
     assert add_kw.status_code == 200
     assert add_kw.json()["status"] == "success"
@@ -116,9 +115,19 @@ def test_group_crud(client, auth_cookie):
     kws = kw_list.json()
     assert len(kws) == 1
     assert kws[0]["word"] == "baby clothes"
-    assert kws[0]["group_id"] == group_id
     kw_id = kws[0]["id"]
     
+    # Update group name
+    update_group = client.post(f"/api/groups/{group_id}", data={
+        "name": "Updated Neighborhood Group"
+    }, cookies=cookies)
+    assert update_group.status_code == 200
+    assert update_group.json()["status"] == "success"
+    
+    # Verify group name updated
+    list_response_updated = client.get("/api/groups", cookies=cookies)
+    assert list_response_updated.json()[0]["name"] == "Updated Neighborhood Group"
+
     # Delete keyword
     del_kw = client.delete(f"/api/keywords/{kw_id}", cookies=cookies)
     assert del_kw.status_code == 200
@@ -199,4 +208,12 @@ def test_debug_endpoints(client, auth_cookie):
         os.remove(dom_path)
     if os.path.exists(scr_path):
         os.remove(scr_path)
+
+
+def test_delete_matching_posts(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    resp = client.delete("/api/posts", cookies=cookies)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+
 
