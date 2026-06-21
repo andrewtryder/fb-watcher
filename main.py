@@ -5,7 +5,7 @@ import hashlib
 import threading
 from datetime import datetime
 from fastapi import FastAPI, Request, Response, Form, Depends, HTTPException, status, Query
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -42,8 +42,8 @@ if honeybadger_key:
 
 
 # Configuration
-DB_PATH = os.getenv("DB_PATH", "data/posts.db")
-WEB_PASSWORD = os.getenv("WEB_PASSWORD", "watcher123")
+DB_PATH = os.getenv("DB_PATH", "data/posts.db").strip("'\"")
+WEB_PASSWORD = os.getenv("WEB_PASSWORD", "watcher123").strip("'\"")
 PASSWORD_HASH = hashlib.sha256(WEB_PASSWORD.encode()).hexdigest()
 
 # Set up templates
@@ -370,6 +370,13 @@ def get_post_screenshot(post_id: int, db: sqlite3.Connection = Depends(get_db)):
         return Response(content=img_bytes, media_type="image/png")
     except Exception:
         raise HTTPException(status_code=500, detail="Invalid screenshot data")
+@app.delete("/api/posts", dependencies=[Depends(verify_api_auth)])
+def delete_all_posts(db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("DELETE FROM posts WHERE matched_keyword IS NOT NULL")
+    db.commit()
+    return {"status": "success", "message": "All matching posts cleared successfully."}
+
 
 
 @app.get("/api/debug/dom", dependencies=[Depends(verify_api_auth)])
@@ -379,7 +386,7 @@ def get_debug_dom():
         raise HTTPException(status_code=404, detail="DOM dump not found")
     with open(path, "r", encoding="utf-8") as f:
         html = f.read()
-    return HTMLResponse(content=html)
+    return PlainTextResponse(content=html)
 
 
 @app.get("/api/debug/screenshot", dependencies=[Depends(verify_api_auth)])

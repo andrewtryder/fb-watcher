@@ -200,3 +200,11 @@ def test_debug_endpoints(client, auth_cookie):
     if os.path.exists(scr_path):
         os.remove(scr_path)
 
+
+def test_delete_matching_posts(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    resp = client.delete("/api/posts", cookies=cookies)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+
+

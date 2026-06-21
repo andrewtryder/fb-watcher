@@ -279,6 +279,17 @@
                         </button>
                     </form>
                     <div id="settings_status" class="mt-4 text-center text-body-md font-semibold min-h-[24px]"></div>
+
+                    <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mt-10">Database Management</h3>
+                    <div class="mt-6 bg-surface-container border border-outline rounded p-8 space-y-4">
+                        <p class="text-body-md text-on-surface-variant">
+                            Clear all keyword-matched posts stored in the database. This action is permanent and cannot be undone.
+                        </p>
+                        <button type="button" onclick="confirmClearMatchedPosts()" class="w-full bg-error text-on-error py-3 rounded text-label-md font-label-md hover:bg-error/80 transition-colors font-bold tracking-wide cursor-pointer">
+                            Clear Matching Posts
+                        </button>
+                        <div id="db_status" class="mt-4 text-center text-body-md font-semibold min-h-[24px]"></div>
+                    </div>
                 </div>
             </div>
 
@@ -699,6 +710,30 @@
                 statusDiv.textContent = '✓ Settings saved!';
                 statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
                 setTimeout(loadSettings, 1500);
+            } else {
+                statusDiv.textContent = 'Failed: ' + (data.detail || 'unknown error');
+                statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+            }
+        } catch (err) {
+            statusDiv.textContent = 'Network error.';
+            statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+        }
+    }
+
+    async function confirmClearMatchedPosts() {
+        if (!confirm('Are you sure you want to clear all keyword-matched posts from the database? This action is permanent and cannot be undone.')) return;
+        const statusDiv = document.getElementById('db_status');
+        statusDiv.textContent = 'Clearing...';
+        statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-on-surface-variant';
+        try {
+            const res = await fetch('/api/posts', { method: 'DELETE' });
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                statusDiv.textContent = '✓ Matching posts cleared successfully.';
+                statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
+                if (typeof loadFeed === 'function') loadFeed();
+                setTimeout(() => { statusDiv.textContent = ''; }, 3000);
             } else {
                 statusDiv.textContent = 'Failed: ' + (data.detail || 'unknown error');
                 statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
