@@ -88,8 +88,8 @@ def test_scrape_once_lifecycle(
     cur.execute("INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)", ("Test Group", "https://m.facebook.com/groups/test", "2026-06-20T00:00:00Z"))
     group_id = cur.lastrowid
     
-    # Add a group-specific keyword
-    cur.execute("INSERT INTO keywords (group_id, word, created_at) VALUES (?, ?, ?)", (group_id, "baby clothes", "2026-06-20T00:00:00Z"))
+    # Add a global keyword
+    cur.execute("INSERT INTO keywords (word, created_at) VALUES (?, ?)", ("baby clothes", "2026-06-20T00:00:00Z"))
     conn.commit()
     
     # Mock driver

@@ -194,14 +194,8 @@ def list_groups(db: sqlite3.Connection = Depends(get_db)):
     """)
     rows = cursor.fetchall()
     groups = [dict(row) for row in rows]
-    # Attach keywords inline so the Groups panel can render chip editors
-    kw_cursor = db.cursor()
     for g in groups:
-        kw_cursor.execute(
-            "SELECT id, word FROM keywords WHERE group_id = ? ORDER BY word",
-            (g["id"],)
-        )
-        g["keywords"] = [dict(r) for r in kw_cursor.fetchall()]
+        g["keywords"] = []
     return groups
 
 @app.post("/api/groups", dependencies=[Depends(verify_api_auth)])
@@ -233,6 +227,21 @@ def delete_group(group_id: int, db: sqlite3.Connection = Depends(get_db)):
     cursor.execute("DELETE FROM groups WHERE id = ?", (group_id,))
     db.commit()
     return {"status": "success"}
+
+@app.post("/api/groups/{group_id}", dependencies=[Depends(verify_api_auth)])
+def update_group(group_id: int, name: str = Form(...), db: sqlite3.Connection = Depends(get_db)):
+    clean_name = name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=400, detail="Group name cannot be empty")
+    
+    cursor = db.cursor()
+    cursor.execute("SELECT id FROM groups WHERE id = ?", (group_id,))
+    if not cursor.fetchone():
+        raise HTTPException(status_code=404, detail="Group not found")
+        
+    cursor.execute("UPDATE groups SET name = ? WHERE id = ?", (clean_name, group_id))
+    db.commit()
+    return {"status": "success", "name": clean_name}
 
 @app.get("/api/settings", dependencies=[Depends(verify_api_auth)])
 def get_settings(db: sqlite3.Connection = Depends(get_db)):
@@ -271,21 +280,22 @@ def save_settings(
 def list_keywords(db: sqlite3.Connection = Depends(get_db)):
     cursor = db.cursor()
     cursor.execute("""
-        SELECT k.id, k.group_id, g.name as group_name, k.word, k.created_at, COUNT(p.id) as hits_count
+        SELECT k.id, k.word, k.created_at, COUNT(p.id) as hits_count
         FROM keywords k
-        LEFT JOIN groups g ON k.group_id = g.id
-        LEFT JOIN posts p ON p.matched_keyword = k.word AND p.group_url = g.url
-        GROUP BY k.id, k.group_id, g.name, k.word, k.created_at
-        ORDER BY g.name, k.word
+        LEFT JOIN posts p ON p.matched_keyword = k.word
+        GROUP BY k.id, k.word, k.created_at
+        ORDER BY k.word
     """)
     rows = cursor.fetchall()
     
     keywords = []
     for row in rows:
         kw_dict = dict(row)
+        kw_dict["group_id"] = None
+        kw_dict["group_name"] = "Global"
         cursor.execute(
-            "SELECT author, url, fb_post_time FROM posts WHERE matched_keyword = ? AND group_url = (SELECT url FROM groups WHERE id = ?) ORDER BY created_at DESC",
-            (kw_dict["word"], kw_dict["group_id"])
+            "SELECT author, url, fb_post_time FROM posts WHERE matched_keyword = ? ORDER BY created_at DESC",
+            (kw_dict["word"],)
         )
         post_rows = cursor.fetchall()
         kw_dict["hits"] = [dict(pr) for pr in post_rows]
@@ -294,27 +304,26 @@ def list_keywords(db: sqlite3.Connection = Depends(get_db)):
     return keywords
 
 @app.post("/api/keywords", dependencies=[Depends(verify_api_auth)])
-def add_keyword(word: str = Form(...), group_id: int = Form(...), db: sqlite3.Connection = Depends(get_db)):
+def add_keyword(word: str = Form(...), group_id: int = Form(None), db: sqlite3.Connection = Depends(get_db)):
     clean_word = word.strip().lower()
     if not clean_word:
         raise HTTPException(status_code=400, detail="Keyword cannot be empty")
     
     cursor = db.cursor()
-    # Check if the group exists
-    cursor.execute("SELECT id FROM groups WHERE id = ?", (group_id,))
-    if not cursor.fetchone():
-        raise HTTPException(status_code=400, detail="Target group does not exist")
-
     try:
         cursor.execute(
-            "INSERT INTO keywords (group_id, word, created_at) VALUES (?, ?, ?)",
-            (group_id, clean_word, datetime.utcnow().isoformat() + "+00:00")
+            "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+            (clean_word, datetime.utcnow().isoformat() + "+00:00")
         )
         db.commit()
     except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="Keyword already exists for this group")
+        raise HTTPException(status_code=400, detail="Keyword already exists globally")
     
-    return {"status": "success", "word": clean_word, "group_id": group_id}
+    cursor.execute("SELECT id FROM keywords WHERE word = ?", (clean_word,))
+    row = cursor.fetchone()
+    kw_id = row[0] if row else None
+    
+    return {"status": "success", "id": kw_id, "word": clean_word, "group_id": group_id}
 
 @app.delete("/api/keywords/{keyword_id}", dependencies=[Depends(verify_api_auth)])
 def delete_keyword(keyword_id: int, db: sqlite3.Connection = Depends(get_db)):

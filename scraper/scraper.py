@@ -172,20 +172,52 @@ def init_db():
     )
     conn.commit()
 
-    # Keywords schema (group-specific support)
+    # Keywords schema (global support)
     cur.execute(
         """
         CREATE TABLE IF NOT EXISTS keywords (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER,
-            word TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY(group_id) REFERENCES groups(id) ON DELETE CASCADE,
-            UNIQUE(group_id, word)
+            word TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL
         )
         """
     )
     conn.commit()
+
+    # Migration check: if old keywords table has group_id, migrate it to the new global unique structure
+    try:
+        cur.execute("PRAGMA table_info(keywords)")
+        columns = [row[1] for row in cur.fetchall()]
+        if "group_id" in columns:
+            log("[db] Migrating keywords table structure to drop group_id (global keywords)...")
+            # 1. Fetch all distinct words and their oldest created_at
+            cur.execute("SELECT DISTINCT word, MIN(created_at) FROM keywords GROUP BY word")
+            existing_keywords = cur.fetchall()
+            
+            # 2. Drop the old table
+            cur.execute("DROP TABLE keywords")
+            
+            # 3. Create the new global table
+            cur.execute(
+                """
+                CREATE TABLE keywords (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    word TEXT UNIQUE NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            
+            # 4. Re-insert unique keywords
+            for word, created_at in existing_keywords:
+                cur.execute(
+                    "INSERT OR IGNORE INTO keywords (word, created_at) VALUES (?, ?)",
+                    (word.strip().lower(), created_at)
+                )
+            conn.commit()
+            log("[db] Successfully migrated keywords table to global schema")
+    except sqlite3.Error as migration_err:
+        log(f"[db] Failed during keywords table migration: {migration_err}")
 
     # Settings schema
     cur.execute(
@@ -197,14 +229,6 @@ def init_db():
         """
     )
     conn.commit()
-
-    # Migration: add group_id to keywords table if not exists for legacy databases
-    try:
-        cur.execute("ALTER TABLE keywords ADD COLUMN group_id INTEGER")
-        conn.commit()
-        log("[db] Migrated keywords table structure to add group_id")
-    except sqlite3.OperationalError:
-        pass
 
     # Seed default groups from TARGET_URLS if groups table is empty
     try:
@@ -231,17 +255,8 @@ def init_db():
                 except sqlite3.Error as seed_err:
                     log(f"[db] Error seeding group '{clean_url}': {seed_err}")
             conn.commit()
-
-            # Migrate orphaned keywords (keywords with no group_id) to the first group
-            cur.execute("SELECT id FROM groups ORDER BY id LIMIT 1")
-            first_group_row = cur.fetchone()
-            if first_group_row:
-                first_group_id = first_group_row[0]
-                cur.execute("UPDATE keywords SET group_id = ? WHERE group_id IS NULL", (first_group_id,))
-                conn.commit()
-                log(f"[db] Migrated orphaned keywords to first group ID {first_group_id}")
     except sqlite3.Error as migration_err:
-        log(f"[db] Failed during group table migration or seeding: {migration_err}")
+        log(f"[db] Failed during group table seeding: {migration_err}")
 
     # Migration: add group_url column if it doesn't exist (for existing databases)
     try:
@@ -470,13 +485,13 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
         log(f"[alert] Failed to send email alert: {e}")
 
 
-def load_db_keywords(conn, group_id: int) -> list[str]:
+def load_db_keywords(conn, group_id: int = None) -> list[str]:
     cur = conn.cursor()
     try:
-        cur.execute("SELECT word FROM keywords WHERE group_id = ?", (group_id,))
+        cur.execute("SELECT DISTINCT word FROM keywords")
         return [row[0].strip().lower() for row in cur.fetchall() if row[0]]
     except sqlite3.Error as e:
-        log(f"[db] Error loading keywords for group {group_id}: {e}")
+        log(f"[db] Error loading global keywords: {e}")
         return []
 
 def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
@@ -2375,20 +2390,18 @@ def main_loop():
             if not db_groups:
                 log("[main] No groups configured in database. Skipping this cycle.")
             else:
-                # Filter groups that actually have keywords
-                active_groups_to_scrape = []
-                for group_row in db_groups:
-                    group_id, group_name, group_url = group_row
-                    keywords = load_db_keywords(conn, group_id)
-                    if keywords:
-                        active_groups_to_scrape.append(group_row)
-                    else:
-                        log(f"[main] Skipping group '{group_name}' because it has no active keywords.")
+                # If we have global keywords, we scrape all configured groups; otherwise, we skip the cycle.
+                global_keywords = load_db_keywords(conn)
+                if not global_keywords:
+                    log("[main] No active keywords configured. Skipping this cycle.")
+                    active_groups_to_scrape = []
+                else:
+                    active_groups_to_scrape = db_groups
 
                 if not active_groups_to_scrape:
-                    log("[main] No groups with active keywords. Skipping this cycle.")
+                    pass
                 else:
-                    log(f"[main] Processing {len(active_groups_to_scrape)} watched group(s) with active keywords")
+                    log(f"[main] Processing {len(active_groups_to_scrape)} watched group(s) with {len(global_keywords)} global keyword(s)")
                     # Re-initialize driver from scratch every cycle to prevent memory leaks in free hosting tiers
                     driver = ensure_driver(None)
                     
