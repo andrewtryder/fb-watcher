@@ -201,8 +201,45 @@
                         Refresh
                     </button>
                 </div>
-                <div id="matches_list" class="flex flex-col gap-stack-md">
-                    <!-- Match cards render here -->
+
+                <div id="keyword_filter_bar" class="hidden bg-surface-container border border-outline rounded-lg p-4">
+                    <div class="text-label-md font-label-md text-on-surface-variant mb-3 uppercase tracking-wider text-[10px]">Filter by keyword</div>
+                    <div id="keyword_filter_chips" class="flex flex-wrap gap-2"></div>
+                </div>
+
+                <div id="matches_bulk_bar" class="hidden flex items-center justify-between gap-4 px-4 py-2.5 bg-primary/10 border border-primary/25 rounded-lg">
+                    <span id="matches_bulk_count" class="text-sm text-on-surface font-medium">0 selected</span>
+                    <button onclick="deleteSelectedPosts()" class="flex items-center gap-1.5 px-3 py-1.5 bg-error/15 text-error border border-error/30 rounded text-label-md font-label-md hover:bg-error/25 transition-colors cursor-pointer">
+                        <span class="material-symbols-outlined text-[16px]">delete</span>
+                        Delete selected
+                    </button>
+                </div>
+
+                <div id="matches_table_wrap" class="overflow-x-auto rounded-xl border border-outline bg-surface-container">
+                    <table class="w-full min-w-[720px] text-left border-collapse">
+                        <thead>
+                            <tr class="border-b border-outline bg-surface-container-high text-label-md font-label-md text-on-surface-variant uppercase tracking-wider text-[10px]">
+                                <th class="px-3 py-3 w-10">
+                                    <input type="checkbox" id="matches_select_all" class="rounded border-outline bg-surface-container-low text-primary focus:ring-primary cursor-pointer" onchange="toggleSelectAll(this.checked)" title="Select all visible"/>
+                                </th>
+                                <th class="px-3 py-3 font-semibold">Name</th>
+                                <th class="px-3 py-3 font-semibold">Keyword</th>
+                                <th class="px-3 py-3 font-semibold">Found</th>
+                                <th class="px-3 py-3 font-semibold">Photos</th>
+                                <th class="px-3 py-3 font-semibold w-16 text-center">Link</th>
+                                <th class="px-3 py-3 font-semibold w-16 text-center">Delete</th>
+                            </tr>
+                        </thead>
+                        <tbody id="matches_table_body">
+                            <!-- Match rows render here -->
+                        </tbody>
+                    </table>
+                </div>
+
+                <div id="matches_empty" class="hidden py-16 text-center text-on-surface-variant flex flex-col items-center gap-3">
+                    <span class="material-symbols-outlined text-5xl opacity-40">notifications_off</span>
+                    <p class="text-body-lg">No keyword matches yet.</p>
+                    <p class="text-sm opacity-60">Add keywords in the <button onclick="switchTab('groups')" class="text-primary underline cursor-pointer bg-transparent border-none">Groups</button> tab to start monitoring.</p>
                 </div>
             </div>
 
@@ -517,101 +554,289 @@
     // ─────────────────────────────────────────────────────────────────────────
     // MATCHES
     // ─────────────────────────────────────────────────────────────────────────
+    let allMatches = [];
+    let activeKeywordFilter = null;
+    const selectedMatchIds = new Set();
+
+    function parseImageUrls(raw) {
+        if (!raw) return [];
+        if (Array.isArray(raw)) return raw;
+        try {
+            const parsed = JSON.parse(raw);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
+        }
+    }
+
+    function getFilteredMatches() {
+        if (!activeKeywordFilter) return allMatches;
+        return allMatches.filter(p => p.matched_keyword === activeKeywordFilter);
+    }
+
+    function updateMatchBadges(count) {
+        const countBadge = document.getElementById('match_count_badge');
+        const sideBadge  = document.getElementById('side_match_badge');
+        const mobBadge   = document.getElementById('mob_match_badge');
+        if (count > 0) {
+            const label = count >= 200 ? '200+' : String(count);
+            [countBadge, sideBadge, mobBadge].forEach(b => {
+                if (b) { b.textContent = label; b.classList.remove('hidden'); }
+            });
+        } else {
+            [countBadge, sideBadge, mobBadge].forEach(b => {
+                if (b) b.classList.add('hidden');
+            });
+        }
+    }
+
+    function updateBulkBar() {
+        const bar = document.getElementById('matches_bulk_bar');
+        const countEl = document.getElementById('matches_bulk_count');
+        if (!bar || !countEl) return;
+        if (selectedMatchIds.size > 0) {
+            bar.classList.remove('hidden');
+            countEl.textContent = `${selectedMatchIds.size} selected`;
+        } else {
+            bar.classList.add('hidden');
+        }
+    }
+
+    function syncSelectAllCheckbox() {
+        const selectAll = document.getElementById('matches_select_all');
+        if (!selectAll) return;
+        const visible = getFilteredMatches();
+        if (visible.length === 0) {
+            selectAll.checked = false;
+            selectAll.indeterminate = false;
+            return;
+        }
+        const selectedVisible = visible.filter(p => selectedMatchIds.has(p.id)).length;
+        selectAll.checked = selectedVisible === visible.length;
+        selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
+    }
+
+    function renderPhotoThumbs(post) {
+        const urls = parseImageUrls(post.image_urls);
+        const thumbs = [];
+        const screenshotUrl = `/api/posts/${post.id}/screenshot`;
+        const seen = new Set();
+
+        thumbs.push(`
+            <img src="${screenshotUrl}"
+                 alt="Screenshot"
+                 class="w-9 h-9 rounded object-cover border border-outline/60 cursor-pointer hover:border-primary/50 transition-colors"
+                 onclick="window.open('${screenshotUrl}','_blank')"
+                 onerror="this.style.display='none'"/>`);
+        seen.add(screenshotUrl);
+
+        for (const url of urls) {
+            if (thumbs.length >= 5 || !url || seen.has(url)) continue;
+            seen.add(url);
+            const safeUrl = escapeHtml(url);
+            thumbs.push(`
+                <img src="${safeUrl}"
+                     alt="Post photo"
+                     class="w-9 h-9 rounded object-cover border border-outline/60 cursor-pointer hover:border-primary/50 transition-colors"
+                     onclick="window.open('${safeUrl}','_blank')"
+                     onerror="this.style.display='none'"/>`);
+        }
+
+        if (thumbs.length === 0) {
+            return '<span class="text-xs text-on-surface-variant/50">—</span>';
+        }
+        return `<div class="flex flex-wrap gap-1">${thumbs.join('')}</div>`;
+    }
+
+    function renderKeywordFilters(posts) {
+        const bar = document.getElementById('keyword_filter_bar');
+        const chips = document.getElementById('keyword_filter_chips');
+        if (!bar || !chips) return;
+
+        const counts = {};
+        posts.forEach(p => {
+            if (p.matched_keyword) {
+                counts[p.matched_keyword] = (counts[p.matched_keyword] || 0) + 1;
+            }
+        });
+        const keywords = Object.keys(counts).sort((a, b) => a.localeCompare(b));
+
+        if (keywords.length === 0) {
+            bar.classList.add('hidden');
+            chips.innerHTML = '';
+            return;
+        }
+
+        bar.classList.remove('hidden');
+        const chipClass = (active) => active
+            ? 'px-3 py-1.5 rounded-full bg-primary/15 text-primary border border-primary/30 text-xs font-bold cursor-pointer transition-colors'
+            : 'px-3 py-1.5 rounded-full bg-surface-variant text-on-surface-variant border border-outline text-xs font-medium cursor-pointer hover:border-primary/30 hover:text-on-surface transition-colors';
+
+        chips.innerHTML = '';
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = chipClass(!activeKeywordFilter);
+        allBtn.textContent = `All (${posts.length})`;
+        allBtn.onclick = () => setKeywordFilter(null);
+        chips.appendChild(allBtn);
+
+        keywords.forEach(kw => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = chipClass(activeKeywordFilter === kw);
+            btn.textContent = `${kw} (${counts[kw]})`;
+            btn.onclick = () => setKeywordFilter(kw);
+            chips.appendChild(btn);
+        });
+    }
+
+    function setKeywordFilter(keyword) {
+        activeKeywordFilter = keyword;
+        renderKeywordFilters(allMatches);
+        renderMatchesTable();
+    }
+
+    function renderMatchesTable() {
+        const tbody = document.getElementById('matches_table_body');
+        const tableWrap = document.getElementById('matches_table_wrap');
+        const emptyState = document.getElementById('matches_empty');
+        if (!tbody || !tableWrap || !emptyState) return;
+
+        const posts = getFilteredMatches();
+        tbody.innerHTML = '';
+
+        if (allMatches.length === 0) {
+            tableWrap.classList.add('hidden');
+            emptyState.classList.remove('hidden');
+            updateBulkBar();
+            syncSelectAllCheckbox();
+            return;
+        }
+
+        tableWrap.classList.remove('hidden');
+        emptyState.classList.add('hidden');
+
+        if (posts.length === 0) {
+            tbody.innerHTML = `
+                <tr>
+                    <td colspan="7" class="px-4 py-10 text-center text-on-surface-variant text-sm">
+                        No matches for this keyword filter.
+                    </td>
+                </tr>`;
+            updateBulkBar();
+            syncSelectAllCheckbox();
+            return;
+        }
+
+        posts.forEach(p => {
+            const row = document.createElement('tr');
+            row.className = 'border-b border-outline/50 hover:bg-surface-container-high/60 transition-colors';
+            row.dataset.postId = p.id;
+
+            const isSelected = selectedMatchIds.has(p.id);
+            const kwPill = p.matched_keyword
+                ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/12 text-primary border border-primary/20 text-xs font-bold">${escapeHtml(p.matched_keyword)}</span>`
+                : '<span class="text-on-surface-variant/50 text-xs">—</span>';
+
+            const linkBtn = p.link_valid === 0
+                ? `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-error/70" title="Post deleted"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`
+                : `<a href="${escapeHtml(p.url || '#')}" target="_blank" rel="noopener"
+                      class="inline-flex items-center justify-center w-8 h-8 rounded text-primary hover:bg-primary/10 transition-colors"
+                      title="Open in Facebook">
+                      <span class="material-symbols-outlined text-[18px]">open_in_new</span>
+                   </a>`;
+
+            row.innerHTML = `
+                <td class="px-3 py-3 align-middle">
+                    <input type="checkbox" class="match-row-checkbox rounded border-outline bg-surface-container-low text-primary focus:ring-primary cursor-pointer"
+                           data-post-id="${p.id}" ${isSelected ? 'checked' : ''} onchange="toggleRowSelect(${p.id}, this.checked)"/>
+                </td>
+                <td class="px-3 py-3 align-middle text-sm text-on-surface font-medium max-w-[140px] truncate" title="${escapeHtml(p.author || 'Anonymous')}">${escapeHtml(p.author || 'Anonymous')}</td>
+                <td class="px-3 py-3 align-middle">${kwPill}</td>
+                <td class="px-3 py-3 align-middle text-xs text-on-surface-variant whitespace-nowrap">${escapeHtml(getRelativeTime(p.created_at))}</td>
+                <td class="px-3 py-3 align-middle">${renderPhotoThumbs(p)}</td>
+                <td class="px-3 py-3 align-middle text-center">${linkBtn}</td>
+                <td class="px-3 py-3 align-middle text-center">
+                    <button type="button" onclick="deletePost(${p.id})"
+                            class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors cursor-pointer"
+                            title="Delete match">
+                        <span class="material-symbols-outlined text-[18px]">delete</span>
+                    </button>
+                </td>`;
+            tbody.appendChild(row);
+        });
+
+        updateBulkBar();
+        syncSelectAllCheckbox();
+    }
+
+    function toggleSelectAll(checked) {
+        const visible = getFilteredMatches();
+        if (checked) {
+            visible.forEach(p => selectedMatchIds.add(p.id));
+        } else {
+            visible.forEach(p => selectedMatchIds.delete(p.id));
+        }
+        renderMatchesTable();
+    }
+
+    function toggleRowSelect(id, checked) {
+        if (checked) selectedMatchIds.add(id);
+        else selectedMatchIds.delete(id);
+        updateBulkBar();
+        syncSelectAllCheckbox();
+    }
+
+    async function deletePost(id) {
+        if (!confirm('Delete this match? This cannot be undone.')) return;
+        try {
+            const res = await fetch(`/api/posts/${id}`, { method: 'DELETE' });
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                alert('Failed to delete: ' + (data.detail || res.statusText));
+                return;
+            }
+            selectedMatchIds.delete(id);
+            await loadMatches();
+        } catch (err) {
+            console.error('Error deleting post:', err);
+            alert('Network error while deleting.');
+        }
+    }
+
+    async function deleteSelectedPosts() {
+        const ids = Array.from(selectedMatchIds);
+        if (ids.length === 0) return;
+        if (!confirm(`Delete ${ids.length} selected match${ids.length === 1 ? '' : 'es'}? This cannot be undone.`)) return;
+        try {
+            const res = await fetch('/api/posts/bulk-delete', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ ids }),
+            });
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                alert('Failed to delete: ' + (data.detail || res.statusText));
+                return;
+            }
+            selectedMatchIds.clear();
+            await loadMatches();
+        } catch (err) {
+            console.error('Error bulk deleting posts:', err);
+            alert('Network error while deleting.');
+        }
+    }
+
     async function loadMatches() {
         try {
             const res = await fetch('/api/posts?matched_only=true');
             if (res.status === 401) { window.location.href = '/login'; return; }
-            const posts = await res.json();
-            const list = document.getElementById('matches_list');
-            list.innerHTML = '';
-
-            // Update count badges
-            const countBadge = document.getElementById('match_count_badge');
-            const sideBadge  = document.getElementById('side_match_badge');
-            const mobBadge   = document.getElementById('mob_match_badge');
-            if (posts.length > 0) {
-                const label = posts.length >= 200 ? '200+' : String(posts.length);
-                [countBadge, sideBadge, mobBadge].forEach(b => {
-                    if (b) { b.textContent = label; b.classList.remove('hidden'); }
-                });
-            } else {
-                [countBadge, sideBadge, mobBadge].forEach(b => {
-                    if (b) b.classList.add('hidden');
-                });
-            }
-
-            if (posts.length === 0) {
-                list.innerHTML = `
-                    <div class="py-16 text-center text-on-surface-variant flex flex-col items-center gap-3">
-                        <span class="material-symbols-outlined text-5xl opacity-40">notifications_off</span>
-                        <p class="text-body-lg">No keyword matches yet.</p>
-                        <p class="text-sm opacity-60">Add keywords in the <button onclick="switchTab('groups')" class="text-primary underline cursor-pointer bg-transparent border-none">Groups</button> tab to start monitoring.</p>
-                    </div>`;
-                return;
-            }
-
-            posts.forEach(p => {
-                const card = document.createElement('article');
-                card.className = 'post-card bg-surface-container border border-outline rounded-xl overflow-hidden hover:border-primary/40 transition-all duration-200';
-
-                // Keyword pill
-                const kwPill = p.matched_keyword
-                    ? `<span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-primary/12 text-primary border border-primary/20 text-xs font-bold tracking-wide">
-                           <span class="material-symbols-outlined text-[13px]">label</span>${escapeHtml(p.matched_keyword)}
-                       </span>`
-                    : '';
-
-                // Expired / active link indicator
-                const linkSection = p.link_valid === 0
-                    ? `<span class="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-error/30 bg-error/10 text-error text-label-md font-label-md">
-                           <span class="material-symbols-outlined text-[15px]">link_off</span>Post Deleted
-                       </span>`
-                    : `<a href="${escapeHtml(p.url || '#')}" target="_blank"
-                          class="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#1877f2] hover:bg-[#166fe5] text-white text-label-md font-label-md font-bold transition-colors no-underline"
-                          style="text-decoration:none;">
-                           <span class="material-symbols-outlined text-[16px]">open_in_new</span>Open in Facebook
-                       </a>`;
-
-                // Group label
-                const groupLabel = p.group_url
-                    ? `<span class="text-[11px] text-on-surface-variant/60 font-mono">${escapeHtml(p.group_url.replace('https://m.facebook.com/groups/','').replace('?sorting_setting=CHRONOLOGICAL',''))}</span>`
-                    : '';
-
-                // Screenshot
-                const screenshotHtml = `
-                    <div id="ss_wrap_${p.id}" class="mt-4">
-                        <img src="/api/posts/${p.id}/screenshot"
-                             alt="Post screenshot"
-                             class="w-full rounded-lg border border-outline/50 hover:border-primary/40 transition-all cursor-pointer"
-                             onclick="window.open('/api/posts/${p.id}/screenshot','_blank')"
-                             onerror="document.getElementById('ss_wrap_${p.id}').style.display='none'"/>
-                    </div>`;
-
-                card.innerHTML = `
-                    <!-- Card top: action button -->
-                    <div class="px-5 pt-5 pb-4 border-b border-outline/40 bg-gradient-to-r from-primary/5 to-transparent flex items-center justify-between gap-4 flex-wrap">
-                        <div class="flex flex-col gap-1.5">
-                            <div class="flex items-center gap-2 flex-wrap">
-                                <span class="text-on-surface font-semibold text-base">${escapeHtml(p.author || 'Anonymous')}</span>
-                                ${kwPill}
-                            </div>
-                            <div class="flex items-center gap-2 flex-wrap">
-                                <span class="text-xs text-on-surface-variant">${escapeHtml(p.fb_post_time || '')}</span>
-                                <span class="text-on-surface-variant/30 text-xs">·</span>
-                                <span class="text-[11px] text-on-surface-variant/50">Found ${getRelativeTime(p.created_at)}</span>
-                                ${groupLabel ? `<span class="text-on-surface-variant/30 text-xs">·</span>${groupLabel}` : ''}
-                            </div>
-                        </div>
-                        <div class="shrink-0">${linkSection}</div>
-                    </div>
-                    <!-- Card body -->
-                    <div class="px-5 pb-5">
-                        ${p.body ? `<p class="text-body-md text-on-surface-variant leading-relaxed mt-4 mb-2">${escapeHtml(p.body)}</p>` : ''}
-                        ${screenshotHtml}
-                    </div>`;
-
-                list.appendChild(card);
-            });
+            allMatches = await res.json();
+            updateMatchBadges(allMatches.length);
+            renderKeywordFilters(allMatches);
+            renderMatchesTable();
         } catch (err) { console.error('Error loading matches:', err); }
     }
 
@@ -851,7 +1076,8 @@
             if (res.ok && data.status === 'success') {
                 statusDiv.textContent = '✓ Matching posts cleared successfully.';
                 statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
-                if (typeof loadFeed === 'function') loadFeed();
+                selectedMatchIds.clear();
+                loadMatches();
                 setTimeout(() => { statusDiv.textContent = ''; }, 3000);
             } else {
                 statusDiv.textContent = 'Failed: ' + (data.detail || 'unknown error');

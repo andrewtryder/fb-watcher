@@ -365,7 +365,20 @@ SMTP_USER = os.getenv("SMTP_USER", "").strip("'\"")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip("'\"")
 ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")).strip("'\"")
 
-def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", screenshot_base64: str = None, post_url: str = None, author: str = None, keyword: str = None, body_snippet: str = None):
+def send_alert(
+    conn,
+    alert_type: str,
+    message: str,
+    subject_prefix: str = "",
+    screenshot_base64: str = None,
+    post_url: str = None,
+    author: str = None,
+    keyword: str = None,
+    body_snippet: str = None,
+    post_text: str = None,
+    match_rationale: str = None,
+    images_base64: list[str] = None,
+):
     """
     Dispatch an email alert using SMTP parameters from database or environment.
     """
@@ -418,29 +431,73 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
               ">&#128279; Open Post in Facebook</a>
             </div>"""
 
+        import html as html_module
+
         meta_parts = []
-        if author:  meta_parts.append(f"<b>&#128100; {author}</b>")
-        if keyword: meta_parts.append(f"Keyword: <b style='color:#7c3aed'>{keyword}</b>")
-        if body_snippet:
-            body_html = f"""
+        if author:  meta_parts.append(f"<b>&#128100; {html_module.escape(author)}</b>")
+        if keyword: meta_parts.append(f"Keyword: <b style='color:#7c3aed'>{html_module.escape(keyword)}</b>")
+
+        display_post_text = post_text if post_text is not None else body_snippet
+        if display_post_text and display_post_text.strip():
+            post_text_html = f"""
+            <p style="font-size:13px;color:#888;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.06em;">Post text</p>
             <blockquote style="
               border-left: 4px solid #7c3aed;
-              margin: 16px 0;
+              margin: 0 0 20px;
               padding: 10px 16px;
               background: #f5f0ff;
               border-radius: 0 6px 6px 0;
               font-size: 15px;
               color: #333;
-              font-style: italic;
-            ">{body_snippet}</blockquote>"""
+            ">{html_module.escape(display_post_text.strip())}</blockquote>"""
         else:
-            body_html = f"<p style='color:#444;font-size:15px;'>{message}</p>"
+            post_text_html = """
+            <p style="font-size:13px;color:#888;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.06em;">Post text</p>
+            <blockquote style="
+              border-left: 4px solid #ccc;
+              margin: 0 0 20px;
+              padding: 10px 16px;
+              background: #f8f8f8;
+              border-radius: 0 6px 6px 0;
+              font-size: 15px;
+              color: #888;
+              font-style: italic;
+            ">(No text on this post)</blockquote>"""
+
+        match_html = ""
+        if match_rationale:
+            match_html = f"""
+            <p style="font-size:13px;color:#888;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.06em;">Why it matched</p>
+            <div style="
+              border-left: 4px solid #059669;
+              margin: 0 0 20px;
+              padding: 10px 16px;
+              background: #ecfdf5;
+              border-radius: 0 6px 6px 0;
+              font-size: 14px;
+              color: #065f46;
+            ">{html_module.escape(match_rationale)}</div>"""
+        elif body_snippet is None and not display_post_text:
+            match_html = f"<p style='color:#444;font-size:15px;'>{html_module.escape(message)}</p>"
+
+        inline_images = [img for img in (images_base64 or []) if img]
+        if not inline_images and screenshot_base64:
+            inline_images = [screenshot_base64]
 
         screenshot_html = ""
-        if screenshot_base64:
-            screenshot_html = """
-            <p style="font-size:13px;color:#888;margin-top:24px;margin-bottom:8px;">Post screenshot:</p>
-            <img src="cid:screenshot_image" alt="Post Screenshot" style="max-width:100%;border-radius:8px;border:1px solid #e0e0e0;display:block;"/>"""
+        if inline_images:
+            img_tags = []
+            for i, _ in enumerate(inline_images):
+                label = f"Photo {i + 1}" if len(inline_images) > 1 else "Post photo"
+                img_tags.append(
+                    f'<img src="cid:post_image_{i}" alt="{label}" '
+                    f'style="max-width:100%;border-radius:8px;border:1px solid #e0e0e0;display:block;margin-bottom:12px;"/>'
+                )
+            screenshot_html = f"""
+            <p style="font-size:13px;color:#888;margin-top:8px;margin-bottom:8px;">
+              Post photo{"s" if len(inline_images) > 1 else ""} ({len(inline_images)}):
+            </p>
+            {"".join(img_tags)}"""
 
         html_body = f"""
         <!DOCTYPE html>
@@ -452,7 +509,8 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
             <p style="margin:0 0 16px;color:#555;font-size:14px;">{' &nbsp;&bull;&nbsp; '.join(meta_parts)}</p>
             <hr style="border:none;border-top:1px solid #eee;margin:0 0 20px;"/>
             {open_btn_html}
-            {body_html}
+            {post_text_html}
+            {match_html}
             {screenshot_html}
             <hr style="border:none;border-top:1px solid #eee;margin:24px 0 16px;"/>
             <p style="font-size:12px;color:#aaa;text-align:center;">FB Watcher &mdash; Automated Keyword Monitoring</p>
@@ -465,16 +523,17 @@ def send_alert(conn, alert_type: str, message: str, subject_prefix: str = "", sc
         msg_alternative.attach(MIMEText(message, "plain"))
         msg_alternative.attach(MIMEText(html_body, "html"))
 
-        # Attach inline screenshot
-        if screenshot_base64:
+        # Attach inline images
+        for i, img_b64 in enumerate(inline_images):
             try:
-                image_data = base64.b64decode(screenshot_base64)
-                msg_image = MIMEImage(image_data, name="screenshot.png")
-                msg_image.add_header("Content-ID", "<screenshot_image>")
-                msg_image.add_header("Content-Disposition", "inline", filename="screenshot.png")
+                image_data = base64.b64decode(img_b64)
+                filename = f"post_image_{i + 1}.jpg"
+                msg_image = MIMEImage(image_data, name=filename)
+                msg_image.add_header("Content-ID", f"<post_image_{i}>")
+                msg_image.add_header("Content-Disposition", "inline", filename=filename)
                 msg.attach(msg_image)
             except Exception as img_err:
-                log(f"[alert] Failed to attach screenshot: {img_err}")
+                log(f"[alert] Failed to attach image #{i + 1}: {img_err}")
 
         with smtplib.SMTP(smtp_server, smtp_port) as server:
             server.starttls()
@@ -519,13 +578,32 @@ def find_matching_keyword_in_labels(labels: list[str], keywords: list[str]) -> s
     return None
 
 
-def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) -> tuple[str | None, str | None, list[str]]:
+def download_images_base64(image_urls: list[str], max_images: int = 5) -> list[str]:
+    """Download up to max_images post photos and return them as base64 strings."""
+    import requests
+
+    images_b64: list[str] = []
+    for idx, img_url in enumerate(image_urls[:max_images]):
+        try:
+            log(f"[images] Downloading image #{idx + 1}: {img_url[:80]}...")
+            resp = requests.get(img_url, timeout=10)
+            if resp.status_code == 200 and resp.content:
+                images_b64.append(base64.b64encode(resp.content).decode("utf-8"))
+            else:
+                log(f"[images] Failed to download image (status {resp.status_code})")
+        except Exception as img_err:
+            log(f"[images] Error downloading image #{idx + 1}: {img_err}")
+    return images_b64
+
+
+def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) -> tuple[str | None, list[str], str | None]:
     """
-    Downloads the first N images (max 2) and sends them to Google Cloud Vision API.
-    Returns (matched_keyword, base64_image_data, detected_labels_list) if a keyword matched, or (None, None, []).
+    Downloads and analyzes up to 5 images with Google Cloud Vision API.
+    Returns (matched_keyword, all_downloaded_images_b64, match_rationale) when a keyword matched,
+    or (None, all_downloaded_images_b64, None) when no match.
     """
     if not keywords or not image_urls:
-        return None, None, []
+        return None, [], None
 
     # Check if Google Vision credentials are configured
     has_creds = (
@@ -535,7 +613,7 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
     )
     if not has_creds:
         log("[vision] Credentials/API key not configured. Skipping image analysis.")
-        return None, None, []
+        return None, [], None
 
     try:
         from google.cloud import vision
@@ -558,13 +636,15 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
             client = vision.ImageAnnotatorClient()
     except Exception as e:
         log(f"[vision] Failed to initialize Google Vision client: {e}")
-        return None, None, []
+        return None, [], None
 
     import requests
-    import base64
 
-    # Process up to 5 images
     max_images = 5
+    all_images_b64: list[str] = []
+    matched_kw = None
+    match_rationale = None
+
     for idx, img_url in enumerate(image_urls[:max_images]):
         try:
             log(f"[vision] Downloading image #{idx+1} for Vision API: {img_url[:80]}...")
@@ -572,8 +652,10 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
             if resp.status_code != 200:
                 log(f"[vision] Failed to download image (status {resp.status_code})")
                 continue
-            
+
             image_bytes = resp.content
+            img_b64 = base64.b64encode(image_bytes).decode("utf-8")
+            all_images_b64.append(img_b64)
             image = vision.Image(content=image_bytes)
 
             # 1. Label Detection
@@ -582,10 +664,14 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
             labels = [label.description for label in label_response.label_annotations if label.description]
             log(f"[vision] Detected labels: {labels}")
 
-            matched_kw = find_matching_keyword_in_labels(labels, keywords)
-            if matched_kw:
-                img_b64 = base64.b64encode(image_bytes).decode("utf-8")
-                return matched_kw, img_b64, labels
+            if not matched_kw:
+                found_kw = find_matching_keyword_in_labels(labels, keywords)
+                if found_kw:
+                    matched_kw = found_kw
+                    tag_str = ", ".join(labels)
+                    match_rationale = (
+                        f"Vision API matched keyword '{found_kw}' from detected tags: {tag_str}"
+                    )
 
             # 2. Object Localization (Object Detection)
             log("[vision] Calling object localization...")
@@ -593,17 +679,21 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
             objects = [obj.name for obj in object_response.localized_object_annotations if obj.name]
             log(f"[vision] Detected objects: {objects}")
 
-            matched_kw = find_matching_keyword_in_labels(objects, keywords)
-            if matched_kw:
-                img_b64 = base64.b64encode(image_bytes).decode("utf-8")
-                all_tags = list(set(labels + objects))
-                return matched_kw, img_b64, all_tags
+            if not matched_kw:
+                found_kw = find_matching_keyword_in_labels(objects, keywords)
+                if found_kw:
+                    matched_kw = found_kw
+                    all_tags = list(dict.fromkeys(labels + objects))
+                    tag_str = ", ".join(all_tags)
+                    match_rationale = (
+                        f"Vision API matched keyword '{found_kw}' from detected tags: {tag_str}"
+                    )
 
         except Exception as img_err:
             log(f"[vision] Error analyzing image #{idx+1}: {img_err}")
             continue
 
-    return None, None, []
+    return matched_kw, all_images_b64, match_rationale
 
 
 
@@ -730,11 +820,21 @@ def normalize_for_signature(text: str | None) -> str:
     return " ".join(text.lower().split())
 
 
+def normalize_image_url_for_signature(url: str) -> str:
+    """Strip query params so expiring CDN tokens don't change the signature."""
+    if not url:
+        return ""
+    try:
+        return urlparse(url).path.rstrip("/")
+    except Exception:
+        return url.split("?", 1)[0]
+
+
 def make_post_signature(author: str, time_text: str, body: str, image_urls: list[str] = None, fb_post_id: str = None) -> str:
     """
     A stable-ish identity for a feed card, ignoring dynamic/relative time updates.
     The time_text parameter is kept for signature compatibility but ignored.
-    For image-only posts, uses a hash of the first image URL to avoid collisions.
+    For image-only posts, uses a hash of the first image URL path to avoid collisions.
     """
     a = normalize_for_signature(author)
     b = normalize_for_signature(body)[:160]  # first ~160 chars is enough
@@ -742,7 +842,8 @@ def make_post_signature(author: str, time_text: str, body: str, image_urls: list
         return f"{fb_post_id}|{a}|{b}"
     if not b and image_urls:
         import hashlib
-        img_sig = hashlib.md5(image_urls[0].encode("utf-8", errors="ignore")).hexdigest()[:16]
+        stable_url = normalize_image_url_for_signature(image_urls[0])
+        img_sig = hashlib.md5(stable_url.encode("utf-8", errors="ignore")).hexdigest()[:16]
         return f"{a}|image_only|{img_sig}"
     return f"{a}|{b}"
 
@@ -1115,6 +1216,22 @@ def clean_body(text: str | None) -> str:
     return cleaned.strip()
 
 
+def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
+    """Load fb_post_ids already stored for this group."""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT fb_post_id FROM posts WHERE fb_post_id IS NOT NULL AND group_url = ?",
+            (group_url,),
+        )
+        ids = {row[0] for row in cur.fetchall() if row[0]}
+        log(f"[scrape] Loaded {len(ids)} existing fb_post_ids from DB for group {group_url}")
+        return ids
+    except sqlite3.OperationalError as e:
+        log(f"[scrape] Could not load fb_post_ids: {e}")
+        return set()
+
+
 def load_existing_signatures(conn, group_url: str) -> set[str]:
     """
     Load signatures from DB for a specific group so we don't re-click posts we've already stored.
@@ -1461,7 +1578,24 @@ def save_posts(conn, posts, db_keywords, group_name: str):
     seen_signatures_this_batch: set[str] = set()
 
     for post_tuple in posts:
-        if len(post_tuple) == 10:
+        match_rationale = None
+        alert_images_b64: list[str] = []
+        if len(post_tuple) >= 12:
+            (
+                signature,
+                fb_post_id,
+                url,
+                fb_post_time,
+                author,
+                body,
+                image_urls,
+                group_url,
+                screenshot_b64,
+                matched_keyword,
+                match_rationale,
+                alert_images_b64,
+            ) = post_tuple[:12]
+        elif len(post_tuple) == 10:
             signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64, matched_keyword = post_tuple
         elif len(post_tuple) == 9:
             signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64 = post_tuple
@@ -1510,16 +1644,20 @@ def save_posts(conn, posts, db_keywords, group_name: str):
         alert_sent = 0
         if matched_keyword:
             alert_sent = 1
+            if not match_rationale:
+                match_rationale = f'Keyword match in post text: "{matched_keyword}"'
             send_alert(
                 conn,
                 "keyword_match",
-                f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}': '{body[:120]}' — {url}",
+                f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}' — {url}",
                 subject_prefix=group_name,
                 screenshot_base64=screenshot_b64,
                 post_url=url,
                 author=author,
                 keyword=matched_keyword,
-                body_snippet=body[:300] if body else None,
+                post_text=body,
+                match_rationale=match_rationale,
+                images_base64=alert_images_b64,
             )
 
         image_json = json.dumps(image_urls or [])
@@ -2133,6 +2271,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     install_copy_link_hook(driver)
 
     existing_signatures = load_existing_signatures(conn, group_url)
+    existing_fb_post_ids = load_existing_fb_post_ids(conn, group_url)
     seen_signatures_this_cycle: set[str] = set()
     posts_to_save = []
 
@@ -2154,34 +2293,47 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 continue
 
             author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card = extracted
-            signature = make_post_signature(author, fb_post_time, body, image_urls, fb_post_id_from_card)
+            original_body = body
 
             log(
                 f"[scrape] Candidate #{idx}: author='{author}', "
                 f"time='{fb_post_time}', body='{body}'"
             )
-            log(f"[scrape]   Signature: '{signature}'")
 
-            # Already stored in previous cycles?
-            if signature and signature in existing_signatures:
-                log("[scrape]   SKIP: signature already in DB")
+            if fb_post_id_from_card and fb_post_id_from_card in existing_fb_post_ids:
+                log("[scrape]   SKIP: fb_post_id from card already in DB")
                 continue
 
-            # Already processed earlier in THIS scrape cycle?
-            if signature and signature in seen_signatures_this_cycle:
-                log("[scrape]   SKIP: signature already seen in this cycle")
+            preliminary_sig = make_post_signature(
+                author, fb_post_time, body, image_urls, fb_post_id_from_card
+            )
+            log(f"[scrape]   Preliminary signature: '{preliminary_sig}'")
+
+            if preliminary_sig and preliminary_sig in existing_signatures:
+                log("[scrape]   SKIP: preliminary signature already in DB")
                 continue
-            
+
+            if preliminary_sig and preliminary_sig in seen_signatures_this_cycle:
+                log("[scrape]   SKIP: preliminary signature already seen in this cycle")
+                continue
+
             # Check for keyword match before navigating
             matched_keyword = find_matching_keyword(body, db_keywords)
+            match_rationale = None
+            alert_images_b64: list[str] = []
             screenshot_b64 = None
             if matched_keyword:
+                match_rationale = f'Keyword match in post text: "{matched_keyword}"'
                 log(f"[scrape] Keyword '{matched_keyword}' matched! Capturing post screenshot...")
                 screenshot_b64 = capture_element_screenshot_base64(driver, container)
                 if screenshot_b64:
                     log("[scrape]   Screenshot captured successfully")
                 else:
                     log("[scrape]   Screenshot capture failed or empty")
+                if image_urls:
+                    alert_images_b64 = download_images_base64(image_urls)
+                if not alert_images_b64 and screenshot_b64:
+                    alert_images_b64 = [screenshot_b64]
 
             log(f"[scrape]   Found {len(image_urls)} image(s)")
 
@@ -2196,24 +2348,52 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 # Move on to the next candidate.
                 continue
 
+            effective_fb_post_id = fb_post_id or fb_post_id_from_card
+            signature = make_post_signature(
+                author, fb_post_time, original_body, image_urls, effective_fb_post_id
+            )
+            log(f"[scrape]   Final signature: '{signature}'")
+
+            if effective_fb_post_id and effective_fb_post_id in existing_fb_post_ids:
+                log("[scrape]   SKIP: fb_post_id already in DB after navigation")
+                continue
+
+            if signature and signature in existing_signatures:
+                log("[scrape]   SKIP: final signature already in DB")
+                continue
+
+            if signature and signature in seen_signatures_this_cycle:
+                log("[scrape]   SKIP: final signature already seen in this cycle")
+                continue
+
             # If we didn't match via text, and we have images, run Google Vision API
             if not matched_keyword and image_urls:
                 log(f"[scrape] No text match. Running Google Vision API on {len(image_urls)} images...")
-                vision_keyword, matched_image_b64, detected_tags = analyze_post_images_with_vision(image_urls, db_keywords)
+                vision_keyword, alert_images_b64, match_rationale = analyze_post_images_with_vision(
+                    image_urls, db_keywords
+                )
                 if vision_keyword:
                     log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
                     matched_keyword = vision_keyword
-                    screenshot_b64 = matched_image_b64
-                    tag_str = ", ".join(detected_tags)
-                    if not body:
-                        body = f"[Vision API matched keyword '{vision_keyword}' from detected tags: {tag_str}] (Image-only post)"
-                    else:
-                        body = f"{body}\n\n[Vision API matched keyword '{vision_keyword}' from detected tags: {tag_str}]"
+                    screenshot_b64 = alert_images_b64[0] if alert_images_b64 else None
                 else:
                     log("[scrape] Vision API: No matching objects/labels found.")
 
             posts_to_save.append(
-                (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64, matched_keyword)
+                (
+                    signature,
+                    effective_fb_post_id,
+                    url,
+                    fb_post_time,
+                    author,
+                    original_body,
+                    image_urls,
+                    group_url,
+                    screenshot_b64,
+                    matched_keyword,
+                    match_rationale,
+                    alert_images_b64,
+                )
             )
             seen_signatures_this_cycle.add(signature)
             clicked_this_round = True
@@ -2286,17 +2466,25 @@ def prune_old_posts(conn):
         three_days_ago = (dt.datetime.utcnow() - dt.timedelta(days=3)).isoformat()
         cur.execute(
             "DELETE FROM posts WHERE created_at < ? AND matched_keyword IS NULL",
-            (three_days_ago,)
+            (three_days_ago,),
         )
         deleted = cur.rowcount
+        conn.commit()
+
         if deleted > 0:
             log(f"[db] Pruned {deleted} unmatched posts older than 3 days")
-            cur.execute("VACUUM")
-        conn.commit()
+            # VACUUM cannot run inside a transaction — use autocommit mode
+            prev_isolation = conn.isolation_level
+            conn.isolation_level = None
+            try:
+                conn.execute("VACUUM")
+            finally:
+                conn.isolation_level = prev_isolation
     except Exception as e:
         log(f"[db] Error pruning old posts: {e}")
-        from honeybadger import honeybadger
-        honeybadger.notify(e)
+        if honeybadger_key:
+            from honeybadger import honeybadger
+            honeybadger.notify(e)
 
 
 

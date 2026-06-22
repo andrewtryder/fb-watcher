@@ -217,3 +217,89 @@ def test_delete_matching_posts(client, auth_cookie):
     assert resp.json()["status"] == "success"
 
 
+def _seed_matched_posts(db_path: str):
+    import sqlite3
+    from datetime import datetime
+
+    conn = sqlite3.connect(db_path)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM posts")
+    conn.commit()
+    now = datetime.utcnow().isoformat() + "+00:00"
+    cur.execute(
+        """
+        INSERT INTO posts (created_at, author, body, url, matched_keyword, alert_sent)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (now, "Alice", "Selling table", "https://www.facebook.com/groups/1/permalink/111/", "table", 1),
+    )
+    cur.execute(
+        """
+        INSERT INTO posts (created_at, author, body, url, matched_keyword, alert_sent)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (now, "Bob", "Free chair", "https://www.facebook.com/groups/1/permalink/222/", "chair", 1),
+    )
+    cur.execute(
+        """
+        INSERT INTO posts (created_at, author, body, url, matched_keyword, alert_sent)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (now, "Carol", "Unmatched post", "https://www.facebook.com/groups/1/permalink/333/", None, 0),
+    )
+    conn.commit()
+    cur.execute("SELECT id FROM posts WHERE matched_keyword IS NOT NULL ORDER BY id")
+    matched_ids = [row[0] for row in cur.fetchall()]
+    conn.close()
+    return matched_ids
+
+
+def test_delete_single_post(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    matched_ids = _seed_matched_posts(TEMP_DB_PATH)
+    post_id = matched_ids[0]
+
+    resp = client.delete(f"/api/posts/{post_id}", cookies=cookies)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+    assert resp.json()["deleted"] == 1
+
+    list_resp = client.get("/api/posts?matched_only=true", cookies=cookies)
+    remaining_ids = [p["id"] for p in list_resp.json()]
+    assert post_id not in remaining_ids
+
+    missing_resp = client.delete("/api/posts/99999", cookies=cookies)
+    assert missing_resp.status_code == 404
+
+
+def test_bulk_delete_posts(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    matched_ids = _seed_matched_posts(TEMP_DB_PATH)
+
+    resp = client.post(
+        "/api/posts/bulk-delete",
+        json={"ids": matched_ids},
+        cookies=cookies,
+    )
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "success"
+    assert resp.json()["deleted"] == len(matched_ids)
+
+    list_resp = client.get("/api/posts?matched_only=true", cookies=cookies)
+    assert list_resp.json() == []
+
+    # Unmatched post should remain
+    import sqlite3
+    conn = sqlite3.connect(TEMP_DB_PATH)
+    cur = conn.cursor()
+    cur.execute("SELECT COUNT(*) FROM posts WHERE matched_keyword IS NULL")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+def test_bulk_delete_empty_ids(client, auth_cookie):
+    cookies = {"session_token": auth_cookie}
+    resp = client.post("/api/posts/bulk-delete", json={"ids": []}, cookies=cookies)
+    assert resp.status_code == 200
+    assert resp.json()["deleted"] == 0
+

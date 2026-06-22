@@ -109,6 +109,7 @@ def test_scrape_once_lifecycle(
     assert "baby clothes" in alert_args[2]
     assert mock_send_alert.call_args[1]["subject_prefix"] == "Test Group"
     assert mock_send_alert.call_args[1]["screenshot_base64"] == "mock_base64_data"
+    assert mock_send_alert.call_args[1]["match_rationale"] == 'Keyword match in post text: "baby clothes"'
     
     # Verify post records were saved to db (including screenshot column)
     cur.execute("SELECT author, body, matched_keyword, alert_sent, screenshot FROM posts ORDER BY id")

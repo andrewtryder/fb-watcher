@@ -55,6 +55,16 @@ def test_make_post_signature_time_agnostic():
     assert sig1 == "alice|selling treadmill"
 
 
+def test_make_post_signature_image_url_stable():
+    from scraper.scraper import make_post_signature
+
+    url_a = "https://cdn.xx.fbcdn.net/v/t39.30808-6/123_n.jpg?oh=abc&oe=DEF"
+    url_b = "https://cdn.xx.fbcdn.net/v/t39.30808-6/123_n.jpg?oh=xyz&oe=GHI"
+    sig_a = make_post_signature("Bob", "1h ago", "", [url_a])
+    sig_b = make_post_signature("Bob", "2h ago", "", [url_b])
+    assert sig_a == sig_b
+
+
 def test_make_post_signature_image_only():
     from scraper.scraper import make_post_signature
     
@@ -113,14 +123,15 @@ def test_analyze_post_images_with_vision_mock():
             mock_client.label_detection.return_value = mock_label_resp
             
             # Run image analysis
-            matched_kw, img_b64, tags = analyze_post_images_with_vision(
+            matched_kw, images_b64, rationale = analyze_post_images_with_vision(
                 ["http://example.com/img.jpg"],
                 ["plant"]
             )
             
             assert matched_kw == "plant"
-            assert img_b64 is not None
-            assert "We found a Houseplant" in tags
+            assert len(images_b64) == 1
+            assert images_b64[0] is not None
+            assert "Vision API matched keyword 'plant'" in rationale
 
 
 def test_capture_element_screenshot_base64_resize():

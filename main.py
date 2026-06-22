@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response, Form, Depends, HTTPException, st
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
 # Load .env file if it exists locally before importing scraper
 env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -421,6 +422,40 @@ def get_post_screenshot(post_id: int, db: sqlite3.Connection = Depends(get_db)):
         return Response(content=img_bytes, media_type="image/png")
     except Exception:
         raise HTTPException(status_code=500, detail="Invalid screenshot data")
+
+
+class BulkDeleteRequest(BaseModel):
+    ids: list[int]
+
+
+@app.delete("/api/posts/{post_id}", dependencies=[Depends(verify_api_auth)])
+def delete_post(post_id: int, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute(
+        "DELETE FROM posts WHERE id = ? AND matched_keyword IS NOT NULL",
+        (post_id,),
+    )
+    if cursor.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Post not found")
+    db.commit()
+    return {"status": "success", "deleted": 1}
+
+
+@app.post("/api/posts/bulk-delete", dependencies=[Depends(verify_api_auth)])
+def bulk_delete_posts(body: BulkDeleteRequest, db: sqlite3.Connection = Depends(get_db)):
+    if not body.ids:
+        return {"status": "success", "deleted": 0}
+    placeholders = ",".join("?" for _ in body.ids)
+    cursor = db.cursor()
+    cursor.execute(
+        f"DELETE FROM posts WHERE id IN ({placeholders}) AND matched_keyword IS NOT NULL",
+        body.ids,
+    )
+    deleted = cursor.rowcount
+    db.commit()
+    return {"status": "success", "deleted": deleted}
+
+
 @app.delete("/api/posts", dependencies=[Depends(verify_api_auth)])
 def delete_all_posts(db: sqlite3.Connection = Depends(get_db)):
     cursor = db.cursor()
