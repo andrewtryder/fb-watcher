@@ -215,19 +215,20 @@
                     </button>
                 </div>
 
-                <div id="matches_table_wrap" class="overflow-x-auto rounded-xl border border-outline bg-surface-container">
-                    <table class="w-full min-w-[720px] text-left border-collapse">
+                <div id="matches_table_wrap" class="overflow-x-hidden md:overflow-x-auto rounded-xl border border-outline bg-surface-container">
+                    <table class="w-full min-w-0 md:min-w-[720px] text-left border-collapse">
                         <thead>
                             <tr class="border-b border-outline bg-surface-container-high text-label-md font-label-md text-on-surface-variant uppercase tracking-wider text-[10px]">
-                                <th class="px-3 py-3 w-10">
+                                <th class="px-2 md:px-3 py-3 w-10">
                                     <input type="checkbox" id="matches_select_all" class="rounded border-outline bg-surface-container-low text-primary focus:ring-primary cursor-pointer" onchange="toggleSelectAll(this.checked)" title="Select all visible"/>
                                 </th>
-                                <th class="px-3 py-3 font-semibold">Name</th>
-                                <th class="px-3 py-3 font-semibold">Keyword</th>
-                                <th class="px-3 py-3 font-semibold">Found</th>
-                                <th class="px-3 py-3 font-semibold">Photos</th>
-                                <th class="px-3 py-3 font-semibold w-16 text-center">Link</th>
-                                <th class="px-3 py-3 font-semibold w-16 text-center">Delete</th>
+                                <th class="px-2 md:px-3 py-3 font-semibold">Name</th>
+                                <th class="hidden md:table-cell px-3 py-3 font-semibold">Keyword</th>
+                                <th class="hidden md:table-cell px-3 py-3 font-semibold">Found</th>
+                                <th class="px-2 md:px-3 py-3 font-semibold">Photos</th>
+                                <th class="md:hidden px-2 py-3 font-semibold w-20 text-center">Actions</th>
+                                <th class="hidden md:table-cell px-3 py-3 font-semibold w-16 text-center">Link</th>
+                                <th class="hidden md:table-cell px-3 py-3 font-semibold w-16 text-center">Delete</th>
                             </tr>
                         </thead>
                         <tbody id="matches_table_body">
@@ -407,6 +408,10 @@
     </a>
 </div>
 
+<div id="image_preview_tooltip" class="hidden md:block fixed z-50 pointer-events-none opacity-0 transition-opacity duration-150" style="left:0;top:0;">
+    <img id="image_preview_img" class="max-w-[320px] max-h-[320px] rounded-lg border border-outline shadow-xl object-contain bg-surface-container" alt=""/>
+</div>
+
 <script>
     // ─────────────────────────────────────────────────────────────────────────
     // TAB NAVIGATION
@@ -460,9 +465,6 @@
 
             // Terminal
             if (data.system_metrics && data.system_metrics.ram_percent !== undefined) {
-                document.getElementById('system_metrics_badge').classList.remove('hidden');
-                document.getElementById('system_metrics_badge').classList.add('flex');
-
                 const mbUsed = Math.round(data.system_metrics.ram_usage_bytes / (1024 * 1024));
                 const mbTotal = Math.round(data.system_metrics.ram_total_bytes / (1024 * 1024));
                 document.getElementById('ram_usage_text').textContent = `${mbUsed}MB / ${mbTotal}MB (${data.system_metrics.ram_percent}%)`;
@@ -471,8 +473,8 @@
                     document.getElementById('cpu_load_text').textContent = data.system_metrics.cpu_load_1m.toFixed(2);
                 }
             } else {
-                document.getElementById('system_metrics_badge').classList.add('hidden');
-                document.getElementById('system_metrics_badge').classList.remove('flex');
+                document.getElementById('ram_usage_text').textContent = '--';
+                document.getElementById('cpu_load_text').textContent = '--';
             }
 
             const terminal = document.getElementById('terminal');
@@ -557,6 +559,15 @@
     let allMatches = [];
     let activeKeywordFilter = null;
     const selectedMatchIds = new Set();
+    let imagePreviewListenersBound = false;
+
+    function isMobileViewport() {
+        return window.matchMedia('(max-width: 767px)').matches;
+    }
+
+    function sortByFoundDesc(posts) {
+        return [...posts].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    }
 
     function parseImageUrls(raw) {
         if (!raw) return [];
@@ -570,8 +581,10 @@
     }
 
     function getFilteredMatches() {
-        if (!activeKeywordFilter) return allMatches;
-        return allMatches.filter(p => p.matched_keyword === activeKeywordFilter);
+        const filtered = activeKeywordFilter
+            ? allMatches.filter(p => p.matched_keyword === activeKeywordFilter)
+            : allMatches;
+        return sortByFoundDesc(filtered);
     }
 
     function updateMatchBadges(count) {
@@ -616,28 +629,32 @@
         selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
     }
 
-    function renderPhotoThumbs(post) {
+    function renderPhotoThumbs(post, options = {}) {
+        const maxThumbs = options.maxThumbs ?? (isMobileViewport() ? 3 : 5);
         const urls = parseImageUrls(post.image_urls);
         const thumbs = [];
         const screenshotUrl = `/api/posts/${post.id}/screenshot`;
         const seen = new Set();
+        const thumbClass = 'match-thumb w-9 h-9 rounded object-cover border border-outline/60 cursor-pointer hover:border-primary/50 transition-colors';
 
         thumbs.push(`
             <img src="${screenshotUrl}"
                  alt="Screenshot"
-                 class="w-9 h-9 rounded object-cover border border-outline/60 cursor-pointer hover:border-primary/50 transition-colors"
+                 class="${thumbClass}"
+                 data-preview-src="${screenshotUrl}"
                  onclick="window.open('${screenshotUrl}','_blank')"
                  onerror="this.style.display='none'"/>`);
         seen.add(screenshotUrl);
 
         for (const url of urls) {
-            if (thumbs.length >= 5 || !url || seen.has(url)) continue;
+            if (thumbs.length >= maxThumbs || !url || seen.has(url)) continue;
             seen.add(url);
             const safeUrl = escapeHtml(url);
             thumbs.push(`
                 <img src="${safeUrl}"
                      alt="Post photo"
-                     class="w-9 h-9 rounded object-cover border border-outline/60 cursor-pointer hover:border-primary/50 transition-colors"
+                     class="${thumbClass}"
+                     data-preview-src="${safeUrl}"
                      onclick="window.open('${safeUrl}','_blank')"
                      onerror="this.style.display='none'"/>`);
         }
@@ -645,7 +662,65 @@
         if (thumbs.length === 0) {
             return '<span class="text-xs text-on-surface-variant/50">—</span>';
         }
-        return `<div class="flex flex-wrap gap-1">${thumbs.join('')}</div>`;
+        return `<div class="flex flex-wrap gap-1 max-w-[120px] md:max-w-none">${thumbs.join('')}</div>`;
+    }
+
+    function positionImagePreview(thumb) {
+        const tooltip = document.getElementById('image_preview_tooltip');
+        if (!tooltip) return;
+
+        const rect = thumb.getBoundingClientRect();
+        const tw = tooltip.offsetWidth || 320;
+        const th = tooltip.offsetHeight || 320;
+        let left = rect.left + rect.width / 2 - tw / 2;
+        let top = rect.top - th - 8;
+        left = Math.max(8, Math.min(left, window.innerWidth - tw - 8));
+        if (top < 8) top = rect.bottom + 8;
+        tooltip.style.left = `${left}px`;
+        tooltip.style.top = `${top}px`;
+    }
+
+    function showImagePreview(thumb) {
+        if (!window.matchMedia('(min-width: 768px)').matches) return;
+        const tooltip = document.getElementById('image_preview_tooltip');
+        const previewImg = document.getElementById('image_preview_img');
+        if (!tooltip || !previewImg) return;
+
+        const src = thumb.dataset.previewSrc || thumb.src;
+        if (!src) return;
+
+        previewImg.onload = () => positionImagePreview(thumb);
+        previewImg.src = src;
+        tooltip.classList.remove('opacity-0');
+        tooltip.classList.add('opacity-100');
+        positionImagePreview(thumb);
+    }
+
+    function hideImagePreview() {
+        const tooltip = document.getElementById('image_preview_tooltip');
+        if (!tooltip) return;
+        tooltip.classList.add('opacity-0');
+        tooltip.classList.remove('opacity-100');
+    }
+
+    function setupImagePreviewListeners() {
+        if (imagePreviewListenersBound) return;
+        const tbody = document.getElementById('matches_table_body');
+        if (!tbody) return;
+        imagePreviewListenersBound = true;
+
+        tbody.addEventListener('mouseover', (e) => {
+            const thumb = e.target.closest('.match-thumb');
+            if (thumb) showImagePreview(thumb);
+        });
+
+        tbody.addEventListener('mouseout', (e) => {
+            const thumb = e.target.closest('.match-thumb');
+            if (!thumb) return;
+            const related = e.relatedTarget;
+            if (related && related.closest && related.closest('.match-thumb')) return;
+            hideImagePreview();
+        });
     }
 
     function renderKeywordFilters(posts) {
@@ -719,7 +794,7 @@
         if (posts.length === 0) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="7" class="px-4 py-10 text-center text-on-surface-variant text-sm">
+                    <td colspan="8" class="px-4 py-10 text-center text-on-surface-variant text-sm">
                         No matches for this keyword filter.
                     </td>
                 </tr>`;
@@ -746,28 +821,41 @@
                       <span class="material-symbols-outlined text-[18px]">open_in_new</span>
                    </a>`;
 
+            const deleteBtn = `
+                <button type="button" onclick="deletePost(${p.id})"
+                        class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors cursor-pointer"
+                        title="Delete match">
+                    <span class="material-symbols-outlined text-[18px]">delete</span>
+                </button>`;
+
+            const foundText = escapeHtml(getRelativeTime(p.created_at));
+
             row.innerHTML = `
-                <td class="px-3 py-3 align-middle">
+                <td class="px-2 md:px-3 py-3 align-middle">
                     <input type="checkbox" class="match-row-checkbox rounded border-outline bg-surface-container-low text-primary focus:ring-primary cursor-pointer"
                            data-post-id="${p.id}" ${isSelected ? 'checked' : ''} onchange="toggleRowSelect(${p.id}, this.checked)"/>
                 </td>
-                <td class="px-3 py-3 align-middle text-sm text-on-surface font-medium max-w-[140px] truncate" title="${escapeHtml(p.author || 'Anonymous')}">${escapeHtml(p.author || 'Anonymous')}</td>
-                <td class="px-3 py-3 align-middle">${kwPill}</td>
-                <td class="px-3 py-3 align-middle text-xs text-on-surface-variant whitespace-nowrap">${escapeHtml(getRelativeTime(p.created_at))}</td>
-                <td class="px-3 py-3 align-middle">${renderPhotoThumbs(p)}</td>
-                <td class="px-3 py-3 align-middle text-center">${linkBtn}</td>
-                <td class="px-3 py-3 align-middle text-center">
-                    <button type="button" onclick="deletePost(${p.id})"
-                            class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors cursor-pointer"
-                            title="Delete match">
-                        <span class="material-symbols-outlined text-[18px]">delete</span>
-                    </button>
-                </td>`;
+                <td class="px-2 md:px-3 py-3 align-middle min-w-0">
+                    <div class="text-sm text-on-surface font-medium truncate" title="${escapeHtml(p.author || 'Anonymous')}">${escapeHtml(p.author || 'Anonymous')}</div>
+                    <div class="md:hidden flex flex-col gap-1 mt-1">
+                        ${kwPill}
+                        <span class="text-xs text-on-surface-variant">${foundText}</span>
+                    </div>
+                </td>
+                <td class="hidden md:table-cell px-3 py-3 align-middle">${kwPill}</td>
+                <td class="hidden md:table-cell px-3 py-3 align-middle text-xs text-on-surface-variant whitespace-nowrap">${foundText}</td>
+                <td class="px-2 md:px-3 py-3 align-middle">${renderPhotoThumbs(p)}</td>
+                <td class="md:hidden px-2 py-3 align-middle text-center">
+                    <div class="flex items-center justify-center gap-0.5">${linkBtn}${deleteBtn}</div>
+                </td>
+                <td class="hidden md:table-cell px-3 py-3 align-middle text-center">${linkBtn}</td>
+                <td class="hidden md:table-cell px-3 py-3 align-middle text-center">${deleteBtn}</td>`;
             tbody.appendChild(row);
         });
 
         updateBulkBar();
         syncSelectAllCheckbox();
+        setupImagePreviewListeners();
     }
 
     function toggleSelectAll(checked) {
@@ -833,7 +921,7 @@
         try {
             const res = await fetch('/api/posts?matched_only=true');
             if (res.status === 401) { window.location.href = '/login'; return; }
-            allMatches = await res.json();
+            allMatches = sortByFoundDesc(await res.json());
             updateMatchBadges(allMatches.length);
             renderKeywordFilters(allMatches);
             renderMatchesTable();
@@ -1118,6 +1206,7 @@
     // BOOT
     // ─────────────────────────────────────────────────────────────────────────
     switchTab('matches');
+    setupImagePreviewListeners();
 
     // Auto-refresh: status every 15s, matches every 30s
     setInterval(loadStatus, 15000);
