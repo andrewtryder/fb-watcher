@@ -62,9 +62,8 @@ def test_scrape_once_lifecycle(
     mock_container_1 = MagicMock()
     mock_container_2 = MagicMock()
     mock_collect_containers.side_effect = [
-        [mock_container_1, mock_container_2], # first outer cycle
-        [mock_container_2],                   # second outer cycle
-        []                                    # third outer cycle (stops scrape loop)
+        [mock_container_1, mock_container_2],
+        [],
     ]
     
     # 3. Setup mock post extraction (5-tuple)
@@ -77,11 +76,11 @@ def test_scrape_once_lifecycle(
     # 4. Setup mock screenshot capture
     mock_capture_screenshot.return_value = "mock_base64_data"
     
-    # 5. Setup mock click_into_post (url, fb_post_id)
-    mock_click_into.side_effect = [
-        ("https://m.facebook.com/groups/test/permalink/111", "111"),
-        ("https://m.facebook.com/groups/test/permalink/222", "222")
-    ]
+    # 5. Setup mock click_into_post (url, fb_post_id) — only Bob triggers Copy link
+    mock_click_into.return_value = (
+        "https://m.facebook.com/groups/test/permalink/222",
+        "222",
+    )
     
     # Add a group to the DB
     cur = conn.cursor()
@@ -103,27 +102,25 @@ def test_scrape_once_lifecycle(
     assert mock_ensure_feed.called
     assert mock_check_session.called
     
-    # Verify matched keyword alerted
+    # Verify matched keyword alerted (only Bob matches; Alice is seen-only)
     mock_send_alert.assert_called_once()
     alert_args = mock_send_alert.call_args[0]
     assert "baby clothes" in alert_args[2]
     assert mock_send_alert.call_args[1]["subject_prefix"] == "Test Group"
     assert mock_send_alert.call_args[1]["screenshot_base64"] == "mock_base64_data"
     assert mock_send_alert.call_args[1]["match_rationale"] == 'Keyword match in post text: "baby clothes"'
-    
-    # Verify post records were saved to db (including screenshot column)
+
+    mock_click_into.assert_called_once()
+
     cur.execute("SELECT author, body, matched_keyword, alert_sent, screenshot FROM posts ORDER BY id")
     rows = cur.fetchall()
-    assert len(rows) == 2
-    
-    # Row 1: shoes (no match)
-    assert rows[0][0] == "Alice"
-    assert rows[0][2] is None
-    assert rows[0][3] == 0
-    assert rows[0][4] is None
-    
-    # Row 2: baby clothes (match, alert sent, screenshot saved)
-    assert rows[1][0] == "Bob"
-    assert rows[1][2] == "baby clothes"
-    assert rows[1][3] == 1
-    assert rows[1][4] == "mock_base64_data"
+    assert len(rows) == 1
+    assert rows[0][0] == "Bob"
+    assert rows[0][2] == "baby clothes"
+    assert rows[0][3] == 1
+    assert rows[0][4] == "mock_base64_data"
+
+    cur.execute("SELECT signature FROM seen_posts")
+    seen = cur.fetchall()
+    assert len(seen) == 1
+    assert "alice" in seen[0][0].lower()

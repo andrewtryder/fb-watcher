@@ -1,5 +1,6 @@
 import pytest
-from scraper.scraper import find_matching_keyword, extract_post_id
+from unittest.mock import MagicMock, patch
+from scraper.scraper import find_matching_keyword, extract_post_id, scrape_once
 
 def test_find_matching_keyword():
     keywords = ["baby clothes", " stroller", "toy"]
@@ -668,4 +669,220 @@ def test_capture_login_debug_writes_files(tmp_path, monkeypatch):
     assert os.path.exists(html_path)
     assert png_path.endswith("_pre_login.png")
     assert html_path.endswith("_pre_login.html")
+
+
+def test_google_vision_disabled_skips_fallback(tmp_path, monkeypatch):
+    import sqlite3
+    from unittest.mock import patch, MagicMock
+    import scraper.scraper as scr
+    from scraper.scraper import analyze_post_images_with_vision, AZURE_VISION_MONTHLY_LIMIT
+
+    monkeypatch.setattr(scr, "GOOGLE_VISION_ENABLED", False)
+
+    db_file = tmp_path / "google_disabled.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    month = scr._current_vision_month()
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_month", month),
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_count", str(AZURE_VISION_MONTHLY_LIMIT)),
+    )
+    conn.commit()
+
+    env = {
+        "AZURE_VISION_ENDPOINT": "https://test.cognitiveservices.azure.com",
+        "AZURE_VISION_API_KEY": "azure-key-1",
+        "GOOGLE_VISION_API_KEY": "fake_google_key",
+    }
+    with patch.dict("os.environ", env, clear=False):
+        with patch("requests.get") as mock_get, \
+             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
+            mock_get.return_value = MagicMock(status_code=200, content=b"bytes")
+            matched_kw, _, _ = analyze_post_images_with_vision(
+                conn, ["http://example.com/img.jpg"], ["plant"]
+            )
+            assert matched_kw is None
+            mock_client_cls.assert_not_called()
+    conn.close()
+
+
+def test_all_images_cached_with_no_match(tmp_path):
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "cache_check.db")
+    conn = scr.init_db()
+
+    url = "http://cdn.example.com/photo.jpg"
+    url_hash = scr.hash_image_url(url)
+    scr.upsert_vision_image_cache(conn, url_hash, url, None, None, None)
+
+    assert scr.all_images_cached_with_no_match(conn, [url]) is True
+    scr.upsert_vision_image_cache(conn, url_hash, url, "plant", "matched", None)
+    assert scr.all_images_cached_with_no_match(conn, [url]) is False
+    conn.close()
+
+
+def test_record_seen_post_dedup(tmp_path):
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "seen.db")
+    conn = scr.init_db()
+
+    group_url = "https://m.facebook.com/groups/test"
+    scr.record_seen_post(conn, "sig1|author|body", group_url, "post123")
+    sigs = scr.load_existing_signatures(conn, group_url)
+    ids = scr.load_existing_fb_post_ids(conn, group_url)
+    assert "sig1|author|body" in sigs
+    assert "post123" in ids
+    conn.close()
+
+
+@patch("scraper.scraper.ensure_on_group_feed")
+@patch("scraper.scraper.check_session_status")
+@patch("scraper.scraper.scroll_feed")
+@patch("scraper.scraper.install_copy_link_hook")
+@patch("scraper.scraper.collect_post_containers")
+@patch("scraper.scraper.extract_post_from_container")
+@patch("scraper.scraper.click_into_post")
+@patch("scraper.scraper.dump_dom_via_js")
+@patch("scraper.scraper.send_alert")
+def test_funnel_cached_images_skip_copy_link(
+    mock_send_alert,
+    mock_dump_dom,
+    mock_click_into,
+    mock_extract_post,
+    mock_collect_containers,
+    mock_install_hook,
+    mock_scroll_feed,
+    mock_check_session,
+    mock_ensure_feed,
+    tmp_path,
+):
+    import sqlite3
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "funnel_cache.db")
+    conn = scr.init_db()
+
+    mock_check_session.return_value = (True, "OK")
+    mock_container = MagicMock()
+    mock_collect_containers.side_effect = [[mock_container], []]
+
+    img_url = "http://cdn.example.com/chair.jpg"
+    mock_body_el = MagicMock()
+    mock_extract_post.return_value = (
+        "Seller",
+        "1 hour ago",
+        "Nice chair for free",
+        mock_body_el,
+        [img_url],
+        "999",
+    )
+
+    url_hash = scr.hash_image_url(img_url)
+    scr.upsert_vision_image_cache(conn, url_hash, img_url, None, None, None)
+
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", "https://m.facebook.com/groups/test", "2026-06-20T00:00:00Z"),
+    )
+    group_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("baby clothes", "2026-06-20T00:00:00Z"),
+    )
+    conn.commit()
+
+    mock_driver = MagicMock()
+    scrape_once(
+        mock_driver,
+        conn,
+        group_id,
+        "Test Group",
+        "https://m.facebook.com/groups/test",
+    )
+
+    mock_click_into.assert_not_called()
+    mock_send_alert.assert_not_called()
+    cur.execute("SELECT COUNT(*) FROM posts")
+    assert cur.fetchone()[0] == 0
+    cur.execute("SELECT COUNT(*) FROM seen_posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+@patch("scraper.scraper.ensure_on_group_feed")
+@patch("scraper.scraper.check_session_status")
+@patch("scraper.scraper.scroll_feed")
+@patch("scraper.scraper.install_copy_link_hook")
+@patch("scraper.scraper.collect_post_containers")
+@patch("scraper.scraper.extract_post_from_container")
+@patch("scraper.scraper.click_into_post")
+@patch("scraper.scraper.dump_dom_via_js")
+@patch("scraper.scraper.send_alert")
+def test_in_cycle_fb_post_id_dedup(
+    mock_send_alert,
+    mock_dump_dom,
+    mock_click_into,
+    mock_extract_post,
+    mock_collect_containers,
+    mock_install_hook,
+    mock_scroll_feed,
+    mock_check_session,
+    mock_ensure_feed,
+    tmp_path,
+):
+    import sqlite3
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "funnel_dedup.db")
+    conn = scr.init_db()
+
+    mock_check_session.return_value = (True, "OK")
+    mock_container_a = MagicMock()
+    mock_container_b = MagicMock()
+    mock_collect_containers.side_effect = [[mock_container_a, mock_container_b], []]
+
+    mock_body_el = MagicMock()
+    mock_extract_post.side_effect = [
+        ("Seller", "1 hour ago", "baby clothes for sale", mock_body_el, [], "555"),
+        ("Seller", "1 hour ago", "baby clothes for sale", mock_body_el, [], "555"),
+    ]
+    mock_click_into.return_value = (
+        "https://m.facebook.com/groups/test/permalink/555",
+        "555",
+    )
+
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", "https://m.facebook.com/groups/test", "2026-06-20T00:00:00Z"),
+    )
+    group_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("baby clothes", "2026-06-20T00:00:00Z"),
+    )
+    conn.commit()
+
+    mock_driver = MagicMock()
+    with patch("scraper.scraper.capture_element_screenshot_base64", return_value=None):
+        scrape_once(
+            mock_driver,
+            conn,
+            group_id,
+            "Test Group",
+            "https://m.facebook.com/groups/test",
+        )
+
+    mock_click_into.assert_called_once()
+    mock_send_alert.assert_called_once()
+    cur.execute("SELECT COUNT(*) FROM posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
 
