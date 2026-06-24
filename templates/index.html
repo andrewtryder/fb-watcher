@@ -359,7 +359,7 @@
                     </div>
                     <div class="rounded-lg border border-outline bg-surface-container px-4 py-3">
                         <div class="text-label-md font-label-md text-on-surface-variant uppercase tracking-wider text-[10px]">Google Vision (this month)</div>
-                        <div id="google_vision_usage" class="mt-1 text-headline-sm font-headline-sm font-semibold text-on-surface font-mono">0</div>
+                        <div id="google_vision_usage" class="mt-1 text-headline-sm font-headline-sm font-semibold text-on-surface font-mono">0 / 1000</div>
                     </div>
                 </div>
                 <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Diagnostics Terminal</h3>
@@ -527,10 +527,11 @@
                 const azure = data.vision_usage.azure || {};
                 const google = data.vision_usage.google || {};
                 const azureLimit = azure.limit ?? 5000;
+                const googleLimit = google.limit ?? 1000;
                 document.getElementById('azure_vision_usage').textContent =
                     `${azure.count ?? 0} / ${azureLimit}`;
                 document.getElementById('google_vision_usage').textContent =
-                    String(google.count ?? 0);
+                    `${google.count ?? 0} / ${googleLimit}`;
             }
 
             // Terminal
