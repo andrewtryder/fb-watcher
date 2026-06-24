@@ -12,6 +12,8 @@ primary_region = 'ewr'
 [env]
   ALERT_RECIPIENT = 'user@example.com'
   CHROME_PROFILE_PATH = '/data/chrome-profile'
+  COOKIES_JSON_PATH = '/data/cookies.json'
+  LOGIN_DEBUG_DIR = '/data/debug/login'
   DB_PATH = '/data/posts.db'
   HEADLESS = '1'
   MAX_INTERVAL_SECONDS = '240'

@@ -81,6 +81,12 @@ def get_db():
 def start_scraper():
     # Make sure DB is initialized before starting thread
     scr.init_db()
+    scr.log(
+        f"[web] Paths: DB={os.path.abspath(scr.DB_PATH)} "
+        f"profile={os.path.abspath(scr.CHROME_PROFILE_PATH) if scr.CHROME_PROFILE_PATH else ''} "
+        f"cookies={os.path.abspath(scr.COOKIES_JSON_PATH)} "
+        f"login_debug={os.path.abspath(scr.LOGIN_DEBUG_DIR)}"
+    )
     
     # Start thread
     scraper_thread = threading.Thread(target=scr.main_loop, daemon=True)
@@ -489,6 +495,53 @@ def get_debug_screenshot():
     with open(path, "rb") as f:
         img_bytes = f.read()
     return Response(content=img_bytes, media_type="image/png")
+
+
+def _safe_login_debug_path(filename: str) -> str:
+    if ".." in filename or "/" in filename or "\\" in filename:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    debug_dir = os.path.abspath(scr.LOGIN_DEBUG_DIR)
+    full_path = os.path.abspath(os.path.join(debug_dir, filename))
+    if not full_path.startswith(debug_dir + os.sep):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    return full_path
+
+
+@app.get("/api/debug/login", dependencies=[Depends(verify_api_auth)])
+def list_login_debug_artifacts():
+    debug_dir = scr.LOGIN_DEBUG_DIR
+    if not os.path.isdir(debug_dir):
+        return []
+    artifacts = []
+    for name in sorted(os.listdir(debug_dir), reverse=True):
+        if not (name.endswith(".png") or name.endswith(".html")):
+            continue
+        full_path = os.path.join(debug_dir, name)
+        mtime = os.path.getmtime(full_path)
+        step = name.rsplit(".", 1)[0]
+        if "_" in step:
+            step = step.split("_", 1)[1]
+        artifacts.append(
+            {
+                "filename": name,
+                "step": step,
+                "modified_at": datetime.utcfromtimestamp(mtime).isoformat() + "+00:00",
+                "size_bytes": os.path.getsize(full_path),
+            }
+        )
+    return artifacts[:100]
+
+
+@app.get("/api/debug/login/{filename}", dependencies=[Depends(verify_api_auth)])
+def get_login_debug_artifact(filename: str):
+    path = _safe_login_debug_path(filename)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Login debug artifact not found")
+    if filename.endswith(".png"):
+        with open(path, "rb") as f:
+            return Response(content=f.read(), media_type="image/png")
+    with open(path, "r", encoding="utf-8") as f:
+        return PlainTextResponse(content=f.read())
 
 
 

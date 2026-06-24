@@ -68,6 +68,7 @@ def test_unauthenticated_api(client):
     assert client.get("/api/settings").status_code == 401
     assert client.get("/api/debug/dom").status_code == 401
     assert client.get("/api/debug/screenshot").status_code == 401
+    assert client.get("/api/debug/login").status_code == 401
 
 
 def test_auth_login_flow(client):
@@ -435,4 +436,28 @@ def test_status_vision_usage(client, auth_cookie):
     assert usage["google"]["count"] == 7
     assert usage["google"]["limit"] == scr.GOOGLE_VISION_MONTHLY_LIMIT
     assert usage["google"]["month"] == month
+
+
+def test_login_debug_api(client, auth_cookie, tmp_path, monkeypatch):
+    import scraper.scraper as scr
+
+    debug_dir = tmp_path / "login-debug"
+    debug_dir.mkdir()
+    (debug_dir / "20260624T120000_pre_login.png").write_bytes(b"png")
+    (debug_dir / "20260624T120000_pre_login.html").write_text("<html></html>", encoding="utf-8")
+    monkeypatch.setattr(scr, "LOGIN_DEBUG_DIR", str(debug_dir))
+
+    cookies = {"session_token": auth_cookie}
+    resp = client.get("/api/debug/login", cookies=cookies)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data) == 2
+    assert data[0]["step"] == "pre_login"
+
+    resp = client.get("/api/debug/login/20260624T120000_pre_login.png", cookies=cookies)
+    assert resp.status_code == 200
+    assert resp.content == b"png"
+
+    resp = client.get("/api/debug/login/evil..png", cookies=cookies)
+    assert resp.status_code == 400
 
