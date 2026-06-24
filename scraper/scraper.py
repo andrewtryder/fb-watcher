@@ -360,6 +360,21 @@ def init_db():
         )
         """
     )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS seen_posts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            signature TEXT NOT NULL,
+            fb_post_id TEXT,
+            group_url TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            UNIQUE(signature, group_url)
+        )
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_seen_posts_fb_post_id ON seen_posts(fb_post_id, group_url)"
+    )
     conn.commit()
 
     return conn
@@ -471,6 +486,12 @@ VISION_USAGE_KEYS = {
 
 AZURE_VISION_MONTHLY_LIMIT = int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"))
 GOOGLE_VISION_MONTHLY_LIMIT = int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"))
+GOOGLE_VISION_ENABLED = os.getenv("GOOGLE_VISION_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
+VISION_MAX_IMAGES_PER_POST = int(os.getenv("VISION_MAX_IMAGES_PER_POST", "2"))
 
 
 def _current_vision_month() -> str:
@@ -686,6 +707,41 @@ def upsert_vision_image_cache(
         log(f"[db] Error upserting vision image cache: {e}")
 
 
+def all_images_cached_with_no_match(conn, image_urls: list[str]) -> bool:
+    """True when every image URL was analyzed before and none matched a keyword."""
+    if not image_urls:
+        return False
+    max_images = min(len(image_urls), VISION_MAX_IMAGES_PER_POST)
+    for img_url in image_urls[:max_images]:
+        cached = get_vision_image_cache(conn, hash_image_url(img_url))
+        if not cached or cached.get("matched_keyword"):
+            return False
+    return True
+
+
+def record_seen_post(
+    conn,
+    signature: str,
+    group_url: str,
+    fb_post_id: str | None = None,
+) -> None:
+    if not signature or not group_url:
+        return
+    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT OR IGNORE INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (signature, fb_post_id, group_url, now),
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error recording seen post: {e}")
+
+
 def _azure_vision_configured() -> bool:
     return bool(
         os.environ.get("AZURE_VISION_ENDPOINT", "").strip()
@@ -694,6 +750,8 @@ def _azure_vision_configured() -> bool:
 
 
 def _google_vision_configured() -> bool:
+    if not GOOGLE_VISION_ENABLED:
+        return False
     return bool(
         os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
         or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON")
@@ -1144,7 +1202,7 @@ def analyze_post_images_with_vision(
 
     import requests
 
-    max_images = 5
+    max_images = min(len(image_urls), VISION_MAX_IMAGES_PER_POST)
     all_images_b64: list[str] = []
     matched_kw = None
     match_rationale = None
@@ -1152,6 +1210,7 @@ def analyze_post_images_with_vision(
     cache_hit_count = 0
     azure_quota_logged = False
     google_quota_logged = False
+    google_disabled_logged = False
     both_exhausted_logged = False
 
     for idx, img_url in enumerate(image_urls[:max_images]):
@@ -1181,10 +1240,16 @@ def analyze_post_images_with_vision(
 
         if not azure_has_quota and not google_has_quota:
             if not both_exhausted_logged:
-                log(
-                    "[vision] Azure and Google monthly quotas exhausted, "
-                    "skipping image analysis"
-                )
+                if not GOOGLE_VISION_ENABLED and azure_ok:
+                    log(
+                        "[vision] Azure monthly quota exhausted; "
+                        "skipping image analysis (Google Vision disabled)"
+                    )
+                else:
+                    log(
+                        "[vision] Azure and Google monthly quotas exhausted, "
+                        "skipping image analysis"
+                    )
                 both_exhausted_logged = True
             continue
 
@@ -1224,8 +1289,8 @@ def analyze_post_images_with_vision(
                 )
                 azure_quota_logged = True
 
-            if not image_matched_kw and not azure_succeeded and google_client:
-                if google_has_quota:
+            if not image_matched_kw and not azure_succeeded:
+                if google_client and google_has_quota:
                     if not used_azure:
                         log("[vision] Using Google for image analysis...")
                     found_kw, rationale, _ = _analyze_image_bytes_with_google(
@@ -1242,6 +1307,9 @@ def analyze_post_images_with_vision(
                         f"({GOOGLE_VISION_MONTHLY_LIMIT})"
                     )
                     google_quota_logged = True
+                elif not google_ok and used_azure and not google_disabled_logged:
+                    log("[vision] Skipping Google fallback (Google Vision disabled or not configured)")
+                    google_disabled_logged = True
 
             record_vision_image_event(conn, url_hash, img_url, cache_hit=False)
             upsert_vision_image_cache(
@@ -1787,48 +1855,59 @@ def clean_body(text: str | None) -> str:
 
 
 def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
-    """Load fb_post_ids already stored for this group."""
+    """Load fb_post_ids already stored or seen for this group."""
     cur = conn.cursor()
+    ids: set[str] = set()
     try:
         cur.execute(
             "SELECT fb_post_id FROM posts WHERE fb_post_id IS NOT NULL AND group_url = ?",
             (group_url,),
         )
-        ids = {row[0] for row in cur.fetchall() if row[0]}
-        log(f"[scrape] Loaded {len(ids)} existing fb_post_ids from DB for group {group_url}")
-        return ids
+        ids.update(row[0] for row in cur.fetchall() if row[0])
     except sqlite3.OperationalError as e:
-        log(f"[scrape] Could not load fb_post_ids: {e}")
-        return set()
+        log(f"[scrape] Could not load fb_post_ids from posts: {e}")
+    try:
+        cur.execute(
+            "SELECT fb_post_id FROM seen_posts WHERE fb_post_id IS NOT NULL AND group_url = ?",
+            (group_url,),
+        )
+        ids.update(row[0] for row in cur.fetchall() if row[0])
+    except sqlite3.OperationalError as e:
+        log(f"[scrape] Could not load fb_post_ids from seen_posts: {e}")
+    log(f"[scrape] Loaded {len(ids)} existing fb_post_ids from DB for group {group_url}")
+    return ids
 
 
 def load_existing_signatures(conn, group_url: str) -> set[str]:
     """
-    Load signatures from DB for a specific group so we don't re-click posts we've already stored.
-    If the column doesn't exist (older DB), just return empty set.
+    Load signatures from posts and seen_posts for a group so we don't re-process cards.
     """
     cur = conn.cursor()
+    sigs: set[str] = set()
     try:
-        # Filter by group_url if the column exists
         cur.execute(
             "SELECT signature FROM posts WHERE signature IS NOT NULL AND group_url = ?",
-            (group_url,)
+            (group_url,),
         )
-        sigs = {row[0] for row in cur.fetchall() if row[0]}
-        log(f"[scrape] Loaded {len(sigs)} existing signatures from DB for group {group_url}")
-        return sigs
+        sigs.update(row[0] for row in cur.fetchall() if row[0])
     except sqlite3.OperationalError as e:
-        if "no such column" in str(e).lower():
-            # Fallback: try without group_url filter (for old DBs)
-            try:
-                cur.execute("SELECT signature FROM posts WHERE signature IS NOT NULL")
-                sigs = {row[0] for row in cur.fetchall() if row[0]}
-                log(f"[scrape] Loaded {len(sigs)} existing signatures from DB (no group filter)")
-                return sigs
-            except sqlite3.OperationalError:
-                log("[scrape] WARNING: posts.signature column missing; existing-signature de-dupe disabled")
-                return set()
-        raise
+        if "no such column" not in str(e).lower():
+            raise
+        try:
+            cur.execute("SELECT signature FROM posts WHERE signature IS NOT NULL")
+            sigs.update(row[0] for row in cur.fetchall() if row[0])
+        except sqlite3.OperationalError:
+            log("[scrape] WARNING: posts.signature column missing; existing-signature de-dupe disabled")
+    try:
+        cur.execute(
+            "SELECT signature FROM seen_posts WHERE signature IS NOT NULL AND group_url = ?",
+            (group_url,),
+        )
+        sigs.update(row[0] for row in cur.fetchall() if row[0])
+    except sqlite3.OperationalError as e:
+        log(f"[scrape] Could not load signatures from seen_posts: {e}")
+    log(f"[scrape] Loaded {len(sigs)} existing signatures from DB for group {group_url}")
+    return sigs
 
 
 def collect_post_containers(driver):
@@ -2844,6 +2923,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     existing_signatures = load_existing_signatures(conn, group_url)
     existing_fb_post_ids = load_existing_fb_post_ids(conn, group_url)
     seen_signatures_this_cycle: set[str] = set()
+    seen_fb_post_ids_this_cycle: set[str] = set()
     posts_to_save = []
 
     # Fetch active database keywords for this specific group
@@ -2856,7 +2936,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             log(f"[scrape] No post containers found for group {group_url}; stopping this cycle")
             break
 
-        clicked_this_round = False
+        processed_this_round = False
 
         for idx, container in enumerate(containers):
             extracted = extract_post_from_container(container)
@@ -2871,8 +2951,11 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 f"time='{fb_post_time}', body='{body}'"
             )
 
-            if fb_post_id_from_card and fb_post_id_from_card in existing_fb_post_ids:
-                log("[scrape]   SKIP: fb_post_id from card already in DB")
+            if fb_post_id_from_card and (
+                fb_post_id_from_card in existing_fb_post_ids
+                or fb_post_id_from_card in seen_fb_post_ids_this_cycle
+            ):
+                log("[scrape]   SKIP: fb_post_id from card already known")
                 continue
 
             preliminary_sig = make_post_signature(
@@ -2888,11 +2971,20 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 log("[scrape]   SKIP: preliminary signature already seen in this cycle")
                 continue
 
-            # Check for keyword match before navigating
             matched_keyword = find_matching_keyword(body, db_keywords)
             match_rationale = None
             alert_images_b64: list[str] = []
             screenshot_b64 = None
+            log(f"[scrape]   Found {len(image_urls)} image(s)")
+
+            def _mark_seen(sig: str, post_id: str | None) -> None:
+                record_seen_post(conn, sig, group_url, post_id)
+                seen_signatures_this_cycle.add(sig)
+                existing_signatures.add(sig)
+                if post_id:
+                    seen_fb_post_ids_this_cycle.add(post_id)
+                    existing_fb_post_ids.add(post_id)
+
             if matched_keyword:
                 match_rationale = f'Keyword match in post text: "{matched_keyword}"'
                 log(f"[scrape] Keyword '{matched_keyword}' matched! Capturing post screenshot...")
@@ -2906,39 +2998,47 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 if not alert_images_b64 and screenshot_b64:
                     alert_images_b64 = [screenshot_b64]
 
-            log(f"[scrape]   Found {len(image_urls)} image(s)")
+                url, fb_post_id = click_into_post(driver, container, author)
+                log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
+                if not url:
+                    log("[scrape]   SKIP: text match but could not get permalink")
+                    continue
 
-            # Navigate to standalone post:
-            #  - Prefer anchors in the card
-            #  - Fallback to 'Copy link' menu if no anchor
-            url, fb_post_id = click_into_post(driver, container, author)
-            log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
+                effective_fb_post_id = fb_post_id or fb_post_id_from_card
+                signature = make_post_signature(
+                    author, fb_post_time, original_body, image_urls, effective_fb_post_id
+                )
+                log(f"[scrape]   Final signature: '{signature}'")
 
-            if not url:
-                # We didn't get a permalink; don't mark this signature as processed.
-                # Move on to the next candidate.
+                posts_to_save.append(
+                    (
+                        signature,
+                        effective_fb_post_id,
+                        url,
+                        fb_post_time,
+                        author,
+                        original_body,
+                        image_urls,
+                        group_url,
+                        screenshot_b64,
+                        matched_keyword,
+                        match_rationale,
+                        alert_images_b64,
+                    )
+                )
+                seen_signatures_this_cycle.add(signature)
+                if effective_fb_post_id:
+                    seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
+                processed_this_round = True
+                break
+
+            if image_urls and all_images_cached_with_no_match(conn, image_urls):
+                log("[scrape]   SKIP vision: all images cached with no prior keyword match")
+                _mark_seen(preliminary_sig, fb_post_id_from_card)
+                processed_this_round = True
                 continue
 
-            effective_fb_post_id = fb_post_id or fb_post_id_from_card
-            signature = make_post_signature(
-                author, fb_post_time, original_body, image_urls, effective_fb_post_id
-            )
-            log(f"[scrape]   Final signature: '{signature}'")
-
-            if effective_fb_post_id and effective_fb_post_id in existing_fb_post_ids:
-                log("[scrape]   SKIP: fb_post_id already in DB after navigation")
-                continue
-
-            if signature and signature in existing_signatures:
-                log("[scrape]   SKIP: final signature already in DB")
-                continue
-
-            if signature and signature in seen_signatures_this_cycle:
-                log("[scrape]   SKIP: final signature already seen in this cycle")
-                continue
-
-            # If we didn't match via text, and we have images, run vision analysis
-            if not matched_keyword and image_urls:
+            if image_urls:
                 log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
                 vision_keyword, alert_images_b64, match_rationale = analyze_post_images_with_vision(
                     conn, image_urls, db_keywords
@@ -2947,32 +3047,52 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                     log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
                     matched_keyword = vision_keyword
                     screenshot_b64 = alert_images_b64[0] if alert_images_b64 else None
-                else:
-                    log("[scrape] Vision API: No matching objects/labels found.")
 
-            posts_to_save.append(
-                (
-                    signature,
-                    effective_fb_post_id,
-                    url,
-                    fb_post_time,
-                    author,
-                    original_body,
-                    image_urls,
-                    group_url,
-                    screenshot_b64,
-                    matched_keyword,
-                    match_rationale,
-                    alert_images_b64,
-                )
-            )
-            seen_signatures_this_cycle.add(signature)
-            clicked_this_round = True
-            # Important: DOM may have changed (due to navigation/back or menus),
-            # so break and re-collect containers in the next outer iteration.
-            break
+                    url, fb_post_id = click_into_post(driver, container, author)
+                    log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
+                    if not url:
+                        log("[scrape]   SKIP: vision match but could not get permalink")
+                        continue
 
-        if not clicked_this_round:
+                    effective_fb_post_id = fb_post_id or fb_post_id_from_card
+                    signature = make_post_signature(
+                        author, fb_post_time, original_body, image_urls, effective_fb_post_id
+                    )
+                    log(f"[scrape]   Final signature: '{signature}'")
+
+                    posts_to_save.append(
+                        (
+                            signature,
+                            effective_fb_post_id,
+                            url,
+                            fb_post_time,
+                            author,
+                            original_body,
+                            image_urls,
+                            group_url,
+                            screenshot_b64,
+                            matched_keyword,
+                            match_rationale,
+                            alert_images_b64,
+                        )
+                    )
+                    seen_signatures_this_cycle.add(signature)
+                    if effective_fb_post_id:
+                        seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
+                    processed_this_round = True
+                    break
+
+                log("[scrape] Vision API: No matching objects/labels found.")
+                _mark_seen(preliminary_sig, fb_post_id_from_card)
+                processed_this_round = True
+                continue
+
+            log("[scrape]   No text or image content to analyze; marking seen")
+            _mark_seen(preliminary_sig, fb_post_id_from_card)
+            processed_this_round = True
+            continue
+
+        if not processed_this_round:
             log(f"[scrape] No more new posts found on current feed view for group {group_url}")
             break
 
@@ -3145,6 +3265,11 @@ def main_loop():
     log(f"       HEADLESS={HEADLESS}")
     log(f"       MOBILE_USER_AGENT={MOBILE_USER_AGENT}")
     log(f"       Interval={MIN_INTERVAL_SECONDS}-{MAX_INTERVAL_SECONDS} seconds")
+    if GOOGLE_VISION_ENABLED:
+        log("[vision] Google Vision fallback enabled")
+    else:
+        log("[vision] Google Vision disabled (GOOGLE_VISION_ENABLED=0)")
+    log(f"       VISION_MAX_IMAGES_PER_POST={VISION_MAX_IMAGES_PER_POST}")
     log("")
 
     while True:
