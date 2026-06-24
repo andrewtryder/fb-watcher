@@ -13,6 +13,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.image import MIMEImage
 import base64
+import hashlib
 
 
 from selenium import webdriver
@@ -330,6 +331,37 @@ def init_db():
     except sqlite3.Error as e:
         log(f"[db] Failed to migrate post signatures: {e}")
 
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vision_image_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            processed_at TEXT NOT NULL,
+            image_url_hash TEXT NOT NULL,
+            image_url TEXT,
+            cache_hit INTEGER DEFAULT 0
+        )
+        """
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_vision_events_processed_at ON vision_image_events(processed_at)"
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_vision_events_url_hash ON vision_image_events(image_url_hash)"
+    )
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS vision_image_cache (
+            image_url_hash TEXT PRIMARY KEY,
+            image_url TEXT,
+            matched_keyword TEXT,
+            match_rationale TEXT,
+            image_b64 TEXT,
+            processed_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+
     return conn
 
 
@@ -428,6 +460,162 @@ def get_parse_stats(conn) -> dict:
             "last_12h": 0,
             "last_1h": 0,
         }
+
+
+IMAGES_PROCESSED_TOTAL_KEY = "images_processed_total"
+
+
+def increment_images_processed_total(conn, count: int = 1) -> None:
+    if count <= 0:
+        return
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            (IMAGES_PROCESSED_TOTAL_KEY, "0"),
+        )
+        cur.execute(
+            """
+            UPDATE settings
+            SET value = CAST(value AS INTEGER) + ?
+            WHERE key = ?
+            """,
+            (count, IMAGES_PROCESSED_TOTAL_KEY),
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error incrementing {IMAGES_PROCESSED_TOTAL_KEY}: {e}")
+
+
+def record_vision_image_event(
+    conn,
+    image_url_hash: str,
+    image_url: str,
+    cache_hit: bool = False,
+) -> None:
+    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO vision_image_events (processed_at, image_url_hash, image_url, cache_hit)
+            VALUES (?, ?, ?, ?)
+            """,
+            (now, image_url_hash, image_url, 1 if cache_hit else 0),
+        )
+        conn.commit()
+        increment_images_processed_total(conn)
+    except sqlite3.Error as e:
+        log(f"[db] Error recording vision image event: {e}")
+
+
+def get_image_stats(conn) -> dict:
+    cur = conn.cursor()
+    total_raw = get_setting(conn, IMAGES_PROCESSED_TOTAL_KEY, "")
+    if not total_raw:
+        cur.execute("SELECT COUNT(*) FROM vision_image_events")
+        total = cur.fetchone()[0]
+        set_setting(conn, IMAGES_PROCESSED_TOTAL_KEY, str(total))
+    else:
+        try:
+            total = int(total_raw)
+        except ValueError:
+            cur.execute("SELECT COUNT(*) FROM vision_image_events")
+            total = cur.fetchone()[0]
+            set_setting(conn, IMAGES_PROCESSED_TOTAL_KEY, str(total))
+
+    now = dt.datetime.utcnow()
+    cutoffs = {
+        "last_24h": (now - dt.timedelta(hours=24)).isoformat() + "+00:00",
+        "last_12h": (now - dt.timedelta(hours=12)).isoformat() + "+00:00",
+        "last_1h": (now - dt.timedelta(hours=1)).isoformat() + "+00:00",
+    }
+
+    try:
+        cur.execute(
+            """
+            SELECT
+                SUM(CASE WHEN processed_at >= ? THEN 1 ELSE 0 END) AS last_24h,
+                SUM(CASE WHEN processed_at >= ? THEN 1 ELSE 0 END) AS last_12h,
+                SUM(CASE WHEN processed_at >= ? THEN 1 ELSE 0 END) AS last_1h
+            FROM vision_image_events
+            """,
+            (cutoffs["last_24h"], cutoffs["last_12h"], cutoffs["last_1h"]),
+        )
+        row = cur.fetchone()
+        return {
+            "total": total,
+            "last_24h": int(row[0] or 0),
+            "last_12h": int(row[1] or 0),
+            "last_1h": int(row[2] or 0),
+        }
+    except sqlite3.Error as e:
+        log(f"[db] Error fetching image stats: {e}")
+        return {
+            "total": total,
+            "last_24h": 0,
+            "last_12h": 0,
+            "last_1h": 0,
+        }
+
+
+def hash_image_url(url: str) -> str:
+    if not url:
+        return ""
+    try:
+        from urllib.parse import urlparse
+        stable = urlparse(url).path.rstrip("/")
+    except Exception:
+        stable = url.split("?", 1)[0]
+    return hashlib.md5(stable.encode("utf-8", errors="ignore")).hexdigest()
+
+
+def get_vision_image_cache(conn, image_url_hash: str) -> dict | None:
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT matched_keyword, match_rationale, image_b64
+            FROM vision_image_cache
+            WHERE image_url_hash = ?
+            """,
+            (image_url_hash,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        return {
+            "matched_keyword": row[0],
+            "match_rationale": row[1],
+            "image_b64": row[2],
+        }
+    except sqlite3.Error as e:
+        log(f"[db] Error reading vision image cache: {e}")
+        return None
+
+
+def upsert_vision_image_cache(
+    conn,
+    image_url_hash: str,
+    image_url: str,
+    matched_keyword: str | None,
+    match_rationale: str | None,
+    image_b64: str | None,
+) -> None:
+    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO vision_image_cache
+            (image_url_hash, image_url, matched_keyword, match_rationale, image_b64, processed_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (image_url_hash, image_url, matched_keyword, match_rationale, image_b64, now),
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error upserting vision image cache: {e}")
 
 
 # --------------------------------------------------------------------
@@ -671,7 +859,11 @@ def download_images_base64(image_urls: list[str], max_images: int = 5) -> list[s
     return images_b64
 
 
-def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) -> tuple[str | None, list[str], str | None]:
+def analyze_post_images_with_vision(
+    conn,
+    image_urls: list[str],
+    keywords: list[str],
+) -> tuple[str | None, list[str], str | None]:
     """
     Downloads and analyzes up to 5 images with Google Cloud Vision API.
     Returns (matched_keyword, all_downloaded_images_b64, match_rationale) when a keyword matched,
@@ -719,10 +911,28 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
     all_images_b64: list[str] = []
     matched_kw = None
     match_rationale = None
+    fresh_count = 0
+    cache_hit_count = 0
 
     for idx, img_url in enumerate(image_urls[:max_images]):
+        url_hash = hash_image_url(img_url)
+        cached = get_vision_image_cache(conn, url_hash)
+        if cached:
+            cache_hit_count += 1
+            log(f"[vision] SKIP: image already processed (hash={url_hash[:8]}...)")
+            record_vision_image_event(conn, url_hash, img_url, cache_hit=True)
+            if cached["image_b64"]:
+                all_images_b64.append(cached["image_b64"])
+            if not matched_kw and cached["matched_keyword"]:
+                matched_kw = cached["matched_keyword"]
+                match_rationale = cached["match_rationale"]
+            if matched_kw:
+                break
+            continue
+
         try:
-            log(f"[vision] Downloading image #{idx+1} for Vision API: {img_url[:80]}...")
+            fresh_count += 1
+            log(f"[vision] Processing image #{idx+1} (fresh): {img_url[:80]}...")
             resp = requests.get(img_url, timeout=10)
             if resp.status_code != 200:
                 log(f"[vision] Failed to download image (status {resp.status_code})")
@@ -733,40 +943,60 @@ def analyze_post_images_with_vision(image_urls: list[str], keywords: list[str]) 
             all_images_b64.append(img_b64)
             image = vision.Image(content=image_bytes)
 
+            image_matched_kw = None
+            image_match_rationale = None
+
             # 1. Label Detection
             log("[vision] Calling label detection...")
             label_response = client.label_detection(image=image, max_results=20)
             labels = [label.description for label in label_response.label_annotations if label.description]
             log(f"[vision] Detected labels: {labels}")
 
-            if not matched_kw:
-                found_kw = find_matching_keyword_in_labels(labels, keywords)
-                if found_kw:
-                    matched_kw = found_kw
-                    tag_str = ", ".join(labels)
-                    match_rationale = (
-                        f"Vision API matched keyword '{found_kw}' from detected tags: {tag_str}"
-                    )
+            found_kw = find_matching_keyword_in_labels(labels, keywords)
+            if found_kw:
+                image_matched_kw = found_kw
+                image_match_rationale = (
+                    f"Vision API matched keyword '{found_kw}' from detected tags: {', '.join(labels)}"
+                )
+                matched_kw = found_kw
+                match_rationale = image_match_rationale
 
             # 2. Object Localization (Object Detection)
-            log("[vision] Calling object localization...")
-            object_response = client.object_localization(image=image, max_results=20)
-            objects = [obj.name for obj in object_response.localized_object_annotations if obj.name]
-            log(f"[vision] Detected objects: {objects}")
+            if not image_matched_kw:
+                log("[vision] Calling object localization...")
+                object_response = client.object_localization(image=image, max_results=20)
+                objects = [obj.name for obj in object_response.localized_object_annotations if obj.name]
+                log(f"[vision] Detected objects: {objects}")
 
-            if not matched_kw:
                 found_kw = find_matching_keyword_in_labels(objects, keywords)
                 if found_kw:
-                    matched_kw = found_kw
+                    image_matched_kw = found_kw
                     all_tags = list(dict.fromkeys(labels + objects))
-                    tag_str = ", ".join(all_tags)
-                    match_rationale = (
-                        f"Vision API matched keyword '{found_kw}' from detected tags: {tag_str}"
+                    image_match_rationale = (
+                        f"Vision API matched keyword '{found_kw}' from detected tags: {', '.join(all_tags)}"
                     )
+                    matched_kw = found_kw
+                    match_rationale = image_match_rationale
+
+            record_vision_image_event(conn, url_hash, img_url, cache_hit=False)
+            upsert_vision_image_cache(
+                conn,
+                url_hash,
+                img_url,
+                image_matched_kw,
+                image_match_rationale,
+                img_b64,
+            )
+
+            if matched_kw:
+                break
 
         except Exception as img_err:
             log(f"[vision] Error analyzing image #{idx+1}: {img_err}")
             continue
+
+    if fresh_count or cache_hit_count:
+        log(f"[vision] Cycle summary: {fresh_count} fresh, {cache_hit_count} cache hits")
 
     return matched_kw, all_images_b64, match_rationale
 
@@ -2446,7 +2676,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             if not matched_keyword and image_urls:
                 log(f"[scrape] No text match. Running Google Vision API on {len(image_urls)} images...")
                 vision_keyword, alert_images_b64, match_rationale = analyze_post_images_with_vision(
-                    image_urls, db_keywords
+                    conn, image_urls, db_keywords
                 )
                 if vision_keyword:
                     log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
