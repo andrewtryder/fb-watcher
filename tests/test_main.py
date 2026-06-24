@@ -433,5 +433,6 @@ def test_status_vision_usage(client, auth_cookie):
     assert usage["azure"]["limit"] == scr.AZURE_VISION_MONTHLY_LIMIT
     assert usage["azure"]["month"] == month
     assert usage["google"]["count"] == 7
+    assert usage["google"]["limit"] == scr.GOOGLE_VISION_MONTHLY_LIMIT
     assert usage["google"]["month"] == month
 

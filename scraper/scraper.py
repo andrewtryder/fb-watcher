@@ -470,6 +470,7 @@ VISION_USAGE_KEYS = {
 }
 
 AZURE_VISION_MONTHLY_LIMIT = int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"))
+GOOGLE_VISION_MONTHLY_LIMIT = int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"))
 
 
 def _current_vision_month() -> str:
@@ -526,6 +527,7 @@ def get_vision_usage_stats(conn) -> dict:
         },
         "google": {
             "count": get_vision_usage(conn, "google"),
+            "limit": GOOGLE_VISION_MONTHLY_LIMIT,
             "month": current_month,
         },
     }
@@ -827,6 +829,9 @@ def _analyze_image_bytes_with_google(
     labels: list[str] = []
     objects: list[str] = []
 
+    if get_vision_usage(conn, "google") >= GOOGLE_VISION_MONTHLY_LIMIT:
+        return None, None, api_calls
+
     image = vision.Image(content=image_bytes)
 
     log("[vision] Calling Google label detection...")
@@ -845,6 +850,9 @@ def _analyze_image_bytes_with_google(
     )
     if matched_kw:
         return matched_kw, rationale, api_calls
+
+    if get_vision_usage(conn, "google") >= GOOGLE_VISION_MONTHLY_LIMIT:
+        return None, None, api_calls
 
     log("[vision] Calling Google object localization...")
     object_response = client.object_localization(image=image, max_results=20)
@@ -1111,7 +1119,8 @@ def analyze_post_images_with_vision(
 ) -> tuple[str | None, list[str], str | None]:
     """
     Downloads and analyzes up to 5 images. Uses Azure Vision when configured and
-    under the monthly quota; falls back to Google Cloud Vision otherwise.
+    under the monthly quota; falls back to Google Cloud Vision when Google has
+    quota remaining. Skips fresh image analysis when both quotas are exhausted.
     Returns (matched_keyword, all_downloaded_images_b64, match_rationale) when a
     keyword matched, or (None, all_downloaded_images_b64, None) when no match.
     """
@@ -1142,6 +1151,8 @@ def analyze_post_images_with_vision(
     fresh_count = 0
     cache_hit_count = 0
     azure_quota_logged = False
+    google_quota_logged = False
+    both_exhausted_logged = False
 
     for idx, img_url in enumerate(image_urls[:max_images]):
         url_hash = hash_image_url(img_url)
@@ -1157,6 +1168,24 @@ def analyze_post_images_with_vision(
                 match_rationale = cached["match_rationale"]
             if matched_kw:
                 break
+            continue
+
+        azure_has_quota = (
+            azure_ok and get_vision_usage(conn, "azure") < AZURE_VISION_MONTHLY_LIMIT
+        )
+        google_has_quota = (
+            google_ok
+            and google_client is not None
+            and get_vision_usage(conn, "google") < GOOGLE_VISION_MONTHLY_LIMIT
+        )
+
+        if not azure_has_quota and not google_has_quota:
+            if not both_exhausted_logged:
+                log(
+                    "[vision] Azure and Google monthly quotas exhausted, "
+                    "skipping image analysis"
+                )
+                both_exhausted_logged = True
             continue
 
         try:
@@ -1176,7 +1205,7 @@ def analyze_post_images_with_vision(
 
             used_azure = False
             azure_succeeded = False
-            if azure_ok and get_vision_usage(conn, "azure") < AZURE_VISION_MONTHLY_LIMIT:
+            if azure_has_quota:
                 log("[vision] Using Azure for image analysis...")
                 found_kw, rationale, api_calls = _analyze_image_bytes_with_azure(
                     image_bytes, keywords, conn
@@ -1188,8 +1217,6 @@ def analyze_post_images_with_vision(
                     image_match_rationale = rationale
                     matched_kw = found_kw
                     match_rationale = rationale
-                elif azure_succeeded:
-                    pass
             elif azure_ok and not azure_quota_logged:
                 log(
                     f"[vision] Azure monthly quota reached "
@@ -1198,16 +1225,23 @@ def analyze_post_images_with_vision(
                 azure_quota_logged = True
 
             if not image_matched_kw and not azure_succeeded and google_client:
-                if not used_azure:
-                    log("[vision] Using Google for image analysis...")
-                found_kw, rationale, _ = _analyze_image_bytes_with_google(
-                    image_bytes, keywords, conn, google_client
-                )
-                if found_kw:
-                    image_matched_kw = found_kw
-                    image_match_rationale = rationale
-                    matched_kw = found_kw
-                    match_rationale = rationale
+                if google_has_quota:
+                    if not used_azure:
+                        log("[vision] Using Google for image analysis...")
+                    found_kw, rationale, _ = _analyze_image_bytes_with_google(
+                        image_bytes, keywords, conn, google_client
+                    )
+                    if found_kw:
+                        image_matched_kw = found_kw
+                        image_match_rationale = rationale
+                        matched_kw = found_kw
+                        match_rationale = rationale
+                elif google_ok and not google_quota_logged:
+                    log(
+                        f"[vision] Google monthly quota reached "
+                        f"({GOOGLE_VISION_MONTHLY_LIMIT})"
+                    )
+                    google_quota_logged = True
 
             record_vision_image_event(conn, url_hash, img_url, cache_hit=False)
             upsert_vision_image_cache(

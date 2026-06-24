@@ -295,6 +295,116 @@ def test_vision_falls_back_to_google_when_azure_quota_exceeded(tmp_path):
     conn.close()
 
 
+def test_vision_skips_when_both_quotas_exceeded(tmp_path):
+    import sqlite3
+    from unittest.mock import patch, MagicMock
+    from scraper.scraper import (
+        analyze_post_images_with_vision,
+        AZURE_VISION_MONTHLY_LIMIT,
+        GOOGLE_VISION_MONTHLY_LIMIT,
+        _current_vision_month,
+    )
+    import os
+
+    db_file = tmp_path / "both_quota.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    month = _current_vision_month()
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_month", month),
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_count", str(AZURE_VISION_MONTHLY_LIMIT)),
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("google_vision_usage_month", month),
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("google_vision_usage_count", str(GOOGLE_VISION_MONTHLY_LIMIT)),
+    )
+    conn.commit()
+
+    env = {
+        "AZURE_VISION_ENDPOINT": "https://test.cognitiveservices.azure.com",
+        "AZURE_VISION_API_KEY": "azure-key-1",
+        "GOOGLE_VISION_API_KEY": "fake_google_key",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        with patch("requests.get") as mock_get, \
+             patch("requests.post") as mock_post, \
+             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
+
+            mock_client = MagicMock()
+            mock_client_cls.return_value = mock_client
+
+            matched_kw, images_b64, rationale = analyze_post_images_with_vision(
+                conn,
+                ["http://example.com/img.jpg"],
+                ["plant"],
+            )
+
+            assert matched_kw is None
+            assert images_b64 == []
+            assert rationale is None
+            mock_get.assert_not_called()
+            mock_post.assert_not_called()
+            mock_client.label_detection.assert_not_called()
+            mock_client.object_localization.assert_not_called()
+    conn.close()
+
+
+def test_vision_cache_works_when_both_quotas_exceeded(tmp_path):
+    from unittest.mock import patch, MagicMock
+    from scraper import scraper as scr
+    import os
+
+    scr.DB_PATH = str(tmp_path / "cache_quota.db")
+    conn = scr.init_db()
+
+    month = scr._current_vision_month()
+    scr.set_setting(conn, "azure_vision_usage_month", month)
+    scr.set_setting(conn, "azure_vision_usage_count", str(scr.AZURE_VISION_MONTHLY_LIMIT))
+    scr.set_setting(conn, "google_vision_usage_month", month)
+    scr.set_setting(conn, "google_vision_usage_count", str(scr.GOOGLE_VISION_MONTHLY_LIMIT))
+
+    url = "http://example.com/cached.jpg"
+    url_hash = scr.hash_image_url(url)
+    scr.upsert_vision_image_cache(
+        conn, url_hash, url, "plant", "cached match", "cached_b64"
+    )
+
+    env = {
+        "AZURE_VISION_ENDPOINT": "https://test.cognitiveservices.azure.com",
+        "AZURE_VISION_API_KEY": "azure-key-1",
+        "GOOGLE_VISION_API_KEY": "fake_google_key",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        with patch("requests.get") as mock_get, \
+             patch("requests.post") as mock_post, \
+             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
+
+            mock_client = MagicMock()
+            mock_client_cls.return_value = mock_client
+
+            matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(
+                conn, [url], ["plant"]
+            )
+
+            assert matched_kw == "plant"
+            assert rationale == "cached match"
+            assert images_b64 == ["cached_b64"]
+            mock_get.assert_not_called()
+            mock_post.assert_not_called()
+            mock_client.label_detection.assert_not_called()
+            mock_client.object_localization.assert_not_called()
+
+
 def test_vision_usage_monthly_reset(tmp_path):
     import sqlite3
     from scraper.scraper import get_vision_usage, increment_vision_usage
