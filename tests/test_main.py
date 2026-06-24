@@ -389,3 +389,49 @@ def test_status_image_stats(client, auth_cookie):
     assert stats["last_12h"] == 2
     assert stats["last_1h"] == 1
 
+
+def test_status_vision_usage(client, auth_cookie):
+    import sqlite3
+    from scraper import scraper as scr
+    from scraper.scraper import _current_vision_month
+
+    cookies = {"session_token": auth_cookie}
+    month = _current_vision_month()
+
+    conn = sqlite3.connect(TEMP_DB_PATH)
+    cur = conn.cursor()
+    for key in (
+        "azure_vision_usage_month",
+        "azure_vision_usage_count",
+        "google_vision_usage_month",
+        "google_vision_usage_count",
+    ):
+        cur.execute("DELETE FROM settings WHERE key = ?", (key,))
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_month", month),
+    )
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_count", "42"),
+    )
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("google_vision_usage_month", month),
+    )
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("google_vision_usage_count", "7"),
+    )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/api/status", cookies=cookies)
+    assert resp.status_code == 200
+    usage = resp.json()["vision_usage"]
+    assert usage["azure"]["count"] == 42
+    assert usage["azure"]["limit"] == scr.AZURE_VISION_MONTHLY_LIMIT
+    assert usage["azure"]["month"] == month
+    assert usage["google"]["count"] == 7
+    assert usage["google"]["month"] == month
+

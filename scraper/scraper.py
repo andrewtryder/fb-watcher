@@ -464,6 +464,72 @@ def get_parse_stats(conn) -> dict:
 
 IMAGES_PROCESSED_TOTAL_KEY = "images_processed_total"
 
+VISION_USAGE_KEYS = {
+    "azure": ("azure_vision_usage_month", "azure_vision_usage_count"),
+    "google": ("google_vision_usage_month", "google_vision_usage_count"),
+}
+
+AZURE_VISION_MONTHLY_LIMIT = int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"))
+
+
+def _current_vision_month() -> str:
+    return dt.datetime.utcnow().strftime("%Y-%m")
+
+
+def get_vision_usage(conn, provider: str) -> int:
+    month_key, count_key = VISION_USAGE_KEYS[provider]
+    current_month = _current_vision_month()
+    stored_month = get_setting(conn, month_key, "")
+    if stored_month != current_month:
+        return 0
+    try:
+        return int(get_setting(conn, count_key, "0") or "0")
+    except ValueError:
+        return 0
+
+
+def increment_vision_usage(conn, provider: str, count: int = 1) -> None:
+    if count <= 0:
+        return
+    month_key, count_key = VISION_USAGE_KEYS[provider]
+    current_month = _current_vision_month()
+    stored_month = get_setting(conn, month_key, "")
+    if stored_month != current_month:
+        set_setting(conn, month_key, current_month)
+        set_setting(conn, count_key, "0")
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            (count_key, "0"),
+        )
+        cur.execute(
+            """
+            UPDATE settings
+            SET value = CAST(value AS INTEGER) + ?
+            WHERE key = ?
+            """,
+            (count, count_key),
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error incrementing {count_key}: {e}")
+
+
+def get_vision_usage_stats(conn) -> dict:
+    current_month = _current_vision_month()
+    return {
+        "azure": {
+            "count": get_vision_usage(conn, "azure"),
+            "limit": AZURE_VISION_MONTHLY_LIMIT,
+            "month": current_month,
+        },
+        "google": {
+            "count": get_vision_usage(conn, "google"),
+            "month": current_month,
+        },
+    }
+
 
 def increment_images_processed_total(conn, count: int = 1) -> None:
     if count <= 0:
@@ -616,6 +682,185 @@ def upsert_vision_image_cache(
         conn.commit()
     except sqlite3.Error as e:
         log(f"[db] Error upserting vision image cache: {e}")
+
+
+def _azure_vision_configured() -> bool:
+    return bool(
+        os.environ.get("AZURE_VISION_ENDPOINT", "").strip()
+        and os.environ.get("AZURE_VISION_API_KEY", "").strip()
+    )
+
+
+def _google_vision_configured() -> bool:
+    return bool(
+        os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
+        or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON")
+        or os.environ.get("GOOGLE_VISION_API_KEY")
+    )
+
+
+def _get_google_vision_client():
+    from google.cloud import vision
+    from google.api_core.client_options import ClientOptions
+
+    creds_json = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON")
+    if creds_json and not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+        temp_creds_path = "/tmp/google_creds.json"
+        with open(temp_creds_path, "w", encoding="utf-8") as f:
+            f.write(creds_json)
+        os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = temp_creds_path
+        log(f"[vision] Wrote temporary Google credentials file to {temp_creds_path}")
+
+    api_key = os.environ.get("GOOGLE_VISION_API_KEY")
+    if api_key:
+        client_options = ClientOptions(api_key=api_key)
+        return vision.ImageAnnotatorClient(client_options=client_options)
+    return vision.ImageAnnotatorClient()
+
+
+def _parse_azure_vision_response(data: dict) -> tuple[list[str], list[str]]:
+    labels: list[str] = []
+    objects: list[str] = []
+    tags_result = data.get("tagsResult") or {}
+    for tag in tags_result.get("values") or []:
+        name = tag.get("name")
+        if name:
+            labels.append(name)
+    objects_result = data.get("objectsResult") or {}
+    for obj in objects_result.get("values") or []:
+        for tag in obj.get("tags") or []:
+            name = tag.get("name")
+            if name:
+                objects.append(name)
+    return labels, objects
+
+
+def _match_from_labels_and_objects(
+    labels: list[str],
+    objects: list[str],
+    keywords: list[str],
+    provider_name: str,
+) -> tuple[str | None, str | None]:
+    found_kw = find_matching_keyword_in_labels(labels, keywords)
+    if found_kw:
+        tag_str = ", ".join(labels)
+        return found_kw, (
+            f"{provider_name} matched keyword '{found_kw}' from detected tags: {tag_str}"
+        )
+    found_kw = find_matching_keyword_in_labels(objects, keywords)
+    if found_kw:
+        all_tags = list(dict.fromkeys(labels + objects))
+        tag_str = ", ".join(all_tags)
+        return found_kw, (
+            f"{provider_name} matched keyword '{found_kw}' from detected tags: {tag_str}"
+        )
+    return None, None
+
+
+def _analyze_image_bytes_with_azure(
+    image_bytes: bytes,
+    keywords: list[str],
+    conn,
+) -> tuple[str | None, str | None, int]:
+    import requests
+
+    endpoint = os.environ.get("AZURE_VISION_ENDPOINT", "").strip().rstrip("/")
+    api_version = os.environ.get("AZURE_VISION_API_VERSION", "2024-02-01").strip()
+    primary_key = os.environ.get("AZURE_VISION_API_KEY", "").strip()
+    secondary_key = os.environ.get("AZURE_VISION_API_KEY_SECONDARY", "").strip()
+
+    url = (
+        f"{endpoint}/computervision/imageanalysis:analyze"
+        f"?api-version={api_version}&features=tags,objects"
+    )
+    keys_to_try = [k for k in (primary_key, secondary_key) if k]
+
+    last_error = None
+    for key_idx, api_key in enumerate(keys_to_try):
+        try:
+            resp = requests.post(
+                url,
+                headers={
+                    "Ocp-Apim-Subscription-Key": api_key,
+                    "Content-Type": "application/octet-stream",
+                },
+                data=image_bytes,
+                timeout=30,
+            )
+            if resp.status_code in (401, 403, 429) and key_idx + 1 < len(keys_to_try):
+                log(f"[vision] Azure returned {resp.status_code}, retrying with secondary key...")
+                continue
+            if resp.status_code != 200:
+                last_error = f"status {resp.status_code}: {resp.text[:200]}"
+                log(f"[vision] Azure analyze failed ({last_error})")
+                return None, None, 0
+
+            labels, objects = _parse_azure_vision_response(resp.json())
+            log(f"[vision] Azure detected labels: {labels}")
+            log(f"[vision] Azure detected objects: {objects}")
+            increment_vision_usage(conn, "azure", 1)
+            matched_kw, rationale = _match_from_labels_and_objects(
+                labels, objects, keywords, "Azure Vision"
+            )
+            return matched_kw, rationale, 1
+        except Exception as e:
+            last_error = str(e)
+            if key_idx + 1 < len(keys_to_try):
+                log(f"[vision] Azure error ({e}), retrying with secondary key...")
+                continue
+            log(f"[vision] Azure analyze error: {e}")
+
+    if last_error:
+        log(f"[vision] Azure analyze failed: {last_error}")
+    return None, None, 0
+
+
+def _analyze_image_bytes_with_google(
+    image_bytes: bytes,
+    keywords: list[str],
+    conn,
+    client,
+) -> tuple[str | None, str | None, int]:
+    from google.cloud import vision
+
+    api_calls = 0
+    labels: list[str] = []
+    objects: list[str] = []
+
+    image = vision.Image(content=image_bytes)
+
+    log("[vision] Calling Google label detection...")
+    label_response = client.label_detection(image=image, max_results=20)
+    api_calls += 1
+    increment_vision_usage(conn, "google", 1)
+    labels = [
+        label.description
+        for label in label_response.label_annotations
+        if label.description
+    ]
+    log(f"[vision] Google detected labels: {labels}")
+
+    matched_kw, rationale = _match_from_labels_and_objects(
+        labels, [], keywords, "Google Vision"
+    )
+    if matched_kw:
+        return matched_kw, rationale, api_calls
+
+    log("[vision] Calling Google object localization...")
+    object_response = client.object_localization(image=image, max_results=20)
+    api_calls += 1
+    increment_vision_usage(conn, "google", 1)
+    objects = [
+        obj.name
+        for obj in object_response.localized_object_annotations
+        if obj.name
+    ]
+    log(f"[vision] Google detected objects: {objects}")
+
+    matched_kw, rationale = _match_from_labels_and_objects(
+        labels, objects, keywords, "Google Vision"
+    )
+    return matched_kw, rationale, api_calls
 
 
 # --------------------------------------------------------------------
@@ -865,45 +1110,28 @@ def analyze_post_images_with_vision(
     keywords: list[str],
 ) -> tuple[str | None, list[str], str | None]:
     """
-    Downloads and analyzes up to 5 images with Google Cloud Vision API.
-    Returns (matched_keyword, all_downloaded_images_b64, match_rationale) when a keyword matched,
-    or (None, all_downloaded_images_b64, None) when no match.
+    Downloads and analyzes up to 5 images. Uses Azure Vision when configured and
+    under the monthly quota; falls back to Google Cloud Vision otherwise.
+    Returns (matched_keyword, all_downloaded_images_b64, match_rationale) when a
+    keyword matched, or (None, all_downloaded_images_b64, None) when no match.
     """
     if not keywords or not image_urls:
         return None, [], None
 
-    # Check if Google Vision credentials are configured
-    has_creds = (
-        os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or
-        os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON") or
-        os.environ.get("GOOGLE_VISION_API_KEY")
-    )
-    if not has_creds:
-        log("[vision] Credentials/API key not configured. Skipping image analysis.")
+    azure_ok = _azure_vision_configured()
+    google_ok = _google_vision_configured()
+    if not azure_ok and not google_ok:
+        log("[vision] No vision provider configured. Skipping image analysis.")
         return None, [], None
 
-    try:
-        from google.cloud import vision
-        from google.api_core.client_options import ClientOptions
-        
-        # Support writing GOOGLE_APPLICATION_CREDENTIALS_JSON on the fly
-        creds_json = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON")
-        if creds_json and not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
-            temp_creds_path = "/tmp/google_creds.json"
-            with open(temp_creds_path, "w", encoding="utf-8") as f:
-                f.write(creds_json)
-            os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = temp_creds_path
-            log(f"[vision] Wrote temporary Google credentials file to {temp_creds_path}")
-
-        api_key = os.environ.get("GOOGLE_VISION_API_KEY")
-        if api_key:
-            client_options = ClientOptions(api_key=api_key)
-            client = vision.ImageAnnotatorClient(client_options=client_options)
-        else:
-            client = vision.ImageAnnotatorClient()
-    except Exception as e:
-        log(f"[vision] Failed to initialize Google Vision client: {e}")
-        return None, [], None
+    google_client = None
+    if google_ok:
+        try:
+            google_client = _get_google_vision_client()
+        except Exception as e:
+            log(f"[vision] Failed to initialize Google Vision client: {e}")
+            if not azure_ok:
+                return None, [], None
 
     import requests
 
@@ -913,6 +1141,7 @@ def analyze_post_images_with_vision(
     match_rationale = None
     fresh_count = 0
     cache_hit_count = 0
+    azure_quota_logged = False
 
     for idx, img_url in enumerate(image_urls[:max_images]):
         url_hash = hash_image_url(img_url)
@@ -941,42 +1170,44 @@ def analyze_post_images_with_vision(
             image_bytes = resp.content
             img_b64 = base64.b64encode(image_bytes).decode("utf-8")
             all_images_b64.append(img_b64)
-            image = vision.Image(content=image_bytes)
 
             image_matched_kw = None
             image_match_rationale = None
 
-            # 1. Label Detection
-            log("[vision] Calling label detection...")
-            label_response = client.label_detection(image=image, max_results=20)
-            labels = [label.description for label in label_response.label_annotations if label.description]
-            log(f"[vision] Detected labels: {labels}")
-
-            found_kw = find_matching_keyword_in_labels(labels, keywords)
-            if found_kw:
-                image_matched_kw = found_kw
-                image_match_rationale = (
-                    f"Vision API matched keyword '{found_kw}' from detected tags: {', '.join(labels)}"
+            used_azure = False
+            azure_succeeded = False
+            if azure_ok and get_vision_usage(conn, "azure") < AZURE_VISION_MONTHLY_LIMIT:
+                log("[vision] Using Azure for image analysis...")
+                found_kw, rationale, api_calls = _analyze_image_bytes_with_azure(
+                    image_bytes, keywords, conn
                 )
-                matched_kw = found_kw
-                match_rationale = image_match_rationale
-
-            # 2. Object Localization (Object Detection)
-            if not image_matched_kw:
-                log("[vision] Calling object localization...")
-                object_response = client.object_localization(image=image, max_results=20)
-                objects = [obj.name for obj in object_response.localized_object_annotations if obj.name]
-                log(f"[vision] Detected objects: {objects}")
-
-                found_kw = find_matching_keyword_in_labels(objects, keywords)
+                used_azure = True
+                azure_succeeded = api_calls > 0
                 if found_kw:
                     image_matched_kw = found_kw
-                    all_tags = list(dict.fromkeys(labels + objects))
-                    image_match_rationale = (
-                        f"Vision API matched keyword '{found_kw}' from detected tags: {', '.join(all_tags)}"
-                    )
+                    image_match_rationale = rationale
                     matched_kw = found_kw
-                    match_rationale = image_match_rationale
+                    match_rationale = rationale
+                elif azure_succeeded:
+                    pass
+            elif azure_ok and not azure_quota_logged:
+                log(
+                    f"[vision] Azure monthly quota reached "
+                    f"({AZURE_VISION_MONTHLY_LIMIT}), using Google fallback..."
+                )
+                azure_quota_logged = True
+
+            if not image_matched_kw and not azure_succeeded and google_client:
+                if not used_azure:
+                    log("[vision] Using Google for image analysis...")
+                found_kw, rationale, _ = _analyze_image_bytes_with_google(
+                    image_bytes, keywords, conn, google_client
+                )
+                if found_kw:
+                    image_matched_kw = found_kw
+                    image_match_rationale = rationale
+                    matched_kw = found_kw
+                    match_rationale = rationale
 
             record_vision_image_event(conn, url_hash, img_url, cache_hit=False)
             upsert_vision_image_cache(
@@ -2672,9 +2903,9 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 log("[scrape]   SKIP: final signature already seen in this cycle")
                 continue
 
-            # If we didn't match via text, and we have images, run Google Vision API
+            # If we didn't match via text, and we have images, run vision analysis
             if not matched_keyword and image_urls:
-                log(f"[scrape] No text match. Running Google Vision API on {len(image_urls)} images...")
+                log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
                 vision_keyword, alert_images_b64, match_rationale = analyze_post_images_with_vision(
                     conn, image_urls, db_keywords
                 )

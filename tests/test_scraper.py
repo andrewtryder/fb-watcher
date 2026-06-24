@@ -102,28 +102,31 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
     scr.DB_PATH = str(tmp_path / "test.db")
     conn = scr.init_db()
 
-    # Set env vars to bypass credentials check
-    with patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "fake_api_key"}):
-        # Mock requests.get and vision client
+    env = {
+        "GOOGLE_VISION_API_KEY": "fake_api_key",
+        "AZURE_VISION_ENDPOINT": "",
+        "AZURE_VISION_API_KEY": "",
+    }
+    with patch.dict(os.environ, env, clear=False):
         with patch("requests.get") as mock_get, \
              patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
 
-            # Mock requests response
             mock_resp = MagicMock()
             mock_resp.status_code = 200
             mock_resp.content = b"fake_image_bytes"
             mock_get.return_value = mock_resp
 
-            # Mock Vision client and response
             mock_client = MagicMock()
             mock_client_cls.return_value = mock_client
 
-            # Setup labels response
             mock_label_ann = MagicMock()
             mock_label_ann.description = "We found a Houseplant"
             mock_label_resp = MagicMock()
             mock_label_resp.label_annotations = [mock_label_ann]
             mock_client.label_detection.return_value = mock_label_resp
+            mock_client.object_localization.return_value = MagicMock(
+                localized_object_annotations=[]
+            )
 
             url = "http://example.com/img.jpg"
             matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(
@@ -133,7 +136,7 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
             assert matched_kw == "plant"
             assert len(images_b64) == 1
             assert images_b64[0] is not None
-            assert "Vision API matched keyword 'plant'" in rationale
+            assert "Google Vision matched keyword 'plant'" in rationale
             mock_client.label_detection.assert_called_once()
 
             mock_client.label_detection.reset_mock()
@@ -162,6 +165,160 @@ def test_record_vision_image_event_increments_stats(tmp_path):
     stats = scr.get_image_stats(conn)
     assert stats["total"] == 2
     assert stats["last_1h"] == 2
+
+
+def test_azure_vision_analyze_mock(tmp_path):
+    import sqlite3
+    from unittest.mock import patch, MagicMock
+    from scraper.scraper import (
+        analyze_post_images_with_vision,
+        _parse_azure_vision_response,
+    )
+    import os
+
+    parsed = _parse_azure_vision_response({
+        "tagsResult": {"values": [{"name": "Houseplant"}]},
+        "objectsResult": {"values": [{"tags": [{"name": "potted plant"}]}]},
+    })
+    assert parsed[0] == ["Houseplant"]
+    assert parsed[1] == ["potted plant"]
+
+    db_file = tmp_path / "azure_vision.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    conn.commit()
+
+    azure_response = {
+        "tagsResult": {"values": [{"name": "Houseplant"}]},
+        "objectsResult": {"values": []},
+    }
+    mock_post_resp = MagicMock()
+    mock_post_resp.status_code = 200
+    mock_post_resp.json.return_value = azure_response
+
+    env = {
+        "AZURE_VISION_ENDPOINT": "https://test.cognitiveservices.azure.com",
+        "AZURE_VISION_API_KEY": "azure-key-1",
+        "GOOGLE_VISION_API_KEY": "",
+        "GOOGLE_APPLICATION_CREDENTIALS": "",
+        "GOOGLE_APPLICATION_CREDENTIALS_JSON": "",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        with patch("requests.get") as mock_get, \
+             patch("requests.post", return_value=mock_post_resp) as mock_post:
+            mock_get_resp = MagicMock()
+            mock_get_resp.status_code = 200
+            mock_get_resp.content = b"fake_image_bytes"
+            mock_get.return_value = mock_get_resp
+
+            matched_kw, images_b64, rationale = analyze_post_images_with_vision(
+                conn,
+                ["http://example.com/img.jpg"],
+                ["plant"],
+            )
+
+            assert matched_kw == "plant"
+            assert len(images_b64) == 1
+            assert "Azure Vision matched keyword 'plant'" in rationale
+            mock_post.assert_called_once()
+
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT value FROM settings WHERE key = 'azure_vision_usage_count'"
+            )
+            row = cur.fetchone()
+            assert row is not None
+            assert int(row[0]) == 1
+    conn.close()
+
+
+def test_vision_falls_back_to_google_when_azure_quota_exceeded(tmp_path):
+    import sqlite3
+    from unittest.mock import patch, MagicMock
+    from scraper.scraper import analyze_post_images_with_vision, AZURE_VISION_MONTHLY_LIMIT
+    import os
+
+    db_file = tmp_path / "quota_test.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    from scraper.scraper import _current_vision_month
+    month = _current_vision_month()
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_month", month),
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_count", str(AZURE_VISION_MONTHLY_LIMIT)),
+    )
+    conn.commit()
+
+    env = {
+        "AZURE_VISION_ENDPOINT": "https://test.cognitiveservices.azure.com",
+        "AZURE_VISION_API_KEY": "azure-key-1",
+        "GOOGLE_VISION_API_KEY": "fake_google_key",
+    }
+    with patch.dict(os.environ, env, clear=False):
+        with patch("requests.get") as mock_get, \
+             patch("requests.post") as mock_post, \
+             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
+
+            mock_get_resp = MagicMock()
+            mock_get_resp.status_code = 200
+            mock_get_resp.content = b"fake_image_bytes"
+            mock_get.return_value = mock_get_resp
+
+            mock_client = MagicMock()
+            mock_client_cls.return_value = mock_client
+            mock_label_ann = MagicMock()
+            mock_label_ann.description = "Houseplant"
+            mock_client.label_detection.return_value = MagicMock(
+                label_annotations=[mock_label_ann]
+            )
+            mock_client.object_localization.return_value = MagicMock(
+                localized_object_annotations=[]
+            )
+
+            matched_kw, _, rationale = analyze_post_images_with_vision(
+                conn,
+                ["http://example.com/img.jpg"],
+                ["plant"],
+            )
+
+            assert matched_kw == "plant"
+            assert "Google Vision matched keyword 'plant'" in rationale
+            mock_post.assert_not_called()
+    conn.close()
+
+
+def test_vision_usage_monthly_reset(tmp_path):
+    import sqlite3
+    from scraper.scraper import get_vision_usage, increment_vision_usage
+
+    db_file = tmp_path / "usage_reset.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_month", "2020-01"),
+    )
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_usage_count", "999"),
+    )
+    conn.commit()
+
+    assert get_vision_usage(conn, "azure") == 0
+
+    increment_vision_usage(conn, "azure", 3)
+    assert get_vision_usage(conn, "azure") == 3
+    conn.close()
 
 
 def test_capture_element_screenshot_base64_resize():

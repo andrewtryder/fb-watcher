@@ -352,6 +352,16 @@
                         <div id="images_1h" class="mt-1 text-headline-sm font-headline-sm font-semibold text-on-surface font-mono">0</div>
                     </div>
                 </div>
+                <div id="vision_usage_bar" class="grid grid-cols-2 gap-3 mb-stack-md">
+                    <div class="rounded-lg border border-outline bg-surface-container px-4 py-3">
+                        <div class="text-label-md font-label-md text-on-surface-variant uppercase tracking-wider text-[10px]">Azure Vision (this month)</div>
+                        <div id="azure_vision_usage" class="mt-1 text-headline-sm font-headline-sm font-semibold text-on-surface font-mono">0 / 5000</div>
+                    </div>
+                    <div class="rounded-lg border border-outline bg-surface-container px-4 py-3">
+                        <div class="text-label-md font-label-md text-on-surface-variant uppercase tracking-wider text-[10px]">Google Vision (this month)</div>
+                        <div id="google_vision_usage" class="mt-1 text-headline-sm font-headline-sm font-semibold text-on-surface font-mono">0</div>
+                    </div>
+                </div>
                 <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mb-stack-md">Diagnostics Terminal</h3>
                 <div class="flex-1 flex flex-col rounded-lg border border-outline bg-surface-container-lowest overflow-hidden">
                     <div class="flex justify-between items-center px-4 py-3 bg-surface border-b border-outline">
@@ -511,6 +521,16 @@
                 document.getElementById('images_24h').textContent = data.image_stats.last_24h ?? 0;
                 document.getElementById('images_12h').textContent = data.image_stats.last_12h ?? 0;
                 document.getElementById('images_1h').textContent = data.image_stats.last_1h ?? 0;
+            }
+
+            if (data.vision_usage) {
+                const azure = data.vision_usage.azure || {};
+                const google = data.vision_usage.google || {};
+                const azureLimit = azure.limit ?? 5000;
+                document.getElementById('azure_vision_usage').textContent =
+                    `${azure.count ?? 0} / ${azureLimit}`;
+                document.getElementById('google_vision_usage').textContent =
+                    String(google.count ?? 0);
             }
 
             // Terminal
