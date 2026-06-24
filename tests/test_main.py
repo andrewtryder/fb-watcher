@@ -346,3 +346,46 @@ def test_status_parse_stats(client, auth_cookie):
     assert stats["last_12h"] == 2
     assert stats["last_1h"] == 1
 
+
+def test_status_image_stats(client, auth_cookie):
+    import sqlite3
+    from datetime import datetime, timedelta
+
+    cookies = {"session_token": auth_cookie}
+    now = datetime.utcnow()
+    timestamps = {
+        "recent": (now - timedelta(minutes=30)).isoformat() + "+00:00",
+        "within_12h": (now - timedelta(hours=6)).isoformat() + "+00:00",
+        "within_24h": (now - timedelta(hours=20)).isoformat() + "+00:00",
+        "old": (now - timedelta(days=2)).isoformat() + "+00:00",
+    }
+
+    conn = sqlite3.connect(TEMP_DB_PATH)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM vision_image_events")
+    cur.execute("DELETE FROM settings WHERE key = 'images_processed_total'")
+    conn.commit()
+
+    for idx, created_at in enumerate(timestamps.values()):
+        cur.execute(
+            """
+            INSERT INTO vision_image_events (processed_at, image_url_hash, image_url, cache_hit)
+            VALUES (?, ?, ?, ?)
+            """,
+            (created_at, f"hash{idx}", f"http://example.com/{idx}.jpg", 0),
+        )
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("images_processed_total", "10"),
+    )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/api/status", cookies=cookies)
+    assert resp.status_code == 200
+    stats = resp.json()["image_stats"]
+    assert stats["total"] == 10
+    assert stats["last_24h"] == 3
+    assert stats["last_12h"] == 2
+    assert stats["last_1h"] == 1
+

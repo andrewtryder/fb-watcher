@@ -94,44 +94,74 @@ def test_find_matching_keyword_in_labels():
     assert find_matching_keyword_in_labels([], keywords) is None
 
 
-def test_analyze_post_images_with_vision_mock():
+def test_analyze_post_images_with_vision_mock(tmp_path):
     from unittest.mock import patch, MagicMock
-    from scraper.scraper import analyze_post_images_with_vision
+    from scraper import scraper as scr
     import os
-    
+
+    scr.DB_PATH = str(tmp_path / "test.db")
+    conn = scr.init_db()
+
     # Set env vars to bypass credentials check
     with patch.dict(os.environ, {"GOOGLE_VISION_API_KEY": "fake_api_key"}):
         # Mock requests.get and vision client
         with patch("requests.get") as mock_get, \
              patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
-            
+
             # Mock requests response
             mock_resp = MagicMock()
             mock_resp.status_code = 200
             mock_resp.content = b"fake_image_bytes"
             mock_get.return_value = mock_resp
-            
+
             # Mock Vision client and response
             mock_client = MagicMock()
             mock_client_cls.return_value = mock_client
-            
+
             # Setup labels response
             mock_label_ann = MagicMock()
             mock_label_ann.description = "We found a Houseplant"
             mock_label_resp = MagicMock()
             mock_label_resp.label_annotations = [mock_label_ann]
             mock_client.label_detection.return_value = mock_label_resp
-            
-            # Run image analysis
-            matched_kw, images_b64, rationale = analyze_post_images_with_vision(
-                ["http://example.com/img.jpg"],
-                ["plant"]
+
+            url = "http://example.com/img.jpg"
+            matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(
+                conn, [url], ["plant"]
             )
-            
+
             assert matched_kw == "plant"
             assert len(images_b64) == 1
             assert images_b64[0] is not None
             assert "Vision API matched keyword 'plant'" in rationale
+            mock_client.label_detection.assert_called_once()
+
+            mock_client.label_detection.reset_mock()
+            mock_get.reset_mock()
+
+            matched_kw2, images_b642, rationale2 = scr.analyze_post_images_with_vision(
+                conn, [url], ["plant"]
+            )
+
+            assert matched_kw2 == "plant"
+            assert len(images_b642) == 1
+            assert rationale2 is not None
+            mock_client.label_detection.assert_not_called()
+            mock_get.assert_not_called()
+
+
+def test_record_vision_image_event_increments_stats(tmp_path):
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "test.db")
+    conn = scr.init_db()
+
+    scr.record_vision_image_event(conn, "abc123", "http://example.com/a.jpg", cache_hit=False)
+    scr.record_vision_image_event(conn, "def456", "http://example.com/b.jpg", cache_hit=True)
+
+    stats = scr.get_image_stats(conn)
+    assert stats["total"] == 2
+    assert stats["last_1h"] == 2
 
 
 def test_capture_element_screenshot_base64_resize():
