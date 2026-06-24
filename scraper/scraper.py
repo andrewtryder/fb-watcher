@@ -355,6 +355,81 @@ def set_setting(conn, key: str, value: str):
         log(f"[db] Error saving setting {key}: {e}")
 
 
+PARSED_POSTS_TOTAL_KEY = "parsed_posts_total"
+
+
+def increment_parsed_posts_total(conn, count: int = 1) -> None:
+    if count <= 0:
+        return
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
+            (PARSED_POSTS_TOTAL_KEY, "0"),
+        )
+        cur.execute(
+            """
+            UPDATE settings
+            SET value = CAST(value AS INTEGER) + ?
+            WHERE key = ?
+            """,
+            (count, PARSED_POSTS_TOTAL_KEY),
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error incrementing {PARSED_POSTS_TOTAL_KEY}: {e}")
+
+
+def get_parse_stats(conn) -> dict:
+    cur = conn.cursor()
+    total_raw = get_setting(conn, PARSED_POSTS_TOTAL_KEY, "")
+    if not total_raw:
+        cur.execute("SELECT COUNT(*) FROM posts")
+        total = cur.fetchone()[0]
+        set_setting(conn, PARSED_POSTS_TOTAL_KEY, str(total))
+    else:
+        try:
+            total = int(total_raw)
+        except ValueError:
+            cur.execute("SELECT COUNT(*) FROM posts")
+            total = cur.fetchone()[0]
+            set_setting(conn, PARSED_POSTS_TOTAL_KEY, str(total))
+
+    now = dt.datetime.utcnow()
+    cutoffs = {
+        "last_24h": (now - dt.timedelta(hours=24)).isoformat() + "+00:00",
+        "last_12h": (now - dt.timedelta(hours=12)).isoformat() + "+00:00",
+        "last_1h": (now - dt.timedelta(hours=1)).isoformat() + "+00:00",
+    }
+
+    try:
+        cur.execute(
+            """
+            SELECT
+                SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last_24h,
+                SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last_12h,
+                SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END) AS last_1h
+            FROM posts
+            """,
+            (cutoffs["last_24h"], cutoffs["last_12h"], cutoffs["last_1h"]),
+        )
+        row = cur.fetchone()
+        return {
+            "total": total,
+            "last_24h": int(row[0] or 0),
+            "last_12h": int(row[1] or 0),
+            "last_1h": int(row[2] or 0),
+        }
+    except sqlite3.Error as e:
+        log(f"[db] Error fetching parse stats: {e}")
+        return {
+            "total": total,
+            "last_24h": 0,
+            "last_12h": 0,
+            "last_1h": 0,
+        }
+
+
 # --------------------------------------------------------------------
 # Alerting and Keyword Matching Helpers
 # --------------------------------------------------------------------
@@ -1696,6 +1771,7 @@ def save_posts(conn, posts, db_keywords, group_name: str):
                 ),
             )
             inserted += 1
+            increment_parsed_posts_total(conn)
 
             if url:
                 existing_url_group_pairs.add(url_group_key)

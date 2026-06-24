@@ -211,6 +211,7 @@ def get_status(db: sqlite3.Connection = Depends(get_db)):
         pass
 
     sys_metrics = get_system_metrics()
+    parse_stats = scr.get_parse_stats(db)
 
     return {
         "status": "active",
@@ -222,7 +223,8 @@ def get_status(db: sqlite3.Connection = Depends(get_db)):
         "log_buffer": scr.LOG_BUFFER,
         "last_run": scr.LAST_RUN,
         "session_status": scr.SESSION_STATUS,
-        "system_metrics": sys_metrics
+        "system_metrics": sys_metrics,
+        "parse_stats": parse_stats,
     }
 
 @app.get("/api/groups", dependencies=[Depends(verify_api_auth)])

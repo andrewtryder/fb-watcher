@@ -303,3 +303,46 @@ def test_bulk_delete_empty_ids(client, auth_cookie):
     assert resp.status_code == 200
     assert resp.json()["deleted"] == 0
 
+
+def test_status_parse_stats(client, auth_cookie):
+    import sqlite3
+    from datetime import datetime, timedelta
+
+    cookies = {"session_token": auth_cookie}
+    now = datetime.utcnow()
+    timestamps = {
+        "recent": (now - timedelta(minutes=30)).isoformat() + "+00:00",
+        "within_12h": (now - timedelta(hours=6)).isoformat() + "+00:00",
+        "within_24h": (now - timedelta(hours=20)).isoformat() + "+00:00",
+        "old": (now - timedelta(days=2)).isoformat() + "+00:00",
+    }
+
+    conn = sqlite3.connect(TEMP_DB_PATH)
+    cur = conn.cursor()
+    cur.execute("DELETE FROM posts")
+    cur.execute("DELETE FROM settings WHERE key = 'parsed_posts_total'")
+    conn.commit()
+
+    for created_at in timestamps.values():
+        cur.execute(
+            """
+            INSERT INTO posts (created_at, author, body, url, matched_keyword, alert_sent)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (created_at, "Author", "Body", f"https://www.facebook.com/groups/1/permalink/{created_at}/", None, 0),
+        )
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("parsed_posts_total", "10"),
+    )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/api/status", cookies=cookies)
+    assert resp.status_code == 200
+    stats = resp.json()["parse_stats"]
+    assert stats["total"] == 10
+    assert stats["last_24h"] == 3
+    assert stats["last_12h"] == 2
+    assert stats["last_1h"] == 1
+
