@@ -54,16 +54,12 @@ else:
     TARGET_URLS = []
 
 # Persistent Chrome profile directory
-CHROME_PROFILE_PATH = os.getenv("CHROME_PROFILE_PATH", os.getenv("FIREFOX_PROFILE_PATH", "/app/chrome-profile"))
+CHROME_PROFILE_PATH = os.getenv(
+    "CHROME_PROFILE_PATH", os.getenv("FIREFOX_PROFILE_PATH", "/app/chrome-profile")
+).strip("'\"")
 
+from scraper.fb_config import FACEBOOK_MOBILE_URL, MOBILE_USER_AGENT, get_chrome_major_version
 
-# Mobile UA – can be overridden via MOBILE_USER_AGENT env if you want
-MOBILE_USER_AGENT = os.getenv(
-    "MOBILE_USER_AGENT",
-    "Mozilla/5.0 (Linux; Android 14; Pixel 7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/129.0.0.0 Mobile Safari/537.36",
-)
 
 # Initialize Honeybadger
 honeybadger_key = os.getenv("HONEYBADGER_API_KEY")
@@ -78,7 +74,52 @@ KEYWORDS = [
     if k.strip()
 ]
 
-DB_PATH = os.getenv("DB_PATH", "data/posts.db")
+DB_PATH = os.getenv("DB_PATH", "data/posts.db").strip("'\"")
+
+
+def _default_cookies_json_path() -> str:
+    parent_dir = os.path.dirname(os.path.abspath(CHROME_PROFILE_PATH)) if CHROME_PROFILE_PATH else "."
+    return os.path.join(parent_dir, "cookies.json")
+
+
+COOKIES_JSON_PATH = os.getenv("COOKIES_JSON_PATH", "").strip("'\"")
+if not COOKIES_JSON_PATH:
+    COOKIES_JSON_PATH = _default_cookies_json_path()
+
+LOGIN_DEBUG_DIR = os.getenv("LOGIN_DEBUG_DIR", "").strip("'\"")
+if not LOGIN_DEBUG_DIR:
+    LOGIN_DEBUG_DIR = "/data/debug/login" if os.getenv("FLY_APP_NAME") else "data/debug/login"
+
+
+def _warn_relative_paths_on_fly() -> None:
+    if not os.getenv("FLY_APP_NAME"):
+        return
+    for name, path in (
+        ("DB_PATH", DB_PATH),
+        ("CHROME_PROFILE_PATH", CHROME_PROFILE_PATH),
+        ("COOKIES_JSON_PATH", COOKIES_JSON_PATH),
+        ("LOGIN_DEBUG_DIR", LOGIN_DEBUG_DIR),
+    ):
+        if path and not os.path.isabs(path):
+            print(
+                f"[config] WARNING: {name}={path!r} is relative on Fly; "
+                "data may not persist across restarts. "
+                "Run: fly secrets set DB_PATH=/data/posts.db "
+                "CHROME_PROFILE_PATH=/data/chrome-profile "
+                "COOKIES_JSON_PATH=/data/cookies.json",
+                flush=True,
+            )
+
+
+_warn_relative_paths_on_fly()
+
+if os.getenv("FLY_APP_NAME") and not os.path.isabs(DB_PATH):
+    print(
+        f"[db] WARNING: DB_PATH={DB_PATH!r} is relative on Fly; "
+        "keywords/groups will reset on restart. "
+        "Run: fly secrets set DB_PATH=/data/posts.db",
+        flush=True,
+    )
 
 # Support both old and new env variable names for intervals
 MIN_INTERVAL_SECONDS = int(
@@ -1607,29 +1648,6 @@ def get_permalink_via_copy_link(driver, author: str, timeout: int = 10):
 # Selenium driver bootstrap
 # --------------------------------------------------------------------
 
-def get_chrome_major_version() -> int | None:
-    try:
-        # Check macOS path
-        macos_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-        if os.path.exists(macos_path):
-            cmd = [macos_path, "--version"]
-            out = subprocess.check_output(cmd).decode("utf-8").strip()
-            m = re.search(r"Google Chrome (\d+)", out)
-            if m:
-                return int(m.group(1))
-        # Check standard Linux paths
-        for binary in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]:
-            try:
-                out = subprocess.check_output([binary, "--version"]).decode("utf-8").strip()
-                m = re.search(r"(\d+)\.\d+\.\d+", out)
-                if m:
-                    return int(m.group(1))
-            except Exception:
-                continue
-    except Exception:
-        pass
-    return None
-
 def cleanup_chrome_profile_locks():
     """
     Remove stale lock files/symlinks from the Chrome user data directory.
@@ -1752,35 +1770,7 @@ def ensure_driver(current_driver, max_attempts: int = 5, delay_seconds: int = 4)
 
             log(f"[driver] Connected, session id={driver.session_id}")
 
-            # Ingest cookies from cookies.json if present
-            parent_dir = os.path.dirname(os.path.abspath(CHROME_PROFILE_PATH)) if CHROME_PROFILE_PATH else "."
-            cookies_json_path = os.path.join(parent_dir, "cookies.json")
-            if os.path.exists(cookies_json_path):
-                log(f"[driver] Found cookies.json at {cookies_json_path}. Injecting cookies...")
-                try:
-                    # Selenium requires being on the target domain before adding cookies
-                    driver.get("https://m.facebook.com/")
-                    time.sleep(2)
-                    with open(cookies_json_path) as f:
-                        cookies_list = json.load(f)
-                    
-                    for cookie in cookies_list:
-                        cleaned_cookie = {
-                            'name': cookie['name'],
-                            'value': cookie['value'],
-                            'domain': cookie.get('domain', '.facebook.com'),
-                            'path': cookie.get('path', '/'),
-                            'secure': cookie.get('secure', True),
-                        }
-                        if 'expiry' in cookie:
-                            cleaned_cookie['expiry'] = int(cookie['expiry'])
-                        try:
-                            driver.add_cookie(cleaned_cookie)
-                        except Exception as ce:
-                            log(f"[driver]   Failed to add cookie {cookie['name']}: {ce}")
-                    log(f"[driver] Successfully injected {len(cookies_list)} cookies.")
-                except Exception as ex:
-                    log(f"[driver] Failed to inject cookies from json: {ex}")
+            inject_cookies_from_file(driver)
 
             return driver
         except Exception as e:
@@ -2401,6 +2391,99 @@ def dump_screenshot_for_debug(driver, path="/tmp/fb_last_page.png"):
         log(f"[debug] Failed to dump screenshot: {e}")
 
 
+def capture_login_debug(driver, step: str) -> tuple[str, str] | None:
+    """Save timestamped screenshot + DOM under LOGIN_DEBUG_DIR for login troubleshooting."""
+    try:
+        os.makedirs(LOGIN_DEBUG_DIR, exist_ok=True)
+        ts = dt.datetime.utcnow().strftime("%Y%m%dT%H%M%S")
+        png_path = os.path.join(LOGIN_DEBUG_DIR, f"{ts}_{step}.png")
+        html_path = os.path.join(LOGIN_DEBUG_DIR, f"{ts}_{step}.html")
+        dump_screenshot_for_debug(driver, png_path)
+        dump_dom_via_js(driver, html_path)
+        log(f"[login-debug] Saved artifacts for step '{step}': {png_path}, {html_path}")
+        return png_path, html_path
+    except Exception as e:
+        log(f"[login-debug] Failed to capture step '{step}': {e}")
+        return None
+
+
+CHECKPOINT_PHRASES = [
+    "verification code",
+    "enter the code",
+    "sent to your",
+    "confirm your identity",
+    "try another way",
+    "security code",
+    "two-factor",
+    "2-factor",
+    "approve this login",
+]
+
+
+def detect_risk_checkpoint(driver) -> str | None:
+    """Return a human-readable checkpoint reason, or None if not detected."""
+    try:
+        url = driver.current_url.lower()
+        if "checkpoint" in url:
+            return f"SMS_CHECKPOINT: checkpoint URL ({driver.current_url})"
+        page_text = driver.find_element(By.TAG_NAME, "body").text.lower()
+        for phrase in CHECKPOINT_PHRASES:
+            if phrase in page_text:
+                return f"SMS_CHECKPOINT: '{phrase}' found on page"
+    except Exception:
+        pass
+    return None
+
+
+def inject_cookies_from_file(driver) -> int:
+    """Load cookies from COOKIES_JSON_PATH into the current driver session."""
+    if not os.path.exists(COOKIES_JSON_PATH):
+        log(f"[driver] cookies.json not found at {COOKIES_JSON_PATH}")
+        return 0
+
+    log(f"[driver] Found cookies.json at {COOKIES_JSON_PATH}. Injecting cookies...")
+    driver.get(FACEBOOK_MOBILE_URL)
+    time.sleep(2)
+    with open(COOKIES_JSON_PATH) as f:
+        cookies_list = json.load(f)
+
+    injected = 0
+    for cookie in cookies_list:
+        cleaned_cookie = {
+            "name": cookie["name"],
+            "value": cookie["value"],
+            "domain": cookie.get("domain", ".facebook.com"),
+            "path": cookie.get("path", "/"),
+            "secure": cookie.get("secure", True),
+        }
+        if "expiry" in cookie:
+            cleaned_cookie["expiry"] = int(cookie["expiry"])
+        try:
+            driver.add_cookie(cleaned_cookie)
+            injected += 1
+        except Exception as ce:
+            log(f"[driver]   Failed to add cookie {cookie['name']}: {ce}")
+    log(f"[driver] Successfully injected {injected} cookies.")
+    return injected
+
+
+def reinject_cookies_and_refresh(driver, target_url: str | None = None) -> bool:
+    """Re-inject cookies from disk and reload the page before attempting password login."""
+    if inject_cookies_from_file(driver) == 0:
+        return False
+    if target_url:
+        driver.get(target_url)
+    else:
+        driver.refresh()
+    time.sleep(random.uniform(3, 5))
+    is_ok, reason = check_session_status(driver)
+    if is_ok:
+        log("[session] Session restored after cookie re-injection.")
+        return True
+    log(f"[session] Cookie re-injection did not restore session: {reason}")
+    return False
+
+
 def save_cookies_after_login(driver):
     """
     Extract current Facebook cookies from the driver and persist them to
@@ -2409,11 +2492,9 @@ def save_cookies_after_login(driver):
     try:
         cookies = driver.get_cookies()
         fb_cookies = [c for c in cookies if "facebook.com" in c.get("domain", "")]
-        parent_dir = os.path.dirname(os.path.abspath(CHROME_PROFILE_PATH)) if CHROME_PROFILE_PATH else "."
-        cookies_path = os.path.join(parent_dir, "cookies.json")
-        with open(cookies_path, "w") as f:
+        with open(COOKIES_JSON_PATH, "w") as f:
             json.dump(fb_cookies, f, indent=2)
-        log(f"[login] Saved {len(fb_cookies)} fresh cookies to {cookies_path}")
+        log(f"[login] Saved {len(fb_cookies)} fresh cookies to {COOKIES_JSON_PATH}")
     except Exception as e:
         log(f"[login] Failed to save cookies after login: {e}")
 
@@ -2541,6 +2622,7 @@ def attempt_auto_login(driver, conn=None):
         return False
 
     log(f"[login] Attempting auto re-login with email: {FB_EMAIL[:3]}***")
+    capture_login_debug(driver, "pre_login")
     dump_screenshot_for_debug(driver, "/tmp/fb_pre_login.png")
     dump_dom_via_js(driver, "/tmp/fb_pre_login.html")
 
@@ -2604,6 +2686,7 @@ def attempt_auto_login(driver, conn=None):
         set_input_value_react_compat(driver, pass_field, FB_PASSWORD)
 
         time.sleep(random.uniform(0.5, 1.5))
+        capture_login_debug(driver, "after_credentials")
 
         # Find and click the login/submit button
         login_clicked = False
@@ -2679,22 +2762,59 @@ def attempt_auto_login(driver, conn=None):
                 dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
                 return False
 
-        # Wait for navigation away from login page
-        log("[login] Waiting for login to complete...")
-        for _ in range(15):
+        # Wait for navigation away from login page or checkpoint to appear
+        log("[login] Waiting for login to complete (up to 45s)...")
+        for i in range(45):
             time.sleep(1)
             try:
+                checkpoint = detect_risk_checkpoint(driver)
+                if checkpoint:
+                    log(f"[login] Risk checkpoint detected during wait: {checkpoint}")
+                    capture_login_debug(driver, "checkpoint_detected")
+                    if conn is not None:
+                        try:
+                            send_alert(
+                                conn,
+                                "login_checkpoint",
+                                f"{checkpoint}. Manual cookie sync may be required. "
+                                f"Debug artifacts saved under {LOGIN_DEBUG_DIR}.",
+                                subject_prefix="Login Checkpoint",
+                            )
+                        except Exception as e:
+                            log(f"[login] Failed to send checkpoint alert: {e}")
+                    return False
                 new_url = driver.current_url.lower()
                 if "login" not in new_url and "checkpoint" not in new_url and "recover" not in new_url:
-                    log(f"[login] Navigated away from login page to: {driver.current_url}")
-                    break
+                    is_ok_now, _ = check_session_status(driver)
+                    if is_ok_now:
+                        log(f"[login] Navigated away from login page to: {driver.current_url}")
+                        break
             except Exception:
                 pass
+            if i == 44:
+                log(f"[login] Login wait timed out at URL: {driver.current_url}")
 
-        # Check if we're actually logged in now
-        time.sleep(random.uniform(3, 5))
+        time.sleep(random.uniform(2, 4))
+        capture_login_debug(driver, "post_submit")
         dump_screenshot_for_debug(driver, "/tmp/fb_post_login.png")
         dump_dom_via_js(driver, "/tmp/fb_post_login.html")
+
+        checkpoint = detect_risk_checkpoint(driver)
+        if checkpoint:
+            log(f"[login] Auto re-login blocked by risk checkpoint: {checkpoint}")
+            capture_login_debug(driver, "checkpoint_detected")
+            if conn is not None:
+                try:
+                    send_alert(
+                        conn,
+                        "login_checkpoint",
+                        f"{checkpoint}. Manual cookie sync may be required. "
+                        f"Debug artifacts saved under {LOGIN_DEBUG_DIR}.",
+                        subject_prefix="Login Checkpoint",
+                    )
+                except Exception as e:
+                    log(f"[login] Failed to send checkpoint alert: {e}")
+            return False
 
         is_ok, reason = check_session_status(driver)
         if is_ok:
@@ -2717,6 +2837,8 @@ def attempt_auto_login(driver, conn=None):
             return True
         else:
             log(f"[login] Auto re-login FAILED. Still not OK: {reason}")
+            capture_login_debug(driver, "session_check_fail")
+            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
             dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
             if conn is not None:
                 try:
@@ -2733,6 +2855,7 @@ def attempt_auto_login(driver, conn=None):
 
     except Exception as e:
         log(f"[login] Auto re-login exception: {e}")
+        capture_login_debug(driver, "session_check_fail")
         dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
         dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
         if honeybadger_key:
@@ -2773,6 +2896,10 @@ def check_session_status(driver) -> tuple[bool, str]:
     Returns (is_ok, reason).
     """
     try:
+        checkpoint = detect_risk_checkpoint(driver)
+        if checkpoint:
+            return False, checkpoint
+
         url = driver.current_url.lower()
         if "login" in url or "checkpoint" in url or "/recover" in url:
             return False, f"Logged out or redirected to login/checkpoint URL: {driver.current_url}"
@@ -2888,8 +3015,24 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             else:
                 log(f"[session] Still not OK after dismissing dialog: {reason}. Will attempt full re-login.")
 
-        # Step 2: If still not OK, attempt full credential re-login
+        # Step 2: Re-inject cookies from disk before attempting password login
+        if not is_ok and os.path.exists(COOKIES_JSON_PATH):
+            log("[session] Attempting cookie re-injection before password login...")
+            if reinject_cookies_and_refresh(driver, group_url):
+                is_ok, reason = True, "OK"
+                SESSION_STATUS = "OK"
+            else:
+                is_ok, reason = check_session_status(driver)
+
+        # Step 3: If still not OK, attempt credential re-login (skip if checkpoint detected)
         if not is_ok:
+            checkpoint = detect_risk_checkpoint(driver)
+            if checkpoint:
+                SESSION_STATUS = checkpoint
+                log(f"[session] Stopping scrape cycle — {checkpoint}")
+                capture_login_debug(driver, "checkpoint_detected")
+                send_alert(conn, "login_checkpoint", checkpoint, subject_prefix=group_name)
+                return
             if FB_EMAIL and FB_PASSWORD:
                 log("[session] Attempting full credential re-login...")
                 success = attempt_auto_login(driver, conn)
@@ -3261,7 +3404,10 @@ def main_loop():
     driver = None
 
     log("[main] Starting FB watcher")
-    log(f"       DB_PATH={DB_PATH}")
+    log(f"       DB_PATH={os.path.abspath(DB_PATH)}")
+    log(f"       CHROME_PROFILE_PATH={os.path.abspath(CHROME_PROFILE_PATH) if CHROME_PROFILE_PATH else ''}")
+    log(f"       COOKIES_JSON_PATH={os.path.abspath(COOKIES_JSON_PATH)}")
+    log(f"       LOGIN_DEBUG_DIR={os.path.abspath(LOGIN_DEBUG_DIR)}")
     log(f"       HEADLESS={HEADLESS}")
     log(f"       MOBILE_USER_AGENT={MOBILE_USER_AGENT}")
     log(f"       Interval={MIN_INTERVAL_SECONDS}-{MAX_INTERVAL_SECONDS} seconds")

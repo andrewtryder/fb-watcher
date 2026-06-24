@@ -99,6 +99,82 @@ make test
 
 ---
 
+## Facebook Session on Fly
+
+Facebook may show SMS or identity checkpoints from an unfamiliar IP even when 2FA is not enabled on your account. The scraper on Fly cannot complete those checkpoints headlessly. When the dashboard shows a login/session warning, restore the session from your Mac.
+
+### Required Fly path secrets
+
+Persistent data must live on the mounted volume. If these secrets use relative paths (e.g. `data/posts.db`), keywords and cookies will reset on every deploy:
+
+```bash
+fly secrets set \
+  DB_PATH=/data/posts.db \
+  CHROME_PROFILE_PATH=/data/chrome-profile \
+  COOKIES_JSON_PATH=/data/cookies.json \
+  LOGIN_DEBUG_DIR=/data/debug/login
+```
+
+After deploy, logs should show:
+
+```
+[driver] Found cookies.json at /data/cookies.json. Injecting cookies...
+[driver] Successfully injected N cookies.
+```
+
+### 1. Log in locally (interactive Chrome, mobile fingerprint)
+
+Local login uses the same mobile URL and user agent as Fly:
+
+```bash
+PYTHONPATH=. .venv/bin/python scraper/login_once.py
+```
+
+Complete login and any SMS/verification prompts in the browser window, then press **Ctrl+C** when you see your feed.
+
+### 2. Export and sync cookies to Fly
+
+```bash
+make sync-cookies-fresh
+```
+
+Or if you already ran `export_cookies.py`:
+
+```bash
+make sync-cookies
+```
+
+This uploads `cookies.json` to `/data/cookies.json` on the Fly volume and restarts the app. The next scrape cycle injects those cookies into Chrome automatically.
+
+Verify session cookies exist before syncing:
+
+```bash
+python3 -c "import json; c=json.load(open('cookies.json')); print([x['name'] for x in c if x['name'] in ('c_user','xs')])"
+```
+
+You should see `['c_user', 'xs']`.
+
+### Login debug artifacts on Fly
+
+When auto re-login fails or hits a checkpoint, timestamped screenshots and DOM dumps are saved under `/data/debug/login` on the volume. List them via API:
+
+```bash
+curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login
+curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/20260624T165033_pre_login.png --output pre_login.png
+```
+
+### Optional: auto re-login on Fly
+
+For password-only logins without risk checkpoints, set Fly secrets:
+
+```bash
+fly secrets set FB_EMAIL="your@email.com" FB_PASSWORD="your-password"
+```
+
+If cookies alone are not enough, sync the full Chrome profile with `tar` and `fly ssh sftp` (see `scripts/sync_cookies_to_fly.sh` for the cookie path).
+
+---
+
 ## Docker Execution
 
 You can build and deploy the entire stack using Docker:

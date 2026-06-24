@@ -612,6 +612,63 @@ def test_cleanup_chrome_profile_locks(tmp_path):
     assert not os.path.lexists(str(singleton_socket))
 
 
+def test_default_cookies_json_path(tmp_path, monkeypatch):
+    import scraper.scraper as scr
+
+    profile = tmp_path / "chrome-profile"
+    profile.mkdir()
+    monkeypatch.setattr(scr, "CHROME_PROFILE_PATH", str(profile))
+    assert scr._default_cookies_json_path() == str(tmp_path / "cookies.json")
+
+
+def test_detect_risk_checkpoint_url_and_text():
+    from scraper.scraper import detect_risk_checkpoint
+
+    class FakeEl:
+        def __init__(self, text):
+            self.text = text
+
+    class FakeDriver:
+        def __init__(self, url, body_text=""):
+            self._url = url
+            self._body_text = body_text
+
+        @property
+        def current_url(self):
+            return self._url
+
+        def find_element(self, by, value):
+            return FakeEl(self._body_text)
+
+    assert detect_risk_checkpoint(
+        FakeDriver("https://m.facebook.com/checkpoint/")
+    ).startswith("SMS_CHECKPOINT:")
+    assert detect_risk_checkpoint(
+        FakeDriver("https://m.facebook.com/", "Enter the verification code we sent")
+    ).startswith("SMS_CHECKPOINT:")
+    assert detect_risk_checkpoint(FakeDriver("https://m.facebook.com/", "Welcome back")) is None
+
+
+def test_capture_login_debug_writes_files(tmp_path, monkeypatch):
+    import os
+    import scraper.scraper as scr
+
+    monkeypatch.setattr(scr, "LOGIN_DEBUG_DIR", str(tmp_path))
+
+    class FakeDriver:
+        def get_screenshot_as_png(self):
+            return b"fakepng"
+
+        def execute_script(self, script):
+            return "<html>debug</html>"
+
+    result = scr.capture_login_debug(FakeDriver(), "pre_login")
+    assert result is not None
+    png_path, html_path = result
+    assert os.path.exists(png_path)
+    assert os.path.exists(html_path)
+    assert png_path.endswith("_pre_login.png")
+    assert html_path.endswith("_pre_login.html")
 
 
 def test_google_vision_disabled_skips_fallback(tmp_path, monkeypatch):
