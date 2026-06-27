@@ -1138,3 +1138,179 @@ def test_funnel_still_skips_vision_when_cache_has_no_match(
     assert cur.fetchone()[0] == 1
     conn.close()
 
+
+def test_expand_signature_aliases():
+    from scraper.scraper import expand_signature_aliases
+
+    assert expand_signature_aliases("123|seller|free treadmill") == {
+        "123|seller|free treadmill",
+        "seller|free treadmill",
+    }
+    assert expand_signature_aliases("seller|free treadmill") == {"seller|free treadmill"}
+    assert expand_signature_aliases("bob|image_only|abc123") == {"bob|image_only|abc123"}
+
+
+def test_load_existing_signatures_includes_author_body_alias(tmp_path):
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "sig_alias.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, signature, group_url, matched_keyword, alert_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-06-20T00:00:00Z",
+            "Seller",
+            "Free treadmill pickup today",
+            "https://www.facebook.com/groups/test/permalink/123/",
+            "123|seller|free treadmill pickup today",
+            group_url,
+            "treadmill",
+            1,
+        ),
+    )
+    conn.commit()
+
+    sigs = scr.load_existing_signatures(conn, group_url)
+    assert "123|seller|free treadmill pickup today" in sigs
+    assert "seller|free treadmill pickup today" in sigs
+    conn.close()
+
+
+def test_expired_seen_excludes_already_matched_posts(tmp_path):
+    import datetime as dt
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "expired_matched.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+    old_seen_at = (dt.datetime.utcnow() - dt.timedelta(hours=72)).isoformat() + "+00:00"
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        ("seller|free treadmill", "777", group_url, old_seen_at),
+    )
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, signature, group_url, matched_keyword, alert_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-06-20T00:00:00Z",
+            "Seller",
+            "Free treadmill",
+            "https://www.facebook.com/groups/test/permalink/777/",
+            "777|seller|free treadmill",
+            group_url,
+            "treadmill",
+            1,
+        ),
+    )
+    conn.commit()
+
+    expired = scr.load_expired_seen_signatures(conn, group_url)
+    assert "seller|free treadmill" not in expired
+    conn.close()
+
+
+@patch("scraper.scraper.send_alert")
+def test_save_posts_no_duplicate_alert_for_signature_alias(mock_send_alert, tmp_path):
+    from scraper.scraper import save_posts
+    import scraper.scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "dup_alert.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, signature, group_url, fb_post_id,
+            matched_keyword, alert_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-06-20T00:00:00Z",
+            "Seller",
+            "Free treadmill pickup today",
+            "https://www.facebook.com/groups/test/permalink/123/",
+            "123|seller|free treadmill pickup today",
+            group_url,
+            "123",
+            "treadmill",
+            1,
+        ),
+    )
+    conn.commit()
+
+    duplicate_post = (
+        "share456|seller|free treadmill pickup today",
+        "share456",
+        "https://www.facebook.com/share/p/share456/",
+        "1 hour ago",
+        "Seller",
+        "Free treadmill pickup today",
+        [],
+        group_url,
+        None,
+        "treadmill",
+        'Keyword match in post text: "treadmill"',
+        [],
+    )
+
+    inserted = save_posts(conn, [duplicate_post], ["treadmill"], "Test Group")
+
+    assert inserted == 0
+    mock_send_alert.assert_not_called()
+    cur.execute("SELECT COUNT(*) FROM posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+@patch("scraper.scraper.send_alert")
+def test_save_posts_records_seen_post_on_match(mock_send_alert, tmp_path):
+    from scraper.scraper import save_posts
+    import scraper.scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "seen_on_match.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+
+    post = (
+        "123|seller|free treadmill",
+        "123",
+        "https://www.facebook.com/groups/test/permalink/123/",
+        "1 hour ago",
+        "Seller",
+        "Free treadmill",
+        [],
+        group_url,
+        None,
+        "treadmill",
+        'Keyword match in post text: "treadmill"',
+        [],
+    )
+
+    inserted = save_posts(conn, [post], ["treadmill"], "Test Group")
+
+    assert inserted == 1
+    mock_send_alert.assert_called_once()
+    cur = conn.cursor()
+    cur.execute("SELECT signature FROM seen_posts WHERE group_url = ?", (group_url,))
+    assert cur.fetchone()[0] == "123|seller|free treadmill"
+    cur.execute("SELECT alert_sent FROM posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+

@@ -1544,6 +1544,16 @@ def make_post_signature(author: str, time_text: str, body: str, image_urls: list
     return f"{a}|{b}"
 
 
+def expand_signature_aliases(signature: str) -> set[str]:
+    """Return signature plus dedupe aliases (e.g. fb_post_id|author|body -> author|body)."""
+    if not signature:
+        return set()
+    aliases = {signature}
+    parts = signature.split("|", 2)
+    if len(parts) == 3 and parts[1] != "image_only":
+        aliases.add(f"{parts[1]}|{parts[2]}")
+    return aliases
+
 
 def install_copy_link_hook(driver):
     """
@@ -1924,6 +1934,10 @@ def load_existing_signatures(conn, group_url: str) -> set[str]:
             sigs.update(row[0] for row in cur.fetchall() if row[0])
         except sqlite3.OperationalError as e:
             log(f"[scrape] Could not load signatures from seen_posts: {e}")
+    expanded = set()
+    for sig in sigs:
+        expanded.update(expand_signature_aliases(sig))
+    sigs = expanded
     log(f"[scrape] Loaded {len(sigs)} existing signatures from DB for group {group_url}")
     return sigs
 
@@ -1942,10 +1956,40 @@ def load_expired_seen_signatures(conn, group_url: str) -> set[str]:
             """,
             (group_url, cutoff),
         )
-        return {row[0] for row in cur.fetchall() if row[0]}
+        expired = {row[0] for row in cur.fetchall() if row[0]}
     except sqlite3.OperationalError as e:
         log(f"[scrape] Could not load expired seen signatures: {e}")
         return set()
+
+    if not expired:
+        return set()
+
+    matched_identities: set[str] = set()
+    try:
+        cur.execute(
+            """
+            SELECT signature, fb_post_id FROM posts
+            WHERE matched_keyword IS NOT NULL AND group_url = ?
+            """,
+            (group_url,),
+        )
+        for sig, fb_post_id in cur.fetchall():
+            if sig:
+                matched_identities.update(expand_signature_aliases(sig))
+            if fb_post_id:
+                matched_identities.add(fb_post_id)
+    except sqlite3.OperationalError as e:
+        log(f"[scrape] Could not load matched post identities: {e}")
+
+    eligible = set()
+    for sig in expired:
+        if sig in matched_identities:
+            continue
+        aliases = expand_signature_aliases(sig)
+        if aliases & matched_identities:
+            continue
+        eligible.add(sig)
+    return eligible
 
 
 def collect_post_containers(driver):
@@ -2241,10 +2285,8 @@ def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
 
 def save_posts(conn, posts, db_keywords, group_name: str):
     """
-    Save posts into SQLite, avoiding duplicates by URL+group_url and fb_post_id.
-
-    Each post tuple is:
-       (signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url)
+    Save posts into SQLite, avoiding duplicates by signature, URL, and fb_post_id.
+    Alerts are sent only after a successful insert for a new matched post.
     """
     if not posts:
         log("[db] No posts to save")
@@ -2252,12 +2294,21 @@ def save_posts(conn, posts, db_keywords, group_name: str):
 
     cur = conn.cursor()
 
-    # Cache existing (url, group_url) pairs and fb_post_ids so we don't reinsert the same thing
+    existing_url_group_pairs: set[tuple[str, str]] = set()
     cur.execute("SELECT url, group_url FROM posts WHERE url IS NOT NULL")
-    existing_url_group_pairs = {(row[0], row[1] or "") for row in cur.fetchall() if row[0]}
+    for row_url, row_group in cur.fetchall():
+        if row_url:
+            canon = canonicalize_url(row_url) or row_url
+            existing_url_group_pairs.add((canon, row_group or ""))
 
     cur.execute("SELECT fb_post_id FROM posts WHERE fb_post_id IS NOT NULL")
     existing_ids = {row[0] for row in cur.fetchall() if row[0]}
+
+    existing_signatures: set[str] = set()
+    cur.execute("SELECT signature FROM posts WHERE signature IS NOT NULL")
+    for (row_sig,) in cur.fetchall():
+        if row_sig:
+            existing_signatures.update(expand_signature_aliases(row_sig))
 
     inserted = 0
     created_at = dt.datetime.utcnow().isoformat() + "+00:00"
@@ -2292,60 +2343,42 @@ def save_posts(conn, posts, db_keywords, group_name: str):
             screenshot_b64 = None
             matched_keyword = None
         else:
-            # Backward compatibility: old format without group_url
             signature, fb_post_id, url, fb_post_time, author, body, image_urls = post_tuple
             group_url = None
             screenshot_b64 = None
             matched_keyword = None
 
+        canon_url = canonicalize_url(url) if url else url
         sig_for_log = signature or ""
         snippet = (body or "")[:80].replace("\n", " ")
 
         log(
             "[db] Considering post: "
             f"author='{author}', time='{fb_post_time}', "
-            f"sig='{sig_for_log}', url='{url}', group_url='{group_url}', body_snippet='{snippet}'"
+            f"sig='{sig_for_log}', url='{canon_url}', group_url='{group_url}', body_snippet='{snippet}'"
         )
 
-        # Signature de-dupe within this batch
-        if signature and signature in seen_signatures_this_batch:
+        sig_aliases = expand_signature_aliases(signature) if signature else set()
+        if sig_aliases & seen_signatures_this_batch:
             log("[db]   SKIP: signature already seen in this batch")
             continue
-        if signature:
-            seen_signatures_this_batch.add(signature)
+        seen_signatures_this_batch.update(sig_aliases)
 
-        # De-dupe by fb_post_id (across all groups)
+        if sig_aliases & existing_signatures:
+            log("[db]   SKIP: signature already in DB")
+            continue
+
         if fb_post_id and fb_post_id in existing_ids:
             log("[db]   SKIP: fb_post_id already in DB")
             continue
 
-        # De-dupe by (url, group_url) pair
-        url_group_key = (url, group_url or "")
-        if url and url_group_key in existing_url_group_pairs:
+        url_group_key = (canon_url, group_url or "")
+        if canon_url and url_group_key in existing_url_group_pairs:
             log("[db]   SKIP: (url, group_url) pair already in DB")
             continue
 
-        # Match against keywords from database if not already set (e.g. by Vision API)
         if not matched_keyword:
             matched_keyword = find_matching_keyword(body, db_keywords)
-        alert_sent = 0
-        if matched_keyword:
-            alert_sent = 1
-            if not match_rationale:
-                match_rationale = f'Keyword match in post text: "{matched_keyword}"'
-            send_alert(
-                conn,
-                "keyword_match",
-                f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}' — {url}",
-                subject_prefix=group_name,
-                screenshot_base64=screenshot_b64,
-                post_url=url,
-                author=author,
-                keyword=matched_keyword,
-                post_text=body,
-                match_rationale=match_rationale,
-                images_base64=alert_images_b64,
-            )
 
         image_json = json.dumps(image_urls or [])
 
@@ -2371,28 +2404,52 @@ def save_posts(conn, posts, db_keywords, group_name: str):
                     created_at,
                     author,
                     body,
-                    url,
+                    canon_url,
                     image_json,
                     fb_post_id,
                     fb_post_time,
                     signature,
                     group_url,
                     matched_keyword,
-                    alert_sent,
-                    screenshot_b64
+                    0,
+                    screenshot_b64,
                 ),
             )
             inserted += 1
             increment_parsed_posts_total(conn)
 
-            if url:
+            if signature:
+                existing_signatures.update(sig_aliases)
+            if canon_url:
                 existing_url_group_pairs.add(url_group_key)
             if fb_post_id:
                 existing_ids.add(fb_post_id)
 
+            if matched_keyword:
+                if not match_rationale:
+                    match_rationale = f'Keyword match in post text: "{matched_keyword}"'
+                send_alert(
+                    conn,
+                    "keyword_match",
+                    f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}' — {canon_url}",
+                    subject_prefix=group_name,
+                    screenshot_base64=screenshot_b64,
+                    post_url=canon_url,
+                    author=author,
+                    keyword=matched_keyword,
+                    post_text=body,
+                    match_rationale=match_rationale,
+                    images_base64=alert_images_b64,
+                )
+                cur.execute(
+                    "UPDATE posts SET alert_sent = 1 WHERE id = ?",
+                    (cur.lastrowid,),
+                )
+                if signature and group_url:
+                    record_seen_post(conn, signature, group_url, fb_post_id)
+
             log("[db]   INSERTED")
         except sqlite3.IntegrityError:
-            # UNIQUE(url, group_url) constraint hit – ignore
             log("[db]   SKIP: UNIQUE(url, group_url) constraint")
             continue
         except sqlite3.Error as e:
