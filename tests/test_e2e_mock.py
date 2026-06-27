@@ -121,6 +121,6 @@ def test_scrape_once_lifecycle(
     assert rows[0][4] == "mock_base64_data"
 
     cur.execute("SELECT signature FROM seen_posts")
-    seen = cur.fetchall()
-    assert len(seen) == 1
-    assert "alice" in seen[0][0].lower()
+    seen = [row[0].lower() for row in cur.fetchall()]
+    assert any("alice" in sig for sig in seen)
+    assert any("bob" in sig for sig in seen)
