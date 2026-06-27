@@ -533,6 +533,20 @@ GOOGLE_VISION_ENABLED = os.getenv("GOOGLE_VISION_ENABLED", "1").strip().lower() 
     "no",
 )
 VISION_MAX_IMAGES_PER_POST = int(os.getenv("VISION_MAX_IMAGES_PER_POST", "2"))
+UNMATCHED_RECHECK_HOURS = int(os.getenv("UNMATCHED_RECHECK_HOURS", "48"))
+VISION_ON_TEXT_MISS = os.getenv("VISION_ON_TEXT_MISS", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+)
+
+
+def _unmatched_seen_cutoff_iso() -> str | None:
+    """Return ISO cutoff for active seen_posts suppression, or None to disable seen_posts dedupe."""
+    if UNMATCHED_RECHECK_HOURS <= 0:
+        return None
+    cutoff = dt.datetime.utcnow() - dt.timedelta(hours=UNMATCHED_RECHECK_HOURS)
+    return cutoff.isoformat() + "+00:00"
 
 
 def _current_vision_month() -> str:
@@ -773,8 +787,11 @@ def record_seen_post(
     try:
         cur.execute(
             """
-            INSERT OR IGNORE INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+            INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
             VALUES (?, ?, ?, ?)
+            ON CONFLICT(signature, group_url) DO UPDATE SET
+                seen_at = excluded.seen_at,
+                fb_post_id = COALESCE(excluded.fb_post_id, seen_posts.fb_post_id)
             """,
             (signature, fb_post_id, group_url, now),
         )
@@ -1845,7 +1862,7 @@ def clean_body(text: str | None) -> str:
 
 
 def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
-    """Load fb_post_ids already stored or seen for this group."""
+    """Load fb_post_ids already stored or recently seen for this group."""
     cur = conn.cursor()
     ids: set[str] = set()
     try:
@@ -1856,21 +1873,27 @@ def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
         ids.update(row[0] for row in cur.fetchall() if row[0])
     except sqlite3.OperationalError as e:
         log(f"[scrape] Could not load fb_post_ids from posts: {e}")
-    try:
-        cur.execute(
-            "SELECT fb_post_id FROM seen_posts WHERE fb_post_id IS NOT NULL AND group_url = ?",
-            (group_url,),
-        )
-        ids.update(row[0] for row in cur.fetchall() if row[0])
-    except sqlite3.OperationalError as e:
-        log(f"[scrape] Could not load fb_post_ids from seen_posts: {e}")
+    cutoff = _unmatched_seen_cutoff_iso()
+    if cutoff is not None:
+        try:
+            cur.execute(
+                """
+                SELECT fb_post_id FROM seen_posts
+                WHERE fb_post_id IS NOT NULL AND group_url = ? AND seen_at >= ?
+                """,
+                (group_url, cutoff),
+            )
+            ids.update(row[0] for row in cur.fetchall() if row[0])
+        except sqlite3.OperationalError as e:
+            log(f"[scrape] Could not load fb_post_ids from seen_posts: {e}")
     log(f"[scrape] Loaded {len(ids)} existing fb_post_ids from DB for group {group_url}")
     return ids
 
 
 def load_existing_signatures(conn, group_url: str) -> set[str]:
     """
-    Load signatures from posts and seen_posts for a group so we don't re-process cards.
+    Load signatures from posts and recent seen_posts for a group so we don't re-process cards.
+    Unmatched seen_posts older than UNMATCHED_RECHECK_HOURS are excluded so keywords can be re-evaluated.
     """
     cur = conn.cursor()
     sigs: set[str] = set()
@@ -1888,16 +1911,41 @@ def load_existing_signatures(conn, group_url: str) -> set[str]:
             sigs.update(row[0] for row in cur.fetchall() if row[0])
         except sqlite3.OperationalError:
             log("[scrape] WARNING: posts.signature column missing; existing-signature de-dupe disabled")
-    try:
-        cur.execute(
-            "SELECT signature FROM seen_posts WHERE signature IS NOT NULL AND group_url = ?",
-            (group_url,),
-        )
-        sigs.update(row[0] for row in cur.fetchall() if row[0])
-    except sqlite3.OperationalError as e:
-        log(f"[scrape] Could not load signatures from seen_posts: {e}")
+    cutoff = _unmatched_seen_cutoff_iso()
+    if cutoff is not None:
+        try:
+            cur.execute(
+                """
+                SELECT signature FROM seen_posts
+                WHERE signature IS NOT NULL AND group_url = ? AND seen_at >= ?
+                """,
+                (group_url, cutoff),
+            )
+            sigs.update(row[0] for row in cur.fetchall() if row[0])
+        except sqlite3.OperationalError as e:
+            log(f"[scrape] Could not load signatures from seen_posts: {e}")
     log(f"[scrape] Loaded {len(sigs)} existing signatures from DB for group {group_url}")
     return sigs
+
+
+def load_expired_seen_signatures(conn, group_url: str) -> set[str]:
+    """Load unmatched seen_posts signatures that are past TTL and eligible for recheck."""
+    cutoff = _unmatched_seen_cutoff_iso()
+    if cutoff is None:
+        return set()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT signature FROM seen_posts
+            WHERE signature IS NOT NULL AND group_url = ? AND seen_at < ?
+            """,
+            (group_url, cutoff),
+        )
+        return {row[0] for row in cur.fetchall() if row[0]}
+    except sqlite3.OperationalError as e:
+        log(f"[scrape] Could not load expired seen signatures: {e}")
+        return set()
 
 
 def collect_post_containers(driver):
@@ -3065,9 +3113,17 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
 
     existing_signatures = load_existing_signatures(conn, group_url)
     existing_fb_post_ids = load_existing_fb_post_ids(conn, group_url)
+    expired_seen_signatures = load_expired_seen_signatures(conn, group_url)
     seen_signatures_this_cycle: set[str] = set()
     seen_fb_post_ids_this_cycle: set[str] = set()
     posts_to_save = []
+    cycle_metrics = {
+        "skipped_seen": 0,
+        "rechecked_after_ttl": 0,
+        "text_matches": 0,
+        "vision_runs": 0,
+        "vision_matches": 0,
+    }
 
     # Fetch active database keywords for this specific group
     db_keywords = load_db_keywords(conn, group_id)
@@ -3107,12 +3163,20 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             log(f"[scrape]   Preliminary signature: '{preliminary_sig}'")
 
             if preliminary_sig and preliminary_sig in existing_signatures:
+                cycle_metrics["skipped_seen"] += 1
                 log("[scrape]   SKIP: preliminary signature already in DB")
                 continue
 
             if preliminary_sig and preliminary_sig in seen_signatures_this_cycle:
                 log("[scrape]   SKIP: preliminary signature already seen in this cycle")
                 continue
+
+            if preliminary_sig and preliminary_sig in expired_seen_signatures:
+                cycle_metrics["rechecked_after_ttl"] += 1
+                log(
+                    "[scrape]   RECHECK: signature past "
+                    f"{UNMATCHED_RECHECK_HOURS}h TTL, re-evaluating for keyword match"
+                )
 
             matched_keyword = find_matching_keyword(body, db_keywords)
             match_rationale = None
@@ -3129,6 +3193,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                     existing_fb_post_ids.add(post_id)
 
             if matched_keyword:
+                cycle_metrics["text_matches"] += 1
                 match_rationale = f'Keyword match in post text: "{matched_keyword}"'
                 log(f"[scrape] Keyword '{matched_keyword}' matched! Capturing post screenshot...")
                 screenshot_b64 = capture_element_screenshot_base64(driver, container)
@@ -3175,18 +3240,26 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 processed_this_round = True
                 break
 
-            if image_urls and all_images_cached_with_no_match(conn, image_urls):
+            if image_urls and VISION_ON_TEXT_MISS and all_images_cached_with_no_match(conn, image_urls):
                 log("[scrape]   SKIP vision: all images cached with no prior keyword match")
                 _mark_seen(preliminary_sig, fb_post_id_from_card)
                 processed_this_round = True
                 continue
 
-            if image_urls:
+            if image_urls and not VISION_ON_TEXT_MISS:
+                log("[scrape]   SKIP vision: VISION_ON_TEXT_MISS disabled")
+                _mark_seen(preliminary_sig, fb_post_id_from_card)
+                processed_this_round = True
+                continue
+
+            if image_urls and VISION_ON_TEXT_MISS:
+                cycle_metrics["vision_runs"] += 1
                 log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
                 vision_keyword, alert_images_b64, match_rationale = analyze_post_images_with_vision(
                     conn, image_urls, db_keywords
                 )
                 if vision_keyword:
+                    cycle_metrics["vision_matches"] += 1
                     log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
                     matched_keyword = vision_keyword
                     screenshot_b64 = alert_images_b64[0] if alert_images_b64 else None
@@ -3240,6 +3313,14 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
             break
 
     log(f"[scrape] Prepared {len(posts_to_save)} posts from feed for group {group_url}")
+    log(
+        f"[scrape] Cycle metrics for '{group_name}': "
+        f"skipped_seen={cycle_metrics['skipped_seen']}, "
+        f"rechecked_after_ttl={cycle_metrics['rechecked_after_ttl']}, "
+        f"text_matches={cycle_metrics['text_matches']}, "
+        f"vision_runs={cycle_metrics['vision_runs']}, "
+        f"vision_matches={cycle_metrics['vision_matches']}"
+    )
     inserted = save_posts(conn, posts_to_save, db_keywords, group_name)
     log(f"[scrape] Inserted {inserted} new posts into DB for group {group_url}")
 
@@ -3416,6 +3497,11 @@ def main_loop():
     else:
         log("[vision] Google Vision disabled (GOOGLE_VISION_ENABLED=0)")
     log(f"       VISION_MAX_IMAGES_PER_POST={VISION_MAX_IMAGES_PER_POST}")
+    log(f"       UNMATCHED_RECHECK_HOURS={UNMATCHED_RECHECK_HOURS}")
+    if VISION_ON_TEXT_MISS:
+        log("[vision] Vision on text miss enabled")
+    else:
+        log("[vision] Vision on text miss disabled (VISION_ON_TEXT_MISS=0)")
     log("")
 
     while True:

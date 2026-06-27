@@ -886,3 +886,255 @@ def test_in_cycle_fb_post_id_dedup(
     assert cur.fetchone()[0] == 1
     conn.close()
 
+
+def test_expired_seen_signatures_eligible_for_recheck(tmp_path):
+    import datetime as dt
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "expired_seen.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+    old_seen_at = (dt.datetime.utcnow() - dt.timedelta(hours=72)).isoformat() + "+00:00"
+    recent_seen_at = dt.datetime.utcnow().isoformat() + "+00:00"
+
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        ("old|sig", "old123", group_url, old_seen_at),
+    )
+    cur.execute(
+        """
+        INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        ("recent|sig", "recent456", group_url, recent_seen_at),
+    )
+    conn.commit()
+
+    active_sigs = scr.load_existing_signatures(conn, group_url)
+    expired_sigs = scr.load_expired_seen_signatures(conn, group_url)
+    active_ids = scr.load_existing_fb_post_ids(conn, group_url)
+
+    assert "recent|sig" in active_sigs
+    assert "old|sig" not in active_sigs
+    assert "old|sig" in expired_sigs
+    assert "recent456" in active_ids
+    assert "old123" not in active_ids
+    conn.close()
+
+
+@patch("scraper.scraper.ensure_on_group_feed")
+@patch("scraper.scraper.check_session_status")
+@patch("scraper.scraper.scroll_feed")
+@patch("scraper.scraper.install_copy_link_hook")
+@patch("scraper.scraper.collect_post_containers")
+@patch("scraper.scraper.extract_post_from_container")
+@patch("scraper.scraper.click_into_post")
+@patch("scraper.scraper.dump_dom_via_js")
+@patch("scraper.scraper.send_alert")
+@patch("scraper.scraper.capture_element_screenshot_base64")
+def test_recheck_after_ttl_matches_new_keyword(
+    mock_capture,
+    mock_send_alert,
+    mock_dump_dom,
+    mock_click_into,
+    mock_extract_post,
+    mock_collect_containers,
+    mock_install_hook,
+    mock_scroll_feed,
+    mock_check_session,
+    mock_ensure_feed,
+    tmp_path,
+):
+    import datetime as dt
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "recheck_ttl.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", group_url, "2026-06-20T00:00:00Z"),
+    )
+    group_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("treadmill", "2026-06-20T00:00:00Z"),
+    )
+    old_seen_at = (dt.datetime.utcnow() - dt.timedelta(hours=72)).isoformat() + "+00:00"
+    cur.execute(
+        """
+        INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        ("seller|free treadmill", "777", group_url, old_seen_at),
+    )
+    conn.commit()
+
+    mock_check_session.return_value = (True, "OK")
+    mock_container = MagicMock()
+    mock_collect_containers.side_effect = [[mock_container], []]
+    mock_body_el = MagicMock()
+    mock_extract_post.return_value = (
+        "Seller",
+        "1 hour ago",
+        "Free treadmill pickup today",
+        mock_body_el,
+        [],
+        "777",
+    )
+    mock_click_into.return_value = (
+        "https://m.facebook.com/groups/test/permalink/777",
+        "777",
+    )
+    mock_capture.return_value = None
+
+    mock_driver = MagicMock()
+    scrape_once(mock_driver, conn, group_id, "Test Group", group_url)
+
+    mock_click_into.assert_called_once()
+    mock_send_alert.assert_called_once()
+    cur.execute("SELECT COUNT(*) FROM posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+@patch("scraper.scraper.ensure_on_group_feed")
+@patch("scraper.scraper.check_session_status")
+@patch("scraper.scraper.scroll_feed")
+@patch("scraper.scraper.install_copy_link_hook")
+@patch("scraper.scraper.collect_post_containers")
+@patch("scraper.scraper.extract_post_from_container")
+@patch("scraper.scraper.click_into_post")
+@patch("scraper.scraper.dump_dom_via_js")
+@patch("scraper.scraper.send_alert")
+@patch("scraper.scraper.analyze_post_images_with_vision")
+def test_vision_on_text_miss_disabled_skips_vision(
+    mock_analyze_vision,
+    mock_send_alert,
+    mock_dump_dom,
+    mock_click_into,
+    mock_extract_post,
+    mock_collect_containers,
+    mock_install_hook,
+    mock_scroll_feed,
+    mock_check_session,
+    mock_ensure_feed,
+    tmp_path,
+    monkeypatch,
+):
+    from scraper import scraper as scr
+
+    monkeypatch.setattr(scr, "VISION_ON_TEXT_MISS", False)
+    scr.DB_PATH = str(tmp_path / "vision_disabled.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", group_url, "2026-06-20T00:00:00Z"),
+    )
+    group_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("treadmill", "2026-06-20T00:00:00Z"),
+    )
+    conn.commit()
+
+    mock_check_session.return_value = (True, "OK")
+    mock_container = MagicMock()
+    mock_collect_containers.side_effect = [[mock_container], []]
+    mock_body_el = MagicMock()
+    mock_extract_post.return_value = (
+        "Seller",
+        "1 hour ago",
+        "Nice chair for free",
+        mock_body_el,
+        ["http://cdn.example.com/chair.jpg"],
+        "888",
+    )
+
+    mock_driver = MagicMock()
+    scrape_once(mock_driver, conn, group_id, "Test Group", group_url)
+
+    mock_analyze_vision.assert_not_called()
+    mock_click_into.assert_not_called()
+    mock_send_alert.assert_not_called()
+    cur.execute("SELECT COUNT(*) FROM seen_posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+@patch("scraper.scraper.ensure_on_group_feed")
+@patch("scraper.scraper.check_session_status")
+@patch("scraper.scraper.scroll_feed")
+@patch("scraper.scraper.install_copy_link_hook")
+@patch("scraper.scraper.collect_post_containers")
+@patch("scraper.scraper.extract_post_from_container")
+@patch("scraper.scraper.click_into_post")
+@patch("scraper.scraper.dump_dom_via_js")
+@patch("scraper.scraper.send_alert")
+@patch("scraper.scraper.analyze_post_images_with_vision")
+def test_funnel_still_skips_vision_when_cache_has_no_match(
+    mock_analyze_vision,
+    mock_send_alert,
+    mock_dump_dom,
+    mock_click_into,
+    mock_extract_post,
+    mock_collect_containers,
+    mock_install_hook,
+    mock_scroll_feed,
+    mock_check_session,
+    mock_ensure_feed,
+    tmp_path,
+):
+    from scraper import scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "vision_cache_skip.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+
+    img_url = "http://cdn.example.com/chair.jpg"
+    url_hash = scr.hash_image_url(img_url)
+    scr.upsert_vision_image_cache(conn, url_hash, img_url, None, None, None)
+
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", group_url, "2026-06-20T00:00:00Z"),
+    )
+    group_id = cur.lastrowid
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("treadmill", "2026-06-20T00:00:00Z"),
+    )
+    conn.commit()
+
+    mock_check_session.return_value = (True, "OK")
+    mock_container = MagicMock()
+    mock_collect_containers.side_effect = [[mock_container], []]
+    mock_body_el = MagicMock()
+    mock_extract_post.return_value = (
+        "Seller",
+        "1 hour ago",
+        "Nice chair for free",
+        mock_body_el,
+        [img_url],
+        "999",
+    )
+
+    mock_driver = MagicMock()
+    scrape_once(mock_driver, conn, group_id, "Test Group", group_url)
+
+    mock_analyze_vision.assert_not_called()
+    mock_click_into.assert_not_called()
+    cur.execute("SELECT COUNT(*) FROM seen_posts")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
