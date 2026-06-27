@@ -161,6 +161,16 @@
             gap: 8px;
         }
     </style>
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet">
+    <style>
+        .animate-spin {
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            from { transform: rotate(0deg); }
+            to { transform: rotate(360deg); }
+        }
+    </style>
 </head>
 <body>
     <div class="login-card">
@@ -176,15 +186,27 @@
         </div>
         {% endif %}
 
-        <form action="/login" method="post">
+        <form action="/login" method="post" id="login_form">
             <div class="form-group">
                 <label for="password_input">Access Password</label>
                 <div class="input-wrapper">
                     <input type="password" id="password_input" name="password" placeholder="••••••••" required autocomplete="current-password">
                 </div>
             </div>
-            <button type="submit" id="submit_button" class="btn-submit">Sign In</button>
+            <button type="submit" id="submit_button" class="btn-submit" style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                <span>Sign In</span>
+            </button>
         </form>
     </div>
+
+    <script>
+        document.getElementById('login_form').addEventListener('submit', function() {
+            const btn = document.getElementById('submit_button');
+            btn.disabled = true;
+            btn.style.opacity = '0.7';
+            btn.style.cursor = 'not-allowed';
+            btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin" style="font-size: 18px;">sync</span> <span>Signing In...</span>';
+        });
+    </script>
 </body>
 </html>

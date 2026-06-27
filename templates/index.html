@@ -263,7 +263,7 @@
                                 <label class="text-label-md font-label-md text-on-surface-variant" for="global_keyword_input">Add New Keyword</label>
                                 <div class="flex gap-2">
                                     <input id="global_keyword_input" class="flex-1 bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50 text-sm" placeholder="e.g. legos" type="text" required autocomplete="off"/>
-                                    <button type="submit" class="bg-primary text-on-primary px-6 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                                    <button type="submit" id="add_keyword_btn" class="bg-primary text-on-primary px-6 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer flex items-center justify-center min-w-[100px]">
                                         + Add
                                     </button>
                                 </div>
@@ -299,7 +299,7 @@
                                 </div>
                             </div>
                             <div class="flex justify-end">
-                                <button type="submit" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                                <button type="submit" id="add_group_btn" class="bg-primary text-on-primary px-8 py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer flex items-center justify-center min-w-[120px] gap-2">
                                     Add Group
                                 </button>
                             </div>
@@ -406,7 +406,7 @@
                             <input type="password" id="smtp_password" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="••••••••••••••••" autocomplete="new-password">
                             <span id="password_hint" class="text-[11px] text-on-surface-variant/70">Password is configured. Leave blank to keep existing.</span>
                         </div>
-                        <button type="submit" class="w-full bg-primary text-on-primary py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer">
+                        <button type="submit" id="save_settings_btn" class="w-full bg-primary text-on-primary py-3 rounded text-label-md font-label-md hover:bg-primary-container transition-colors font-bold tracking-wide cursor-pointer flex items-center justify-center gap-2">
                             Save Settings
                         </button>
                     </form>
@@ -885,17 +885,17 @@
                 : '<span class="text-on-surface-variant/50 text-xs">—</span>';
 
             const linkBtn = p.link_valid === 0
-                ? `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-error/70" title="Post deleted"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`
+                ? `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-error/70" title="Post deleted" aria-label="Post deleted"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`
                 : `<a href="${escapeHtml(p.url || '#')}" target="_blank" rel="noopener"
                       class="inline-flex items-center justify-center w-8 h-8 rounded text-primary hover:bg-primary/10 transition-colors"
-                      title="Open in Facebook">
+                      title="Open in Facebook" aria-label="Open post in Facebook">
                       <span class="material-symbols-outlined text-[18px]">open_in_new</span>
                    </a>`;
 
             const deleteBtn = `
                 <button type="button" onclick="deletePost(${p.id})"
                         class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors cursor-pointer"
-                        title="Delete match">
+                        title="Delete match" aria-label="Delete match">
                     <span class="material-symbols-outlined text-[18px]">delete</span>
                 </button>`;
 
@@ -1031,23 +1031,23 @@
                         <div class="min-w-0 pr-3 flex-1">
                             <div class="flex items-center gap-3 mb-1" id="group-title-container-${g.id}">
                                 <h4 class="text-headline-sm font-bold text-on-surface truncate">${escapeHtml(g.name)}</h4>
-                                <button onclick="startEditGroupTitle(${g.id})" class="text-on-surface-variant hover:text-primary transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer shrink-0" title="Edit group name">
+                                <button onclick="startEditGroupTitle(${g.id})" class="text-on-surface-variant hover:text-primary transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer shrink-0" title="Edit group name" aria-label="Edit group name">
                                     <span class="material-symbols-outlined text-[16px]">edit</span>
                                 </button>
                                 ${matchBadge}
                             </div>
                             <div class="flex items-center gap-2 mb-1 hidden" id="group-title-edit-${g.id}">
                                 <input id="group-title-input-${g.id}" type="text" value="${escapeHtml(g.name)}" class="bg-surface-container-low border border-outline text-on-surface text-body-md rounded py-1 px-2 focus:outline-none focus:border-primary text-sm font-bold w-full max-w-xs"/>
-                                <button onclick="saveGroupTitle(${g.id})" class="text-primary hover:text-primary-container transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer" title="Save">
+                                <button onclick="saveGroupTitle(${g.id})" class="text-primary hover:text-primary-container transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer" title="Save" aria-label="Save group name">
                                     <span class="material-symbols-outlined text-[18px]">check</span>
                                 </button>
-                                <button onclick="cancelEditGroupTitle(${g.id})" class="text-on-surface-variant hover:text-error transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer" title="Cancel">
+                                <button onclick="cancelEditGroupTitle(${g.id})" class="text-on-surface-variant hover:text-error transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer" title="Cancel" aria-label="Cancel editing group name">
                                     <span class="material-symbols-outlined text-[18px]">close</span>
                                 </button>
                             </div>
                             <p class="text-xs text-on-surface-variant/60 font-mono truncate max-w-xs">${escapeHtml(g.url)}</p>
                         </div>
-                        <button onclick="deleteGroup(${g.id})" class="text-on-surface-variant hover:text-error transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer shrink-0" title="Delete group">
+                        <button onclick="deleteGroup(${g.id})" class="text-on-surface-variant hover:text-error transition-colors p-1 rounded hover:bg-surface-variant cursor-pointer shrink-0" title="Delete group" aria-label="Delete group">
                             <span class="material-symbols-outlined text-[20px]">delete</span>
                         </button>
                     </div>`;
@@ -1100,6 +1100,12 @@
         e.preventDefault();
         const nameInput = document.getElementById('group_name_input');
         const urlInput  = document.getElementById('group_url_input');
+        const btn = document.getElementById('add_group_btn');
+        const originalBtnContent = btn.innerHTML;
+
+        btn.disabled = true;
+        btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Adding...';
+        btn.classList.add('opacity-70', 'cursor-not-allowed');
         const name = nameInput.value.trim(), url = urlInput.value.trim();
         if (!name || !url) return;
         const formData = new FormData();
@@ -1156,6 +1162,11 @@
     async function addGlobalKeyword(e) {
         e.preventDefault();
         const input = document.getElementById('global_keyword_input');
+        const btn = document.getElementById('add_keyword_btn');
+        const originalBtnContent = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span>';
+        btn.classList.add('opacity-70', 'cursor-not-allowed');
         const word = (input.value || '').trim();
         if (!word) return;
         const formData = new FormData();
@@ -1198,6 +1209,12 @@
     async function saveSettings(e) {
         e.preventDefault();
         const statusDiv = document.getElementById('settings_status');
+        const btn = document.getElementById('save_settings_btn');
+        const originalBtnContent = btn.innerHTML;
+
+        btn.disabled = true;
+        btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Saving...';
+        btn.classList.add('opacity-70', 'cursor-not-allowed');
         statusDiv.textContent = 'Saving…';
         statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
         const formData = new FormData();
