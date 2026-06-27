@@ -175,9 +175,15 @@ def log(msg: str) -> None:
 # DB setup
 # --------------------------------------------------------------------
 
+def configure_sqlite_connection(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA journal_mode = WAL")
+
+
 def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    configure_sqlite_connection(conn)
     cur = conn.cursor()
 
     # Base schema (includes signature column for lightweight de-dupe)
@@ -353,6 +359,20 @@ def init_db():
         conn.commit()
     except sqlite3.Error:
         pass
+
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_posts_matched_keyword ON posts(matched_keyword)"
+    )
+    cur.execute(
+        "CREATE INDEX IF NOT EXISTS idx_posts_matched_created ON posts(matched_keyword, created_at DESC)"
+    )
+    cur.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_posts_matched_only_created
+        ON posts(created_at DESC) WHERE matched_keyword IS NOT NULL
+        """
+    )
+    conn.commit()
 
     # Migration: update existing signatures in posts table to remove time_text (convert from 3-part to 2-part format)
     try:

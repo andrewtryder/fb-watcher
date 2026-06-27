@@ -69,7 +69,7 @@ def verify_api_auth(request: Request):
 # DB connection helper
 def get_db():
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.execute("PRAGMA foreign_keys = ON")
+    scr.configure_sqlite_connection(conn)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
@@ -342,20 +342,30 @@ def list_keywords(db: sqlite3.Connection = Depends(get_db)):
         ORDER BY k.word
     """)
     rows = cursor.fetchall()
-    
+
+    cursor.execute("""
+        SELECT matched_keyword, author, url, fb_post_time
+        FROM posts
+        WHERE matched_keyword IS NOT NULL
+        ORDER BY created_at DESC
+    """)
+    hits_by_keyword: dict[str, list[dict]] = {}
+    for hit_row in cursor.fetchall():
+        kw = hit_row["matched_keyword"]
+        hits_by_keyword.setdefault(kw, []).append({
+            "author": hit_row["author"],
+            "url": hit_row["url"],
+            "fb_post_time": hit_row["fb_post_time"],
+        })
+
     keywords = []
     for row in rows:
         kw_dict = dict(row)
         kw_dict["group_id"] = None
         kw_dict["group_name"] = "Global"
-        cursor.execute(
-            "SELECT author, url, fb_post_time FROM posts WHERE matched_keyword = ? ORDER BY created_at DESC",
-            (kw_dict["word"],)
-        )
-        post_rows = cursor.fetchall()
-        kw_dict["hits"] = [dict(pr) for pr in post_rows]
+        kw_dict["hits"] = hits_by_keyword.get(kw_dict["word"], [])
         keywords.append(kw_dict)
-        
+
     return keywords
 
 @app.post("/api/keywords", dependencies=[Depends(verify_api_auth)])

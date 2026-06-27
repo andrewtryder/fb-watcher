@@ -461,3 +461,86 @@ def test_login_debug_api(client, auth_cookie, tmp_path, monkeypatch):
     resp = client.get("/api/debug/login/evil..png", cookies=cookies)
     assert resp.status_code == 400
 
+
+def test_list_keywords_groups_hits(client, auth_cookie):
+    import sqlite3
+
+    cookies = {"session_token": auth_cookie}
+    conn = sqlite3.connect(TEMP_DB_PATH)
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("baby clothes", "2026-06-20T00:00:00Z"),
+    )
+    cur.execute(
+        "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
+        ("treadmill", "2026-06-20T00:00:00Z"),
+    )
+    cur.executemany(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, matched_keyword, alert_sent
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        [
+            (
+                "2026-06-21T10:00:00Z",
+                "Alice",
+                "Baby clothes bundle",
+                "https://www.facebook.com/groups/test/permalink/1/",
+                "baby clothes",
+                1,
+            ),
+            (
+                "2026-06-22T10:00:00Z",
+                "Bob",
+                "More baby clothes",
+                "https://www.facebook.com/groups/test/permalink/2/",
+                "baby clothes",
+                1,
+            ),
+            (
+                "2026-06-23T10:00:00Z",
+                "Carol",
+                "Free treadmill",
+                "https://www.facebook.com/groups/test/permalink/3/",
+                "treadmill",
+                1,
+            ),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/api/keywords", cookies=cookies)
+    assert resp.status_code == 200
+    keywords = {kw["word"]: kw for kw in resp.json()}
+
+    assert keywords["baby clothes"]["hits_count"] == 2
+    assert keywords["treadmill"]["hits_count"] == 1
+    assert len(keywords["baby clothes"]["hits"]) == 2
+    assert keywords["baby clothes"]["hits"][0]["author"] == "Bob"
+    assert keywords["baby clothes"]["hits"][1]["author"] == "Alice"
+    assert keywords["treadmill"]["hits"][0]["author"] == "Carol"
+
+
+def test_init_db_creates_post_indexes():
+    import scraper.scraper as scr
+
+    db_path = tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
+    try:
+        scr.DB_PATH = db_path
+        conn = scr.init_db()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'posts'"
+        )
+        index_names = {row[0] for row in cur.fetchall()}
+        conn.close()
+        assert "idx_posts_matched_keyword" in index_names
+        assert "idx_posts_matched_created" in index_names
+        assert "idx_posts_matched_only_created" in index_names
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
