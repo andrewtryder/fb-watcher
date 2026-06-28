@@ -18,6 +18,7 @@ import hashlib
 
 from selenium import webdriver
 from selenium.webdriver.common.by import By
+from selenium.webdriver.common.keys import Keys
 from selenium.common.exceptions import (
     NoSuchElementException,
     StaleElementReferenceException,
@@ -2813,48 +2814,85 @@ def attempt_auto_login(driver, conn=None):
         time.sleep(random.uniform(0.5, 1.5))
         capture_login_debug(driver, "after_credentials")
 
-        # Find and click the login/submit button
+        # -----------------------------------------------------------
+        # Submit the login form
+        # -----------------------------------------------------------
+        # Strategy: try multiple approaches in order of reliability.
+        # The m.facebook.com Bloks UI does NOT use a <form> element,
+        # so pressing Enter in the password field is the most reliable
+        # way to submit.  Button clicks are kept as fallbacks.
+        # -----------------------------------------------------------
         login_clicked = False
-        button_selectors = [
-            "div[role='button'][aria-label='Log in']",
-            "[role='button'][aria-label='Log in']",
-            "[aria-label='Log in']",
-            "button[name='login']",
-            "button[type='submit']",
-            "input[type='submit']",
-            "button[data-testid='royal_login_button']",
-            "button[value='Log In']",
-            "button",
-            "[role='button']"
-        ]
-        for selector in button_selectors:
-            try:
-                elements = driver.find_elements(By.CSS_SELECTOR, selector)
-                for btn in elements:
-                    btn_text = (btn.text or "").strip().lower()
-                    aria_label = (btn.get_attribute("aria-label") or "").strip().lower()
-                    name = (btn.get_attribute("name") or "").strip().lower()
-                    
-                    if "log in" in btn_text or "log in" in aria_label or "login" in name or "submit" in name or "login" in btn_text:
-                        log(f"[login] Clicking login button via CSS selector '{selector}' ('{btn.text}')")
-                        try:
-                            btn.click()
-                        except Exception as ce:
-                            log(f"[login] Standard click on login button failed: {ce}")
-                        try:
-                            driver.execute_script("arguments[0].click();", btn)
-                        except Exception as je:
-                            log(f"[login] JS click on login button failed: {je}")
-                        login_clicked = True
-                        break
-                if login_clicked:
-                    break
-            except Exception as click_err:
-                log(f"[login] Selector '{selector}' click failed: {click_err}")
-                continue
 
+        # ── Primary: press Enter on the password field ──
+        # This is the most reliable method for Bloks-based FB login.
+        try:
+            log("[login] Pressing Enter on password field to submit...")
+            pass_field.send_keys(Keys.RETURN)
+            login_clicked = True
+            log("[login] Sent Enter key on password field")
+        except Exception as enter_err:
+            log(f"[login] Enter key on password field failed: {enter_err}")
+
+        # ── Fallback A: also fire a JS Enter keypress event ──
+        # Belt-and-suspenders: if the Selenium send_keys Enter didn't
+        # trigger the Bloks handler, dispatch a keyboard event via JS.
         if not login_clicked:
-            # Fallback 1: try clicking the Bloks div button via JS
+            try:
+                log("[login] Dispatching JS Enter keypress event on password field...")
+                driver.execute_script(
+                    "var e = new KeyboardEvent('keydown', "
+                    "{key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true}); "
+                    "arguments[0].dispatchEvent(e);",
+                    pass_field,
+                )
+                login_clicked = True
+                log("[login] Dispatched JS Enter keypress event")
+            except Exception as js_enter_err:
+                log(f"[login] JS Enter keypress dispatch failed: {js_enter_err}")
+
+        # ── Fallback B: click the login button via CSS selectors ──
+        if not login_clicked:
+            button_selectors = [
+                "div[role='button'][aria-label='Log in']",
+                "[role='button'][aria-label='Log in']",
+                "[aria-label='Log in']",
+                "button[name='login']",
+                "button[type='submit']",
+                "input[type='submit']",
+                "button[data-testid='royal_login_button']",
+                "button[value='Log In']",
+                "button",
+                "[role='button']"
+            ]
+            for selector in button_selectors:
+                try:
+                    elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                    for btn in elements:
+                        btn_text = (btn.text or "").strip().lower()
+                        aria_label = (btn.get_attribute("aria-label") or "").strip().lower()
+                        name = (btn.get_attribute("name") or "").strip().lower()
+                        
+                        if "log in" in btn_text or "log in" in aria_label or "login" in name or "submit" in name or "login" in btn_text:
+                            log(f"[login] Clicking login button via CSS selector '{selector}' ('{btn.text}')")
+                            try:
+                                btn.click()
+                            except Exception as ce:
+                                log(f"[login] Standard click on login button failed: {ce}")
+                            try:
+                                driver.execute_script("arguments[0].click();", btn)
+                            except Exception as je:
+                                log(f"[login] JS click on login button failed: {je}")
+                            login_clicked = True
+                            break
+                    if login_clicked:
+                        break
+                except Exception as click_err:
+                    log(f"[login] Selector '{selector}' click failed: {click_err}")
+                    continue
+
+        # ── Fallback C: JS click on Bloks div button ──
+        if not login_clicked:
             try:
                 log("[login] Attempting JS button click fallback...")
                 login_clicked = driver.execute_script(
@@ -2872,20 +2910,26 @@ def attempt_auto_login(driver, conn=None):
             except Exception as js_err:
                 log(f"[login] JS button click fallback failed: {js_err}")
 
+        # ── Fallback D: form.submit() (only works on non-Bloks pages) ──
         if not login_clicked:
-            # Fallback 2: try submitting the form directly
             try:
                 log("[login] Attempting JS form submit fallback...")
-                driver.execute_script(
+                submitted = driver.execute_script(
                     "var form = document.querySelector('form'); if (form) { form.submit(); return true; } return false;"
                 )
-                login_clicked = True
-                log("[login] Submitted form via JS fallback")
+                if submitted:
+                    login_clicked = True
+                    log("[login] Submitted form via JS fallback")
+                else:
+                    log("[login] No <form> element found on page (Bloks UI). Skipping form submit.")
             except Exception as e:
-                log(f"[login] Could not click login button or submit form: {e}")
-                dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
-                dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
-                return False
+                log(f"[login] JS form submit fallback failed: {e}")
+
+        if not login_clicked:
+            log("[login] All submission methods failed.")
+            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
+            dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
+            return False
 
         # Wait for navigation away from login page or checkpoint to appear
         log("[login] Waiting for login to complete (up to 45s)...")
