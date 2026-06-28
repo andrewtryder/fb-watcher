@@ -23,7 +23,7 @@ run:
 	PYTHONPATH=. .venv/bin/python main.py
 
 export-cookies:
-	PYTHONPATH=. .venv/bin/python scraper/export_cookies.py
+	PYTHONPATH=. .venv/bin/python -m scraper.export_cookies
 
 sync-cookies:
 	./scripts/sync_cookies_to_fly.sh

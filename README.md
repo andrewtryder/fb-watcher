@@ -127,7 +127,7 @@ After deploy, logs should show:
 Local login uses the same mobile URL and user agent as Fly:
 
 ```bash
-PYTHONPATH=. .venv/bin/python scraper/login_once.py
+PYTHONPATH=. .venv/bin/python -m scraper.login_once
 ```
 
 Complete login and any SMS/verification prompts in the browser window, then press **Ctrl+C** when you see your feed.
