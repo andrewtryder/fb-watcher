@@ -1101,20 +1101,23 @@
         const nameInput = document.getElementById('group_name_input');
         const urlInput  = document.getElementById('group_url_input');
         const btn = document.getElementById('add_group_btn');
-        const originalBtnContent = btn.innerHTML;
-
-        btn.disabled = true;
-        btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Adding...';
-        btn.classList.add('opacity-70', 'cursor-not-allowed');
         const name = nameInput.value.trim(), url = urlInput.value.trim();
         if (!name || !url) return;
+
+        const originalBtnContent = btn.innerHTML;
+        setButtonLoading(btn, true, originalBtnContent, '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Adding...');
         const formData = new FormData();
         formData.append('name', name); formData.append('url', url);
         try {
             const res = await fetch('/api/groups', { method: 'POST', body: formData });
-            if (res.ok) { nameInput.value = ''; urlInput.value = ''; loadGroups(); }
+            if (res.ok) { nameInput.value = ''; urlInput.value = ''; await loadGroups(); }
             else { const d = await res.json(); alert(d.detail || 'Error adding group'); }
-        } catch (err) { console.error(err); }
+        } catch (err) {
+            console.error(err);
+            alert('Network error adding group');
+        } finally {
+            setButtonLoading(btn, false, originalBtnContent);
+        }
     }
 
     async function deleteGroup(id) {
@@ -1163,19 +1166,23 @@
         e.preventDefault();
         const input = document.getElementById('global_keyword_input');
         const btn = document.getElementById('add_keyword_btn');
-        const originalBtnContent = btn.innerHTML;
-        btn.disabled = true;
-        btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span>';
-        btn.classList.add('opacity-70', 'cursor-not-allowed');
         const word = (input.value || '').trim();
         if (!word) return;
+
+        const originalBtnContent = btn.innerHTML;
+        setButtonLoading(btn, true, originalBtnContent);
         const formData = new FormData();
         formData.append('word', word);
         try {
             const res = await fetch('/api/keywords', { method: 'POST', body: formData });
-            if (res.ok) { input.value = ''; loadGlobalKeywords(); }
+            if (res.ok) { input.value = ''; await loadGlobalKeywords(); }
             else { const d = await res.json(); alert(d.detail || 'Error adding keyword'); }
-        } catch (err) { console.error(err); }
+        } catch (err) {
+            console.error(err);
+            alert('Network error adding keyword');
+        } finally {
+            setButtonLoading(btn, false, originalBtnContent);
+        }
     }
 
     async function deleteKeyword(id) {
@@ -1212,9 +1219,7 @@
         const btn = document.getElementById('save_settings_btn');
         const originalBtnContent = btn.innerHTML;
 
-        btn.disabled = true;
-        btn.innerHTML = '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Saving...';
-        btn.classList.add('opacity-70', 'cursor-not-allowed');
+        setButtonLoading(btn, true, originalBtnContent, '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Saving...');
         statusDiv.textContent = 'Saving…';
         statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-primary';
         const formData = new FormData();
@@ -1237,6 +1242,8 @@
         } catch (err) {
             statusDiv.textContent = 'Network error.';
             statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+        } finally {
+            setButtonLoading(btn, false, originalBtnContent);
         }
     }
 
@@ -1268,6 +1275,21 @@
     // ─────────────────────────────────────────────────────────────────────────
     // UTILITIES
     // ─────────────────────────────────────────────────────────────────────────
+    function setButtonLoading(btn, loading, originalContent, loadingHtml) {
+        if (!btn) return;
+        const spinner = loadingHtml || '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span>';
+        if (loading) {
+            btn.disabled = true;
+            btn.dataset.originalContent = originalContent ?? btn.innerHTML;
+            btn.innerHTML = spinner;
+            btn.classList.add('opacity-70', 'cursor-not-allowed');
+            return;
+        }
+        btn.disabled = false;
+        btn.innerHTML = btn.dataset.originalContent || originalContent || btn.innerHTML;
+        delete btn.dataset.originalContent;
+        btn.classList.remove('opacity-70', 'cursor-not-allowed');
+    }
     function escapeHtml(str) {
         if (!str) return '';
         return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');

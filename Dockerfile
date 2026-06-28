@@ -1,4 +1,4 @@
-# scraper/Dockerfile
+# Dockerfile
 FROM python:3.12-slim
 
 # Install system dependencies for Chrome and undetected-chromedriver
@@ -27,8 +27,7 @@ RUN wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd6
 
 WORKDIR /app
 
-# Copy requirements from scraper subdirectory since build context is project root
-COPY scraper/requirements.txt .
+COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy everything from the project root (including main.py and templates)
