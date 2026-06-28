@@ -2,7 +2,6 @@ services:
   scraper:
     build:
       context: .
-      dockerfile: scraper/Dockerfile
     platform: linux/amd64 # Force amd64 to run Google Chrome reliably via emulation on Mac M-chips
     shm_size: 2g          # Provide enough shared memory to prevent headless Chrome from crashing
     ports:

@@ -7,7 +7,7 @@ app = 'fb-watcher'
 primary_region = 'ewr'
 
 [build]
-  dockerfile = 'scraper/Dockerfile'
+  dockerfile = 'Dockerfile'
 
 [env]
   ALERT_RECIPIENT = 'user@example.com'

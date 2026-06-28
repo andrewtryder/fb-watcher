@@ -13,7 +13,7 @@ help:
 	@echo "  docker-stop          Stop the running Docker containers"
 
 install:
-	.venv/bin/pip install -r scraper/requirements.txt
+	.venv/bin/pip install -r requirements.txt
 	.venv/bin/pip install pytest httpx
 
 test:
