@@ -1343,12 +1343,14 @@ def test_extract_post_from_html_snapshot_basic_post():
         <a href="/groups/123/posts/77777/">permalink</a>
     </div>
     """
-    author, fb_post_time, body, image_urls, fb_post_id = _extract_post_from_html_snapshot(html)
+    author, fb_post_time, body, image_urls, fb_post_id, candidate_url = _extract_post_from_html_snapshot(html)
     assert author == "John Doe"
     assert fb_post_time == "Monday, June 29, 2026 at 10:00 AM"
     assert "free bike frame" in body
     assert len(image_urls) == 0
     assert fb_post_id == "77777"
+    # candidate_url should be set for /posts/ anchors
+    assert candidate_url is not None and "77777" in candidate_url
 
 def test_extract_post_from_html_snapshot_image_only():
     from scraper.facebook_parser import _extract_post_from_html_snapshot
@@ -1360,12 +1362,14 @@ def test_extract_post_from_html_snapshot_image_only():
         <a href="/groups/123/permalink/88888/">permalink</a>
     </div>
     """
-    author, fb_post_time, body, image_urls, fb_post_id = _extract_post_from_html_snapshot(html)
+    author, fb_post_time, body, image_urls, fb_post_id, candidate_url = _extract_post_from_html_snapshot(html)
     assert author == "Jane Smith"
     assert "5h ago" in fb_post_time
     assert body == ""
     assert image_urls == ["https://cdn.facebook.com/images/nice_pic.jpg"]
     assert fb_post_id == "88888"
+    # candidate_url should be set for /permalink/ anchors
+    assert candidate_url is not None and "88888" in candidate_url
 
 def test_collect_post_containers_uses_fallback_when_primary_empty():
     from unittest.mock import MagicMock

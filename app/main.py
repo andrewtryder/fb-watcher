@@ -8,6 +8,7 @@ from fastapi.staticfiles import StaticFiles
 import scraper.scraper as scr
 from app.routes import router as routes_router
 from app.health import router as health_router
+from scraper.error_reporting import configure_error_reporting, notify_exception
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -26,20 +27,18 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Facebook Watcher Control Center", lifespan=lifespan)
 
-honeybadger_key = os.getenv("HONEYBADGER_API_KEY")
-if honeybadger_key:
-    from honeybadger import honeybadger
-    honeybadger.configure(api_key=honeybadger_key.strip("'\""))
+# Configure error reporting (test-safe — no-op in test environments)
+configure_error_reporting()
 
-    @app.exception_handler(Exception)
-    async def global_exception_handler(request: Request, exc: Exception):
-        if not isinstance(exc, HTTPException):
-            honeybadger.notify(exc)
-        
-        from fastapi.responses import JSONResponse
-        status_code = exc.status_code if isinstance(exc, HTTPException) else 500
-        detail = exc.detail if isinstance(exc, HTTPException) else "Internal Server Error"
-        return JSONResponse(status_code=status_code, content={"detail": detail})
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    if not isinstance(exc, HTTPException):
+        notify_exception(exc, context={"path": str(request.url), "method": request.method})
+    
+    from fastapi.responses import JSONResponse
+    status_code = exc.status_code if isinstance(exc, HTTPException) else 500
+    detail = exc.detail if isinstance(exc, HTTPException) else "Internal Server Error"
+    return JSONResponse(status_code=status_code, content={"detail": detail})
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
