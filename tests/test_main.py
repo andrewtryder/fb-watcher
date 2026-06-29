@@ -220,13 +220,13 @@ def test_delete_matching_posts(client, auth_cookie):
 
 def _seed_matched_posts(db_path: str):
     import sqlite3
-    from datetime import datetime
+    from datetime import datetime, UTC
 
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     cur.execute("DELETE FROM posts")
     conn.commit()
-    now = datetime.utcnow().isoformat() + "+00:00"
+    now = datetime.now(UTC).isoformat()
     cur.execute(
         """
         INSERT INTO posts (created_at, author, body, url, matched_keyword, alert_sent)
@@ -307,15 +307,15 @@ def test_bulk_delete_empty_ids(client, auth_cookie):
 
 def test_status_parse_stats(client, auth_cookie):
     import sqlite3
-    from datetime import datetime, timedelta
+    from datetime import datetime, UTC, timedelta
 
     cookies = {"session_token": auth_cookie}
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     timestamps = {
-        "recent": (now - timedelta(minutes=30)).isoformat() + "+00:00",
-        "within_12h": (now - timedelta(hours=6)).isoformat() + "+00:00",
-        "within_24h": (now - timedelta(hours=20)).isoformat() + "+00:00",
-        "old": (now - timedelta(days=2)).isoformat() + "+00:00",
+        "recent": (now - timedelta(minutes=30)).isoformat(),
+        "within_12h": (now - timedelta(hours=6)).isoformat(),
+        "within_24h": (now - timedelta(hours=20)).isoformat(),
+        "old": (now - timedelta(days=2)).isoformat(),
     }
 
     conn = sqlite3.connect(TEMP_DB_PATH)
@@ -350,15 +350,15 @@ def test_status_parse_stats(client, auth_cookie):
 
 def test_status_image_stats(client, auth_cookie):
     import sqlite3
-    from datetime import datetime, timedelta
+    from datetime import datetime, UTC, timedelta
 
     cookies = {"session_token": auth_cookie}
-    now = datetime.utcnow()
+    now = datetime.now(UTC)
     timestamps = {
-        "recent": (now - timedelta(minutes=30)).isoformat() + "+00:00",
-        "within_12h": (now - timedelta(hours=6)).isoformat() + "+00:00",
-        "within_24h": (now - timedelta(hours=20)).isoformat() + "+00:00",
-        "old": (now - timedelta(days=2)).isoformat() + "+00:00",
+        "recent": (now - timedelta(minutes=30)).isoformat(),
+        "within_12h": (now - timedelta(hours=6)).isoformat(),
+        "within_24h": (now - timedelta(hours=20)).isoformat(),
+        "old": (now - timedelta(days=2)).isoformat(),
     }
 
     conn = sqlite3.connect(TEMP_DB_PATH)

@@ -548,7 +548,7 @@ def test_prune_old_posts_3_days(tmp_path):
     )
     
     # Insert posts with different created_at values
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC)
     two_days_ago = (now - dt.timedelta(days=2)).isoformat()
     four_days_ago = (now - dt.timedelta(days=4)).isoformat()
     
@@ -894,8 +894,8 @@ def test_expired_seen_signatures_eligible_for_recheck(tmp_path):
     scr.DB_PATH = str(tmp_path / "expired_seen.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
-    old_seen_at = (dt.datetime.utcnow() - dt.timedelta(hours=72)).isoformat() + "+00:00"
-    recent_seen_at = dt.datetime.utcnow().isoformat() + "+00:00"
+    old_seen_at = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=72)).isoformat()
+    recent_seen_at = dt.datetime.now(dt.UTC).isoformat()
 
     cur = conn.cursor()
     cur.execute(
@@ -966,7 +966,7 @@ def test_recheck_after_ttl_matches_new_keyword(
         "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
         ("treadmill", "2026-06-20T00:00:00Z"),
     )
-    old_seen_at = (dt.datetime.utcnow() - dt.timedelta(hours=72)).isoformat() + "+00:00"
+    old_seen_at = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=72)).isoformat()
     cur.execute(
         """
         INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
@@ -1033,6 +1033,8 @@ def test_vision_on_text_miss_disabled_skips_vision(
     monkeypatch.setattr(scr, "VISION_ON_TEXT_MISS", False)
     scr.DB_PATH = str(tmp_path / "vision_disabled.db")
     conn = scr.init_db()
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('vision_on_text_miss', '0')")
+    conn.commit()
     group_url = "https://m.facebook.com/groups/test"
 
     cur = conn.cursor()
@@ -1190,7 +1192,7 @@ def test_expired_seen_excludes_already_matched_posts(tmp_path):
     scr.DB_PATH = str(tmp_path / "expired_matched.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
-    old_seen_at = (dt.datetime.utcnow() - dt.timedelta(hours=72)).isoformat() + "+00:00"
+    old_seen_at = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=72)).isoformat()
 
     cur = conn.cursor()
     cur.execute(

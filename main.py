@@ -3,7 +3,8 @@ import os
 import sqlite3
 import hashlib
 import threading
-from datetime import datetime
+from datetime import datetime, UTC
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, Form, Depends, HTTPException, status, Query
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,7 +14,7 @@ from pydantic import BaseModel
 # Load .env file if it exists locally before importing scraper
 env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 if os.path.exists(env_path):
-    with open(env_path) as f:
+    with open(env_path, "r") as f:
         for line in f:
             line = line.strip()
             if line and not line.startswith("#") and "=" in line:
@@ -21,8 +22,26 @@ if os.path.exists(env_path):
                 os.environ.setdefault(key.strip(), val.strip())
 
 import scraper.scraper as scr
+from scraper.settings import RuntimeSettings
 
-app = FastAPI(title="Facebook Watcher Control Center")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Make sure DB is initialized before starting thread
+    scr.init_db()
+    scr.log(
+        f"[web] Paths: DB={os.path.abspath(scr.DB_PATH)} "
+        f"profile={os.path.abspath(scr.CHROME_PROFILE_PATH) if scr.CHROME_PROFILE_PATH else ''} "
+        f"cookies={os.path.abspath(scr.COOKIES_JSON_PATH)} "
+        f"login_debug={os.path.abspath(scr.LOGIN_DEBUG_DIR)}"
+    )
+    
+    # Start thread
+    scraper_thread = threading.Thread(target=scr.main_loop, daemon=True)
+    scraper_thread.start()
+    scr.log("[web] Background scraper thread started successfully")
+    yield
+
+app = FastAPI(title="Facebook Watcher Control Center", lifespan=lifespan)
 
 # Initialize Honeybadger
 honeybadger_key = os.getenv("HONEYBADGER_API_KEY")
@@ -75,24 +94,6 @@ def get_db():
         yield conn
     finally:
         conn.close()
-
-# Start background scraper thread on startup
-@app.on_event("startup")
-def start_scraper():
-    # Make sure DB is initialized before starting thread
-    scr.init_db()
-    scr.log(
-        f"[web] Paths: DB={os.path.abspath(scr.DB_PATH)} "
-        f"profile={os.path.abspath(scr.CHROME_PROFILE_PATH) if scr.CHROME_PROFILE_PATH else ''} "
-        f"cookies={os.path.abspath(scr.COOKIES_JSON_PATH)} "
-        f"login_debug={os.path.abspath(scr.LOGIN_DEBUG_DIR)}"
-    )
-    
-    # Start thread
-    scraper_thread = threading.Thread(target=scr.main_loop, daemon=True)
-    scraper_thread.start()
-    scr.log("[web] Background scraper thread started successfully")
-
 
 # --- Auth Routes ---
 
@@ -268,7 +269,7 @@ def add_group(name: str = Form(...), url: str = Form(...), db: sqlite3.Connectio
     try:
         cursor.execute(
             "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
-            (clean_name, canonical_url, datetime.utcnow().isoformat() + "+00:00")
+            (clean_name, canonical_url, datetime.now(UTC).isoformat())
         )
         db.commit()
     except sqlite3.IntegrityError:
@@ -300,31 +301,88 @@ def update_group(group_id: int, name: str = Form(...), db: sqlite3.Connection = 
 
 @app.get("/api/settings", dependencies=[Depends(verify_api_auth)])
 def get_settings(db: sqlite3.Connection = Depends(get_db)):
-    cursor = db.cursor()
-    # Ensure settings table exists
-    cursor.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
-    cursor.execute("SELECT key, value FROM settings")
-    settings_dict = {row[0]: row[1] for row in cursor.fetchall()}
-    
+    settings = RuntimeSettings.load_from_db(db)
     return {
-        "smtp_user": settings_dict.get("smtp_user", os.getenv("SMTP_USER", "")),
-        "alert_recipient": settings_dict.get("alert_recipient", os.getenv("ALERT_RECIPIENT", "")),
-        "has_password": bool(settings_dict.get("smtp_password", os.getenv("SMTP_PASSWORD", ""))),
+        "smtp_server": settings.smtp_server,
+        "smtp_port": settings.smtp_port,
+        "smtp_user": settings.smtp_user,
+        "alert_recipient": settings.alert_recipient,
+        "has_password": bool(settings.settings_dict.get("smtp_password", os.getenv("SMTP_PASSWORD", ""))),
+        
+        "min_interval_seconds": settings.min_interval_seconds,
+        "max_interval_seconds": settings.max_interval_seconds,
+        "max_new_posts_per_cycle": settings.max_new_posts_per_cycle,
+        "unmatched_recheck_hours": settings.unmatched_recheck_hours,
+        
+        "vision_max_images_per_post": settings.vision_max_images_per_post,
+        "vision_on_text_miss": settings.vision_on_text_miss,
+        "google_vision_enabled": settings.google_vision_enabled,
+        "azure_vision_endpoint": settings.azure_vision_endpoint,
+        "azure_vision_api_version": settings.azure_vision_api_version,
+        "azure_vision_monthly_limit": settings.azure_vision_monthly_limit,
+        "google_vision_monthly_limit": settings.google_vision_monthly_limit,
     }
+
 
 @app.post("/api/settings", dependencies=[Depends(verify_api_auth)])
 def save_settings(
     smtp_user: str = Form(...),
     alert_recipient: str = Form(...),
+    smtp_server: str = Form("smtp.gmail.com"),
+    smtp_port: int = Form(587),
     smtp_password: str = Form(None),
+    min_interval_seconds: int = Form(240),
+    max_interval_seconds: int = Form(600),
+    max_new_posts_per_cycle: int = Form(5),
+    unmatched_recheck_hours: int = Form(48),
+    vision_max_images_per_post: int = Form(2),
+    vision_on_text_miss: bool = Form(True),
+    google_vision_enabled: bool = Form(True),
+    azure_vision_endpoint: str = Form(""),
+    azure_vision_api_version: str = Form("2023-07-01-preview"),
+    azure_vision_monthly_limit: int = Form(5000),
+    google_vision_monthly_limit: int = Form(1000),
     db: sqlite3.Connection = Depends(get_db)
 ):
+    if min_interval_seconds < 10:
+        raise HTTPException(status_code=400, detail="Minimum interval must be at least 10 seconds")
+    if max_interval_seconds < min_interval_seconds:
+        raise HTTPException(status_code=400, detail="Maximum interval must be greater than or equal to minimum interval")
+    if smtp_port <= 0:
+        raise HTTPException(status_code=400, detail="Invalid SMTP port")
+    if max_new_posts_per_cycle <= 0:
+        raise HTTPException(status_code=400, detail="Max new posts per cycle must be greater than 0")
+    if vision_max_images_per_post < 0:
+        raise HTTPException(status_code=400, detail="Vision max images per post cannot be negative")
+    if unmatched_recheck_hours < 0:
+        raise HTTPException(status_code=400, detail="Unmatched recheck hours cannot be negative")
+    if azure_vision_monthly_limit < 0 or google_vision_monthly_limit < 0:
+        raise HTTPException(status_code=400, detail="Vision monthly limits cannot be negative")
+
     cursor = db.cursor()
     cursor.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
     
-    cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_user", smtp_user.strip()))
-    cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("alert_recipient", alert_recipient.strip()))
+    settings_to_save = {
+        "smtp_server": smtp_server.strip(),
+        "smtp_port": str(smtp_port),
+        "smtp_user": smtp_user.strip(),
+        "alert_recipient": alert_recipient.strip(),
+        "min_interval_seconds": str(min_interval_seconds),
+        "max_interval_seconds": str(max_interval_seconds),
+        "max_new_posts_per_cycle": str(max_new_posts_per_cycle),
+        "unmatched_recheck_hours": str(unmatched_recheck_hours),
+        "vision_max_images_per_post": str(vision_max_images_per_post),
+        "vision_on_text_miss": "1" if vision_on_text_miss else "0",
+        "google_vision_enabled": "1" if google_vision_enabled else "0",
+        "azure_vision_endpoint": azure_vision_endpoint.strip(),
+        "azure_vision_api_version": azure_vision_api_version.strip(),
+        "azure_vision_monthly_limit": str(azure_vision_monthly_limit),
+        "google_vision_monthly_limit": str(google_vision_monthly_limit),
+    }
     
+    for key, val in settings_to_save.items():
+        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, val))
+        
     if smtp_password and smtp_password.strip():
         cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_password", smtp_password.strip()))
         
@@ -378,7 +436,7 @@ def add_keyword(word: str = Form(...), group_id: int = Form(None), db: sqlite3.C
     try:
         cursor.execute(
             "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
-            (clean_word, datetime.utcnow().isoformat() + "+00:00")
+            (clean_word, datetime.now(UTC).isoformat())
         )
         db.commit()
     except sqlite3.IntegrityError:
@@ -535,7 +593,7 @@ def list_login_debug_artifacts():
             {
                 "filename": name,
                 "step": step,
-                "modified_at": datetime.utcfromtimestamp(mtime).isoformat() + "+00:00",
+                "modified_at": datetime.fromtimestamp(mtime, UTC).isoformat(),
                 "size_bytes": os.path.getsize(full_path),
             }
         )

@@ -27,13 +27,13 @@ done
 
 if [[ "$EXPORT_FIRST" -eq 1 ]]; then
     echo "Exporting cookies from local chrome-profile..."
-    PYTHONPATH=. .venv/bin/python scraper/export_cookies.py
+    PYTHONPATH=. .venv/bin/python -m scraper.export_cookies
 fi
 
 if [[ ! -f cookies.json ]]; then
     echo "cookies.json not found in $ROOT" >&2
     echo "Log in locally first:" >&2
-    echo "  PYTHONPATH=. .venv/bin/python scraper/login_once.py" >&2
+    echo "  PYTHONPATH=. .venv/bin/python -m scraper.login_once" >&2
     echo "Then export:" >&2
     echo "  make export-cookies" >&2
     exit 1

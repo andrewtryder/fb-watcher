@@ -26,6 +26,7 @@ from selenium.common.exceptions import (
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 import undetected_chromedriver as uc
+from scraper.settings import RuntimeSettings
 
 # --------------------------------------------------------------------
 # Config from environment
@@ -156,7 +157,7 @@ LAST_RUN = None
 SESSION_STATUS = "OK"
 
 def log(msg: str) -> None:
-    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    now = dt.datetime.now(dt.UTC).isoformat()
     formatted = f"[{now} UTC] {msg}"
     print(formatted, flush=True)
     
@@ -284,7 +285,7 @@ def init_db():
         cur.execute("SELECT COUNT(*) FROM groups")
         if cur.fetchone()[0] == 0 and TARGET_URLS:
             log("[db] Seeding initial groups from TARGET_URLS environment variable...")
-            now_str = dt.datetime.utcnow().isoformat() + "+00:00"
+            now_str = dt.datetime.now(dt.UTC).isoformat()
             for url in TARGET_URLS:
                 # Clean and convert www.facebook.com to m.facebook.com for headless scraping
                 clean_url = url.replace("www.facebook.com", "m.facebook.com").strip()
@@ -439,7 +440,56 @@ def init_db():
     )
     conn.commit()
 
+    # Seed default keywords from KEYWORDS env if keywords table is empty (legacy bootstrap)
+    try:
+        cur.execute("SELECT COUNT(*) FROM keywords")
+        if cur.fetchone()[0] == 0 and KEYWORDS:
+            log("[db] Seeding initial keywords from KEYWORDS environment variable (legacy bootstrap)...")
+            now_str = dt.datetime.now(dt.UTC).isoformat()
+            for word in KEYWORDS:
+                cur.execute(
+                    "INSERT OR IGNORE INTO keywords (word, created_at) VALUES (?, ?)",
+                    (word.strip().lower(), now_str)
+                )
+            conn.commit()
+    except sqlite3.Error as err:
+        log(f"[db] Failed during keywords table seeding: {err}")
+
+    # Seed default settings
+    try:
+        seed_default_settings(conn)
+    except Exception as err:
+        log(f"[db] Failed seeding default settings: {err}")
+
     return conn
+
+
+def seed_default_settings(conn):
+    cur = conn.cursor()
+    # We want to pull from environment variables first to preserve backward compatibility during first boot.
+    defaults = {
+        "smtp_server": os.getenv("SMTP_SERVER", "smtp.gmail.com"),
+        "smtp_port": os.getenv("SMTP_PORT", "587"),
+        "smtp_user": os.getenv("SMTP_USER", ""),
+        "alert_recipient": os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")),
+        "min_interval_seconds": os.getenv("MIN_INTERVAL_SECONDS", os.getenv("CYCLE_MIN_SECONDS", "240")),
+        "max_interval_seconds": os.getenv("MAX_INTERVAL_SECONDS", os.getenv("CYCLE_MAX_SECONDS", "600")),
+        "max_new_posts_per_cycle": os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"),
+        "vision_max_images_per_post": os.getenv("VISION_MAX_IMAGES_PER_POST", "2"),
+        "unmatched_recheck_hours": os.getenv("UNMATCHED_RECHECK_HOURS", "48"),
+        "vision_on_text_miss": os.getenv("VISION_ON_TEXT_MISS", "1"),
+        "google_vision_enabled": os.getenv("GOOGLE_VISION_ENABLED", "1"),
+        "azure_vision_endpoint": os.getenv("AZURE_VISION_ENDPOINT", ""),
+        "azure_vision_api_version": os.getenv("AZURE_VISION_API_VERSION", "2023-07-01-preview"),
+        "azure_vision_monthly_limit": os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"),
+        "google_vision_monthly_limit": os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000")
+    }
+    for key, val in defaults.items():
+        if val is not None:
+            val_str = str(val).strip("'\"").strip()
+            cur.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, val_str))
+    conn.commit()
+
 
 
 
@@ -504,11 +554,11 @@ def get_parse_stats(conn) -> dict:
             total = cur.fetchone()[0]
             set_setting(conn, PARSED_POSTS_TOTAL_KEY, str(total))
 
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC)
     cutoffs = {
-        "last_24h": (now - dt.timedelta(hours=24)).isoformat() + "+00:00",
-        "last_12h": (now - dt.timedelta(hours=12)).isoformat() + "+00:00",
-        "last_1h": (now - dt.timedelta(hours=1)).isoformat() + "+00:00",
+        "last_24h": (now - dt.timedelta(hours=24)).isoformat(),
+        "last_12h": (now - dt.timedelta(hours=12)).isoformat(),
+        "last_1h": (now - dt.timedelta(hours=1)).isoformat(),
     }
 
     try:
@@ -562,16 +612,16 @@ VISION_ON_TEXT_MISS = os.getenv("VISION_ON_TEXT_MISS", "1").strip().lower() not 
 )
 
 
-def _unmatched_seen_cutoff_iso() -> str | None:
+def _unmatched_seen_cutoff_iso(unmatched_recheck_hours: int = 48) -> str | None:
     """Return ISO cutoff for active seen_posts suppression, or None to disable seen_posts dedupe."""
-    if UNMATCHED_RECHECK_HOURS <= 0:
+    if unmatched_recheck_hours <= 0:
         return None
-    cutoff = dt.datetime.utcnow() - dt.timedelta(hours=UNMATCHED_RECHECK_HOURS)
-    return cutoff.isoformat() + "+00:00"
+    cutoff = dt.datetime.now(dt.UTC) - dt.timedelta(hours=unmatched_recheck_hours)
+    return cutoff.isoformat()
 
 
 def _current_vision_month() -> str:
-    return dt.datetime.utcnow().strftime("%Y-%m")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m")
 
 
 def get_vision_usage(conn, provider: str) -> int:
@@ -658,7 +708,7 @@ def record_vision_image_event(
     image_url: str,
     cache_hit: bool = False,
 ) -> None:
-    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    now = dt.datetime.now(dt.UTC).isoformat()
     cur = conn.cursor()
     try:
         cur.execute(
@@ -689,11 +739,11 @@ def get_image_stats(conn) -> dict:
             total = cur.fetchone()[0]
             set_setting(conn, IMAGES_PROCESSED_TOTAL_KEY, str(total))
 
-    now = dt.datetime.utcnow()
+    now = dt.datetime.now(dt.UTC)
     cutoffs = {
-        "last_24h": (now - dt.timedelta(hours=24)).isoformat() + "+00:00",
-        "last_12h": (now - dt.timedelta(hours=12)).isoformat() + "+00:00",
-        "last_1h": (now - dt.timedelta(hours=1)).isoformat() + "+00:00",
+        "last_24h": (now - dt.timedelta(hours=24)).isoformat(),
+        "last_12h": (now - dt.timedelta(hours=12)).isoformat(),
+        "last_1h": (now - dt.timedelta(hours=1)).isoformat(),
     }
 
     try:
@@ -767,7 +817,7 @@ def upsert_vision_image_cache(
     match_rationale: str | None,
     image_b64: str | None,
 ) -> None:
-    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    now = dt.datetime.now(dt.UTC).isoformat()
     cur = conn.cursor()
     try:
         cur.execute(
@@ -803,7 +853,7 @@ def record_seen_post(
 ) -> None:
     if not signature or not group_url:
         return
-    now = dt.datetime.utcnow().isoformat() + "+00:00"
+    now = dt.datetime.now(dt.UTC).isoformat()
     cur = conn.cursor()
     try:
         cur.execute(
@@ -821,15 +871,16 @@ def record_seen_post(
         log(f"[db] Error recording seen post: {e}")
 
 
-def _azure_vision_configured() -> bool:
+def _azure_vision_configured(azure_vision_endpoint: str = "") -> bool:
+    endpoint = azure_vision_endpoint or os.environ.get("AZURE_VISION_ENDPOINT", "")
     return bool(
-        os.environ.get("AZURE_VISION_ENDPOINT", "").strip()
+        endpoint.strip()
         and os.environ.get("AZURE_VISION_API_KEY", "").strip()
     )
 
 
-def _google_vision_configured() -> bool:
-    if not GOOGLE_VISION_ENABLED:
+def _google_vision_configured(google_vision_enabled: bool = True) -> bool:
+    if not google_vision_enabled:
         return False
     return bool(
         os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
@@ -900,11 +951,16 @@ def _analyze_image_bytes_with_azure(
     image_bytes: bytes,
     keywords: list[str],
     conn,
+    settings=None,
 ) -> tuple[str | None, str | None, int]:
     import requests
 
-    endpoint = os.environ.get("AZURE_VISION_ENDPOINT", "").strip().rstrip("/")
-    api_version = os.environ.get("AZURE_VISION_API_VERSION", "2024-02-01").strip()
+    endpoint = (settings.azure_vision_endpoint if settings else "").strip().rstrip("/")
+    if not endpoint:
+        endpoint = os.environ.get("AZURE_VISION_ENDPOINT", "").strip().rstrip("/")
+    api_version = (settings.azure_vision_api_version if settings else "").strip()
+    if not api_version:
+        api_version = os.environ.get("AZURE_VISION_API_VERSION", "2024-02-01").strip()
     primary_key = os.environ.get("AZURE_VISION_API_KEY", "").strip()
     secondary_key = os.environ.get("AZURE_VISION_API_KEY_SECONDARY", "").strip()
 
@@ -1253,6 +1309,7 @@ def analyze_post_images_with_vision(
     conn,
     image_urls: list[str],
     keywords: list[str],
+    settings=None,
 ) -> tuple[str | None, list[str], str | None]:
     """
     Downloads and analyzes up to 5 images. Uses Azure Vision when configured and
@@ -1264,8 +1321,11 @@ def analyze_post_images_with_vision(
     if not keywords or not image_urls:
         return None, [], None
 
-    azure_ok = _azure_vision_configured()
-    google_ok = _google_vision_configured()
+    if settings is None:
+        settings = RuntimeSettings.load_from_db(conn)
+
+    azure_ok = _azure_vision_configured(settings.azure_vision_endpoint)
+    google_ok = _google_vision_configured(settings.google_vision_enabled)
     if not azure_ok and not google_ok:
         log("[vision] No vision provider configured. Skipping image analysis.")
         return None, [], None
@@ -1281,7 +1341,7 @@ def analyze_post_images_with_vision(
 
     import requests
 
-    max_images = min(len(image_urls), VISION_MAX_IMAGES_PER_POST)
+    max_images = min(len(image_urls), settings.vision_max_images_per_post)
     all_images_b64: list[str] = []
     matched_kw = None
     match_rationale = None
@@ -1309,17 +1369,17 @@ def analyze_post_images_with_vision(
             continue
 
         azure_has_quota = (
-            azure_ok and get_vision_usage(conn, "azure") < AZURE_VISION_MONTHLY_LIMIT
+            azure_ok and get_vision_usage(conn, "azure") < settings.azure_vision_monthly_limit
         )
         google_has_quota = (
             google_ok
             and google_client is not None
-            and get_vision_usage(conn, "google") < GOOGLE_VISION_MONTHLY_LIMIT
+            and get_vision_usage(conn, "google") < settings.google_vision_monthly_limit
         )
 
         if not azure_has_quota and not google_has_quota:
             if not both_exhausted_logged:
-                if not GOOGLE_VISION_ENABLED and azure_ok:
+                if not settings.google_vision_enabled and azure_ok:
                     log(
                         "[vision] Azure monthly quota exhausted; "
                         "skipping image analysis (Google Vision disabled)"
@@ -1352,7 +1412,7 @@ def analyze_post_images_with_vision(
             if azure_has_quota:
                 log("[vision] Using Azure for image analysis...")
                 found_kw, rationale, api_calls = _analyze_image_bytes_with_azure(
-                    image_bytes, keywords, conn
+                    image_bytes, keywords, conn, settings=settings
                 )
                 used_azure = True
                 azure_succeeded = api_calls > 0
@@ -1364,7 +1424,7 @@ def analyze_post_images_with_vision(
             elif azure_ok and not azure_quota_logged:
                 log(
                     f"[vision] Azure monthly quota reached "
-                    f"({AZURE_VISION_MONTHLY_LIMIT}), using Google fallback..."
+                    f"({settings.azure_vision_monthly_limit}), using Google fallback..."
                 )
                 azure_quota_logged = True
 
@@ -1383,7 +1443,7 @@ def analyze_post_images_with_vision(
                 elif google_ok and not google_quota_logged:
                     log(
                         f"[vision] Google monthly quota reached "
-                        f"({GOOGLE_VISION_MONTHLY_LIMIT})"
+                        f"({settings.google_vision_monthly_limit})"
                     )
                     google_quota_logged = True
                 elif not google_ok and used_azure and not google_disabled_logged:
@@ -1892,7 +1952,7 @@ def clean_body(text: str | None) -> str:
     return cleaned.strip()
 
 
-def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
+def load_existing_fb_post_ids(conn, group_url: str, unmatched_recheck_hours: int = 48) -> set[str]:
     """Load fb_post_ids already stored or recently seen for this group."""
     cur = conn.cursor()
     ids: set[str] = set()
@@ -1904,7 +1964,7 @@ def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
         ids.update(row[0] for row in cur.fetchall() if row[0])
     except sqlite3.OperationalError as e:
         log(f"[scrape] Could not load fb_post_ids from posts: {e}")
-    cutoff = _unmatched_seen_cutoff_iso()
+    cutoff = _unmatched_seen_cutoff_iso(unmatched_recheck_hours)
     if cutoff is not None:
         try:
             cur.execute(
@@ -1921,7 +1981,7 @@ def load_existing_fb_post_ids(conn, group_url: str) -> set[str]:
     return ids
 
 
-def load_existing_signatures(conn, group_url: str) -> set[str]:
+def load_existing_signatures(conn, group_url: str, unmatched_recheck_hours: int = 48) -> set[str]:
     """
     Load signatures from posts and recent seen_posts for a group so we don't re-process cards.
     Unmatched seen_posts older than UNMATCHED_RECHECK_HOURS are excluded so keywords can be re-evaluated.
@@ -1942,7 +2002,7 @@ def load_existing_signatures(conn, group_url: str) -> set[str]:
             sigs.update(row[0] for row in cur.fetchall() if row[0])
         except sqlite3.OperationalError:
             log("[scrape] WARNING: posts.signature column missing; existing-signature de-dupe disabled")
-    cutoff = _unmatched_seen_cutoff_iso()
+    cutoff = _unmatched_seen_cutoff_iso(unmatched_recheck_hours)
     if cutoff is not None:
         try:
             cur.execute(
@@ -1963,9 +2023,9 @@ def load_existing_signatures(conn, group_url: str) -> set[str]:
     return sigs
 
 
-def load_expired_seen_signatures(conn, group_url: str) -> set[str]:
+def load_expired_seen_signatures(conn, group_url: str, unmatched_recheck_hours: int = 48) -> set[str]:
     """Load unmatched seen_posts signatures that are past TTL and eligible for recheck."""
-    cutoff = _unmatched_seen_cutoff_iso()
+    cutoff = _unmatched_seen_cutoff_iso(unmatched_recheck_hours)
     if cutoff is None:
         return set()
     cur = conn.cursor()
@@ -2332,7 +2392,7 @@ def save_posts(conn, posts, db_keywords, group_name: str):
             existing_signatures.update(expand_signature_aliases(row_sig))
 
     inserted = 0
-    created_at = dt.datetime.utcnow().isoformat() + "+00:00"
+    created_at = dt.datetime.now(dt.UTC).isoformat()
 
     seen_signatures_this_batch: set[str] = set()
 
@@ -2521,7 +2581,7 @@ def capture_login_debug(driver, step: str) -> tuple[str, str] | None:
     """Save timestamped screenshot + DOM under LOGIN_DEBUG_DIR for login troubleshooting."""
     try:
         os.makedirs(LOGIN_DEBUG_DIR, exist_ok=True)
-        ts = dt.datetime.utcnow().strftime("%Y%m%dT%H%M%S")
+        ts = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S")
         png_path = os.path.join(LOGIN_DEBUG_DIR, f"{ts}_{step}.png")
         html_path = os.path.join(LOGIN_DEBUG_DIR, f"{ts}_{step}.html")
         dump_screenshot_for_debug(driver, png_path)
@@ -2993,7 +3053,7 @@ def attempt_auto_login(driver, conn=None):
             # Send informational alert
             if conn is not None:
                 try:
-                    now_str = dt.datetime.utcnow().isoformat() + "+00:00"
+                    now_str = dt.datetime.now(dt.UTC).isoformat()
                     send_alert(
                         conn,
                         "auto_relogin",
@@ -3146,7 +3206,7 @@ def scroll_feed(driver, count=15, delay=2.5):
             log(f"[scrape] Error during scroll #{i+1}: {e}")
             break
 
-def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
+def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, settings=None):
     """
     One full scrape cycle on the m.facebook.com UI for a specific group:
 
@@ -3158,6 +3218,9 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
       6. Collect posts and match against keywords.
       7. Save all posts with group_url and match metadata.
     """
+    if settings is None:
+        settings = RuntimeSettings.load_from_db(conn)
+
     ensure_on_group_feed(driver, group_url)
 
     # Save debug assets for status endpoints
@@ -3232,9 +3295,9 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     # Make sure our clipboard hook is installed (cheap no-op if already done)
     install_copy_link_hook(driver)
 
-    existing_signatures = load_existing_signatures(conn, group_url)
-    existing_fb_post_ids = load_existing_fb_post_ids(conn, group_url)
-    expired_seen_signatures = load_expired_seen_signatures(conn, group_url)
+    existing_signatures = load_existing_signatures(conn, group_url, unmatched_recheck_hours=settings.unmatched_recheck_hours)
+    existing_fb_post_ids = load_existing_fb_post_ids(conn, group_url, unmatched_recheck_hours=settings.unmatched_recheck_hours)
+    expired_seen_signatures = load_expired_seen_signatures(conn, group_url, unmatched_recheck_hours=settings.unmatched_recheck_hours)
     seen_signatures_this_cycle: set[str] = set()
     seen_fb_post_ids_this_cycle: set[str] = set()
     posts_to_save = []
@@ -3250,7 +3313,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
     db_keywords = load_db_keywords(conn, group_id)
     log(f"[scrape] Active matching keywords for '{group_name}': {db_keywords}")
 
-    for _ in range(MAX_NEW_POSTS_PER_CYCLE):
+    for _ in range(settings.max_new_posts_per_cycle):
         containers = collect_post_containers(driver)
         if not containers:
             log(f"[scrape] No post containers found for group {group_url}; stopping this cycle")
@@ -3296,7 +3359,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 cycle_metrics["rechecked_after_ttl"] += 1
                 log(
                     "[scrape]   RECHECK: signature past "
-                    f"{UNMATCHED_RECHECK_HOURS}h TTL, re-evaluating for keyword match"
+                    f"{settings.unmatched_recheck_hours}h TTL, re-evaluating for keyword match"
                 )
 
             matched_keyword = find_matching_keyword(body, db_keywords)
@@ -3361,23 +3424,23 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str):
                 processed_this_round = True
                 break
 
-            if image_urls and VISION_ON_TEXT_MISS and all_images_cached_with_no_match(conn, image_urls):
+            if image_urls and settings.vision_on_text_miss and all_images_cached_with_no_match(conn, image_urls):
                 log("[scrape]   SKIP vision: all images cached with no prior keyword match")
                 _mark_seen(preliminary_sig, fb_post_id_from_card)
                 processed_this_round = True
                 continue
 
-            if image_urls and not VISION_ON_TEXT_MISS:
+            if image_urls and not settings.vision_on_text_miss:
                 log("[scrape]   SKIP vision: VISION_ON_TEXT_MISS disabled")
                 _mark_seen(preliminary_sig, fb_post_id_from_card)
                 processed_this_round = True
                 continue
 
-            if image_urls and VISION_ON_TEXT_MISS:
+            if image_urls and settings.vision_on_text_miss:
                 cycle_metrics["vision_runs"] += 1
                 log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
                 vision_keyword, alert_images_b64, match_rationale = analyze_post_images_with_vision(
-                    conn, image_urls, db_keywords
+                    conn, image_urls, db_keywords, settings=settings
                 )
                 if vision_keyword:
                     cycle_metrics["vision_matches"] += 1
@@ -3499,7 +3562,7 @@ def prune_old_posts(conn):
     """
     cur = conn.cursor()
     try:
-        three_days_ago = (dt.datetime.utcnow() - dt.timedelta(days=3)).isoformat()
+        three_days_ago = (dt.datetime.now(dt.UTC) - dt.timedelta(days=3)).isoformat()
         cur.execute(
             "DELETE FROM posts WHERE created_at < ? AND matched_keyword IS NULL",
             (three_days_ago,),
@@ -3561,7 +3624,7 @@ def verify_matched_links_validity(driver, conn):
     log("[validity] Checking validity of recently matched post links...")
     cur = conn.cursor()
     # Fetch up to 5 recently matched posts (from last 48 hours) that are still marked as valid or untested
-    forty_eight_hours_ago = (dt.datetime.utcnow() - dt.timedelta(hours=48)).isoformat()
+    forty_eight_hours_ago = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=48)).isoformat()
     try:
         cur.execute(
             """
@@ -3612,24 +3675,26 @@ def main_loop():
     log(f"       LOGIN_DEBUG_DIR={os.path.abspath(LOGIN_DEBUG_DIR)}")
     log(f"       HEADLESS={HEADLESS}")
     log(f"       MOBILE_USER_AGENT={MOBILE_USER_AGENT}")
-    log(f"       Interval={MIN_INTERVAL_SECONDS}-{MAX_INTERVAL_SECONDS} seconds")
-    if GOOGLE_VISION_ENABLED:
-        log("[vision] Google Vision fallback enabled")
-    else:
-        log("[vision] Google Vision disabled (GOOGLE_VISION_ENABLED=0)")
-    log(f"       VISION_MAX_IMAGES_PER_POST={VISION_MAX_IMAGES_PER_POST}")
-    log(f"       UNMATCHED_RECHECK_HOURS={UNMATCHED_RECHECK_HOURS}")
-    if VISION_ON_TEXT_MISS:
-        log("[vision] Vision on text miss enabled")
-    else:
-        log("[vision] Vision on text miss disabled (VISION_ON_TEXT_MISS=0)")
-    log("")
 
     while True:
-        cycle_start = dt.datetime.utcnow().isoformat() + "+00:00"
+        settings = RuntimeSettings.load_from_db(conn)
+        
+        cycle_start = dt.datetime.now(dt.UTC).isoformat()
         global LAST_RUN
         LAST_RUN = cycle_start
         log(f"[main] === New cycle at {cycle_start} UTC ===")
+        log(f"       Interval={settings.min_interval_seconds}-{settings.max_interval_seconds} seconds")
+        if settings.google_vision_enabled:
+            log("[vision] Google Vision fallback enabled")
+        else:
+            log("[vision] Google Vision disabled (google_vision_enabled=0)")
+        log(f"       vision_max_images_per_post={settings.vision_max_images_per_post}")
+        log(f"       unmatched_recheck_hours={settings.unmatched_recheck_hours}")
+        if settings.vision_on_text_miss:
+            log("[vision] Vision on text miss enabled")
+        else:
+            log("[vision] Vision on text miss disabled (vision_on_text_miss=0)")
+        log("")
 
         # Clean up temp directories in /tmp to prevent disk space leaks
         cleanup_temp_files()
@@ -3663,7 +3728,7 @@ def main_loop():
                         group_id, group_name, group_url = group_row
                         log(f"[main] Processing group: '{group_name}' ({group_url})")
                         try:
-                            scrape_once(driver, conn, group_id, group_name, group_url)
+                            scrape_once(driver, conn, group_id, group_name, group_url, settings=settings)
                         except Exception as e:
                             log(f"[main] Error scraping group '{group_name}': {e}")
                             if honeybadger_key:
@@ -3704,7 +3769,7 @@ def main_loop():
                     log(f"[driver] Error closing Chrome instance: {e}")
                 driver = None
 
-        wait_s = random.uniform(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)
+        wait_s = random.uniform(settings.min_interval_seconds, settings.max_interval_seconds)
         log(f"[main] Sleeping for {int(wait_s)} seconds...")
         time.sleep(wait_s)
 

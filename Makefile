@@ -13,8 +13,7 @@ help:
 	@echo "  docker-stop          Stop the running Docker containers"
 
 install:
-	.venv/bin/pip install -r requirements.txt
-	.venv/bin/pip install pytest httpx
+	.venv/bin/pip install -e ".[dev]"
 
 test:
 	PYTHONPATH=. .venv/bin/pytest -v tests/
@@ -23,7 +22,7 @@ run:
 	PYTHONPATH=. .venv/bin/python main.py
 
 export-cookies:
-	PYTHONPATH=. .venv/bin/python scraper/export_cookies.py
+	PYTHONPATH=. .venv/bin/python -m scraper.export_cookies
 
 sync-cookies:
 	./scripts/sync_cookies_to_fly.sh
