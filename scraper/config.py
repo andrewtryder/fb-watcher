@@ -14,6 +14,37 @@ if os.path.exists(env_path):
                 os.environ.setdefault(key.strip(), val.strip())
 
 # Store configurations in a private dictionary so module-level __getattr__ intercepts all access
+import typing
+
+TARGET_URL: typing.Optional[str]
+TARGET_URLS: list[str]
+CHROME_PROFILE_PATH: str
+honeybadger_key: typing.Optional[str]
+KEYWORDS: list[str]
+DB_PATH: str
+COOKIES_JSON_PATH: str
+LOGIN_DEBUG_DIR: str
+MIN_INTERVAL_SECONDS: int
+MAX_INTERVAL_SECONDS: int
+HEADLESS: bool
+MAX_NEW_POSTS_PER_CYCLE: int
+FB_EMAIL: str
+FB_PASSWORD: str
+POST_ID_RE: re.Pattern
+SMTP_SERVER: str
+SMTP_PORT: int
+SMTP_USER: str
+SMTP_PASSWORD: str
+ALERT_RECIPIENT: str
+GOOGLE_VISION_ENABLED: bool
+AZURE_VISION_ENABLED: bool
+VISION_ON_TEXT_MISS: bool
+AZURE_VISION_MONTHLY_LIMIT: int
+GOOGLE_VISION_MONTHLY_LIMIT: int
+VISION_MAX_IMAGES_PER_POST: int
+LAST_RUN: typing.Optional[float]
+SESSION_STATUS: str
+
 _values = {}
 
 _values["TARGET_URL"] = os.getenv("TARGET_URL")

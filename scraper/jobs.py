@@ -33,6 +33,7 @@ from scraper.browser import (
     attempt_auto_login,
     ensure_on_group_feed,
     scroll_feed,
+    scroll_feed_adaptive,
     dump_screenshot_for_debug,
     dump_dom_via_js,
     capture_login_debug,
@@ -41,6 +42,7 @@ from scraper.facebook_parser import (
     verify_matched_links_validity,
     install_copy_link_hook,
     collect_post_containers,
+    expand_post_text,
     extract_post_from_container,
     make_post_signature,
     find_matching_keyword,
@@ -400,7 +402,14 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
         health_state.reset_failure("consecutive_facebook_session_failures")
         session_breaker.record_success()
 
-    scr.scroll_feed(driver, count=15, delay=2.5)
+    scr.scroll_feed(
+        driver,
+        count=15,
+        delay=2.5,
+        target_candidates=settings.max_new_posts_per_cycle,
+        no_growth_limit=3,
+        collector=scr.collect_post_containers
+    )
     scr.install_copy_link_hook(driver)
 
     from scraper.db import (
@@ -434,6 +443,11 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
         processed_this_round = False
 
         for idx, container in enumerate(containers):
+            try:
+                scr.expand_post_text(driver, container)
+            except Exception as e:
+                log(f"[scrape] Error expanding See more: {e}")
+
             extracted = scr.extract_post_from_container(container)
             if extracted is None:
                 continue

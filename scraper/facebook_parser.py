@@ -5,6 +5,7 @@ import time
 import random
 import datetime as dt
 import sqlite3
+from bs4 import BeautifulSoup
 from selenium.webdriver.common.by import By
 from selenium.common.exceptions import (
     NoSuchElementException,
@@ -18,12 +19,61 @@ from scraper.browser import UI_NOISE_TOKENS, dump_screenshot_for_debug, dump_dom
 
 POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|/share/[a-z]/|story_fbid=)([a-zA-Z0-9_-]+)")
 
-def extract_post_id(url: str | None):
+def extract_post_id(url: str | None) -> str | None:
     if not url:
         return None
-    match = POST_ID_RE.search(url)
-    if match:
-        return match.group(1)
+    try:
+        # Strip tracking hash if present
+        url = url.split("#", 1)[0].strip()
+        parsed = urllib.parse.urlparse(url)
+        path = parsed.path
+        query = parsed.query
+        
+        # 1. Check path segments
+        segments = [s for s in path.split("/") if s]
+        
+        # Check /groups/<group_id>/posts/<post_id> or /groups/<group_id>/permalink/<post_id>
+        if len(segments) >= 4 and segments[0] == "groups":
+            if segments[2] in ("posts", "permalink"):
+                return segments[3]
+                
+        # Check /posts/<post_id> or /permalink/<post_id>
+        if len(segments) >= 2 and segments[0] in ("posts", "permalink"):
+            return segments[1]
+            
+        # Check /photos/<post_id> or /videos/<post_id>
+        if len(segments) >= 2 and segments[0] in ("photos", "videos"):
+            for seg in reversed(segments[1:]):
+                if seg.isdigit() or (len(seg) > 5 and re.match(r'^[a-zA-Z0-9_-]+$', seg)):
+                    return seg
+                    
+        # 2. Check query params
+        query_params = urllib.parse.parse_qs(query)
+        query_keys = ["story_fbid", "fbid", "multi_permalinks", "v", "id"]
+        for key in query_keys:
+            if key in query_params:
+                val = query_params[key][0]
+                if val:
+                    return val
+                    
+        # 3. Fallback: regex search on the entire URL
+        patterns = [
+            r'/posts/([a-zA-Z0-9_-]+)',
+            r'/permalink/([a-zA-Z0-9_-]+)',
+            r'/photos/([a-zA-Z0-9_-]+)',
+            r'/videos/([a-zA-Z0-9_-]+)',
+            r'story_fbid=([a-zA-Z0-9_-]+)',
+            r'fbid=([a-zA-Z0-9_-]+)',
+            r'multi_permalinks=([a-zA-Z0-9_-]+)',
+            r'[?&]v=([a-zA-Z0-9_-]+)',
+            r'/share/[a-z]/([a-zA-Z0-9_-]+)',
+        ]
+        for pat in patterns:
+            match = re.search(pat, url)
+            if match:
+                return match.group(1)
+    except Exception as e:
+        log(f"[url] Error extracting post ID from '{url}': {e}")
     return None
 
 def canonicalize_url(url: str | None) -> str | None:
@@ -112,23 +162,308 @@ def clean_body(text: str | None) -> str:
     cleaned = re.sub(r"\s+", " ", text)
     return cleaned.strip()
 
+def _element_fingerprint(element) -> str:
+    try:
+        return element.id
+    except Exception:
+        return ""
+
+def _dedupe_elements(elements):
+    seen = set()
+    deduped = []
+    for el in elements:
+        try:
+            fp = _element_fingerprint(el)
+            if fp and fp not in seen:
+                seen.add(fp)
+                deduped.append(el)
+        except Exception:
+            pass
+    return deduped
+
+def _find_post_ancestor(element):
+    """Climb up from a text node or preview element to a likely enclosing post/card container."""
+    try:
+        ancestor = element.parent.execute_script(
+            """
+            var el = arguments[0];
+            var depth = 0;
+            while (el && depth < 12) {
+                if (el.getAttribute('data-tracking-duration-id')) {
+                    return el;
+                }
+                if (el.getAttribute('role') === 'article') {
+                    return el;
+                }
+                var pagelet = el.getAttribute('data-pagelet');
+                if (pagelet && pagelet.indexOf('FeedUnit_') === 0) {
+                    return el;
+                }
+                if (el.tagName === 'BODY' || el.tagName === 'HTML') {
+                    break;
+                }
+                el = el.parentElement;
+                depth++;
+            }
+            return arguments[0];
+            """,
+            element
+        )
+        return ancestor
+    except Exception as e:
+        log(f"[scrape] Error climbing to ancestor: {e}")
+        return element
+
 def collect_post_containers(driver):
     log("[scrape] Collecting post containers from feed (no scrolling)...")
+    
+    # Strategy 1: Primary Mobile Selector
     try:
-        containers = driver.find_elements(
+        primary_containers = driver.find_elements(
             By.XPATH,
             "//div[@data-tracking-duration-id and "
             ".//div[starts-with(@data-testid, 'post-profile-image')] and "
             ".//span[contains(@class,'f2') and contains(@class,'a')] and "
             ".//span[contains(@class,'f5')]]"
         )
+        if primary_containers:
+            log(f"[scrape] Strategy 1 (Primary XPath) found {len(primary_containers)} candidates")
+            return _dedupe_elements(primary_containers)
     except Exception as e:
-        log(f"[scrape] Error while finding post containers: {e}")
-        containers = []
-    log(f"[scrape] Found {len(containers)} candidate post containers on feed page")
-    return containers
+        log(f"[scrape] Strategy 1 failed: {e}")
+
+    # Fallback strategies
+    fallbacks = [
+        ("Strategy 2 (div[role='article'])", By.CSS_SELECTOR, "div[role='article']", False),
+        ("Strategy 3 (div[data-ad-preview='message'])", By.CSS_SELECTOR, "div[data-ad-preview='message']", True),
+        ("Strategy 4 (div[data-ad-rendering-role='story_message'])", By.CSS_SELECTOR, "div[data-ad-rendering-role='story_message']", True),
+        ("Strategy 5 (div[data-pagelet^='FeedUnit_'])", By.CSS_SELECTOR, "div[data-pagelet^='FeedUnit_']", False),
+        ("Strategy 6 (Combined CSS)", By.CSS_SELECTOR, "div[role='article'], div[data-ad-preview='message'], div[data-pagelet^='FeedUnit_']", True),
+    ]
+
+    for name, by, query, climb in fallbacks:
+        try:
+            elements = driver.find_elements(by, query)
+            if elements:
+                log(f"[scrape] {name} found {len(elements)} raw elements")
+                resolved = []
+                for el in elements:
+                    if climb:
+                        resolved.append(_find_post_ancestor(el))
+                    else:
+                        resolved.append(el)
+                deduped = _dedupe_elements(resolved)
+                if deduped:
+                    log(f"[scrape] {name} resolved to {len(deduped)} deduplicated post containers")
+                    return deduped
+        except Exception as e:
+            log(f"[scrape] {name} failed: {e}")
+
+    log("[scrape] All post container strategies found 0 candidates")
+    return []
+
+def expand_post_text(driver, container) -> bool:
+    """
+    Find and click 'See more' or 'Show more' controls inside a specific post container.
+    Returns True if at least one expansion click was attempted/succeeded.
+    """
+    xpaths = [
+        ".//div[@role='button'][contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]",
+        ".//a[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]",
+        ".//span[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]"
+    ]
+    
+    clicked_any = False
+    for xpath in xpaths:
+        try:
+            buttons = container.find_elements(By.XPATH, xpath)
+            for btn in buttons:
+                # Scroll the button into view
+                try:
+                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
+                    time.sleep(0.5)
+                except Exception as scroll_err:
+                    log(f"[scrape] Scroll for see-more failed: {scroll_err}")
+                
+                # Try clicking using normal Selenium click
+                try:
+                    btn.click()
+                    clicked_any = True
+                    log("[scrape] Clicked 'See more' expansion button via Selenium click")
+                    time.sleep(random.uniform(0.5, 1.0))
+                except Exception:
+                    # Fallback to JS click
+                    try:
+                        driver.execute_script("arguments[0].click();", btn)
+                        clicked_any = True
+                        log("[scrape] Clicked 'See more' expansion button via JS click fallback")
+                        time.sleep(random.uniform(0.5, 1.0))
+                    except Exception as click_err:
+                        log(f"[scrape] See-more click failed: {click_err}")
+        except Exception as e:
+            log(f"[scrape] Error finding see-more buttons with path '{xpath}': {e}")
+            
+    return clicked_any
+
+def _extract_post_from_html_snapshot(html: str):
+    soup = BeautifulSoup(html, "html.parser")
+    
+    # 1. Author
+    author = ""
+    author_selectors = [
+        "h2 a[role='link'] strong",
+        "h2 strong",
+        "h3 strong",
+        "a[href*='/user/'] span",
+        "a[href*='/profile.php'] span",
+        "span.f2.a",
+    ]
+    for sel in author_selectors:
+        found = soup.select_one(sel)
+        if found:
+            author = found.get_text().strip()
+            if author:
+                break
+    
+    # 2. Timestamp/time text
+    fb_post_time_raw = ""
+    abbr = soup.find("abbr")
+    if abbr and abbr.get("title"):
+        fb_post_time_raw = abbr.get("title").strip()
+    
+    if not fb_post_time_raw:
+        for span in soup.select("span.f5"):
+            txt = span.get_text().strip()
+            lower = txt.lower()
+            if any(ch in txt for ch in "hmdw") or "yesterday" in lower or " at " in lower:
+                if not any(tok in lower for tok in UI_NOISE_TOKENS):
+                    fb_post_time_raw = txt
+                    break
+
+    if not fb_post_time_raw:
+        for element in soup.find_all(attrs={"aria-label": True}):
+            aria = element["aria-label"].strip()
+            if not aria:
+                continue
+            m = re.search(
+                r'(\d+\s+(?:second|minute|hour|day|week)s?\s+ago|yesterday\s+at\s+[\d:apm ]+)',
+                aria, re.IGNORECASE
+            )
+            if m:
+                fb_post_time_raw = m.group(1)
+                break
+                
+    fb_post_time = clean_time(fb_post_time_raw)
+
+    # 3. Body text
+    body_raw = ""
+    body_selectors = [
+        "div[data-ad-rendering-role='story_message']",
+        "div[data-ad-preview='message']",
+        "div[data-ad-comet-preview='message']",
+    ]
+    for sel in body_selectors:
+        found = soup.select_one(sel)
+        if found:
+            body_raw = found.get_text().strip()
+            if body_raw:
+                break
+                
+    if not body_raw:
+        native_texts = []
+        for div in soup.find_all("div"):
+            classes = div.get("class", [])
+            if classes and any("native-text" in c for c in classes):
+                txt = div.get_text().strip()
+                if txt and txt != author:
+                    lower = txt.lower()
+                    if any(tok in lower for tok in UI_NOISE_TOKENS) and len(txt) < 60:
+                        continue
+                    native_texts.append(txt)
+        if native_texts:
+            body_raw = max(native_texts, key=len)
+
+    if not body_raw:
+        auto_dirs = []
+        for div in soup.select("div[dir='auto']"):
+            if div.find_parent(["button", "a"]):
+                continue
+            txt = div.get_text().strip()
+            if txt and txt != author:
+                lower = txt.lower()
+                if any(tok in lower for tok in UI_NOISE_TOKENS) and len(txt) < 60:
+                    continue
+                auto_dirs.append(txt)
+        if auto_dirs:
+            body_raw = max(auto_dirs, key=len)
+
+    body = clean_body(body_raw)
+
+    # 4. Image URLs
+    image_urls = []
+    for img in soup.find_all("img"):
+        src = img.get("src")
+        if not src:
+            continue
+        lower_src = src.lower()
+        if "emoji.php" in lower_src:
+            continue
+        if lower_src.startswith("data:image/svg+xml"):
+            continue
+        if "/rsrc.php/" in lower_src:
+            continue
+        try:
+            w = int(img.get("width", "0"))
+            h = int(img.get("height", "0"))
+        except ValueError:
+            w = h = 0
+            
+        if w and h and (w < 80 or h < 80):
+            continue
+            
+        if src not in image_urls:
+            image_urls.append(src)
+
+    # 5. Candidate post ID
+    fb_post_id = None
+    anchor_selectors = [
+        "a[href*='story.php']",
+        "a[href*='/permalink/']",
+        "a[href*='/posts/']",
+        "a[href*='/groups/']",
+        "a[href*='/photos/']",
+        "a[href*='/videos/']",
+    ]
+    for sel in anchor_selectors:
+        for a in soup.select(sel):
+            href = a.get("href")
+            if href:
+                extracted_id = extract_post_id(href)
+                if extracted_id:
+                    fb_post_id = extracted_id
+                    break
+        if fb_post_id:
+            break
+
+    return author, fb_post_time, body, image_urls, fb_post_id
 
 def extract_post_from_container(container):
+    try:
+        html = container.get_attribute("outerHTML")
+        if html:
+            snapshot_data = _extract_post_from_html_snapshot(html)
+            if snapshot_data:
+                author, fb_post_time, body, image_urls, fb_post_id = snapshot_data
+                if author and (body or image_urls):
+                    log(f"[scrape] Successfully extracted post from HTML snapshot: author='{author}'")
+                    return author, fb_post_time, body, None, image_urls, fb_post_id
+    except Exception as e:
+        log(f"[scrape] HTML snapshot parsing failed, falling back to Selenium: {e}")
+
+    # Fallback to pure Selenium-based extraction
+    return _extract_post_from_container_selenium(container)
+
+def _extract_post_from_container_selenium(container):
     try:
         author_span = container.find_element(By.CSS_SELECTOR, "span.f2.a")
         author = (author_span.text or "").strip()
@@ -300,7 +635,7 @@ def install_copy_link_hook(driver):
     except Exception as e:
         log(f"[driver] Error installing clipboard hook: {e}")
 
-def get_permalink_via_copy_link(driver, author: str, timeout: int = 10):
+def get_permalink_via_copy_link(driver, card_element, timeout: int = 10):
     try:
         # Reset last copied text
         driver.execute_script("window.__last_copied_text = null;")
@@ -308,30 +643,19 @@ def get_permalink_via_copy_link(driver, author: str, timeout: int = 10):
         log(f"[nav] Failed to reset copied text hook: {e}")
         return None, None
 
-    # Try to find 'More' or 'Actions' button for this author's card
-    # Usually matches: //div[@data-tracking-duration-id][.//span[contains(text(), 'author')]]//div[@aria-label='More options' or @aria-label='Actions']
-    try:
-        card = driver.find_element(
-            By.XPATH,
-            f"//div[@data-tracking-duration-id and .//span[contains(@class,'f2') and contains(@class,'a') and contains(text(),'{author}')]]"
-        )
-    except Exception:
-        log(f"[nav] Could not locate feed card for author '{author}' to invoke Copy link menu")
-        return None, None
-
     try:
         # Scroll to card
-        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", card)
+        driver.execute_script("arguments[0].scrollIntoView({block:'center'});", card_element)
         time.sleep(1)
         
-        more_btn = card.find_element(
+        more_btn = card_element.find_element(
             By.XPATH,
             ".//div[@aria-label='More options' or @aria-label='Actions' or @aria-label='More'] | .//span[@aria-label='More']"
         )
         driver.execute_script("arguments[0].click();", more_btn)
         time.sleep(random.uniform(2, 4))
     except Exception as e:
-        log(f"[nav] Failed finding/clicking actions menu for '{author}': {e}")
+        log(f"[nav] Failed finding/clicking actions menu for card_element: {e}")
         return None, None
 
     # Locate 'Copy link' in modal sheet
@@ -361,7 +685,7 @@ def get_permalink_via_copy_link(driver, author: str, timeout: int = 10):
         log(f"[nav] Failed finding/clicking 'Copy link': {e}")
         # Dismiss menu by clicking card
         try:
-            driver.execute_script("arguments[0].click();", card)
+            driver.execute_script("arguments[0].click();", card_element)
         except Exception:
             pass
         return None, None
@@ -395,16 +719,39 @@ def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
         return None, None
 
     try:
-        anchors = card_element.find_elements(
-            By.CSS_SELECTOR,
-            "a[href*='story.php'], a[href*='/permalink/']"
-        )
+        selectors = [
+            "a[href*='story.php']",
+            "a[href*='/permalink/']",
+            "a[href*='/posts/']",
+            "a[href*='/groups/'][href*='/posts/']",
+            "a[href*='/photos/']",
+            "a[href*='/videos/']",
+            "a[href*='fbid=']"
+        ]
+        anchors = []
+        for sel in selectors:
+            try:
+                anchors.extend(card_element.find_elements(By.CSS_SELECTOR, sel))
+            except Exception:
+                pass
     except StaleElementReferenceException:
         log("[nav] Card element went stale before we could find anchors; skipping")
         anchors = []
 
-    if anchors:
-        link_el = anchors[0]
+    # Deduplicate keeping original order
+    seen_hrefs = set()
+    unique_anchors = []
+    for a in anchors:
+        try:
+            href = a.get_attribute("href")
+            if href and href not in seen_hrefs:
+                seen_hrefs.add(href)
+                unique_anchors.append(a)
+        except Exception:
+            pass
+
+    if unique_anchors:
+        link_el = unique_anchors[0]
         try:
             driver.execute_script("arguments[0].scrollIntoView({block:'center'});", link_el)
         except Exception:
@@ -443,7 +790,7 @@ def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
                 return current, fb_post_id
 
     log("[nav] No usable story/permalink anchor inside card; trying Copy link fallback")
-    return get_permalink_via_copy_link(driver, author, timeout=timeout)
+    return get_permalink_via_copy_link(driver, card_element, timeout=timeout)
 
 def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
     if not text or not keywords:
