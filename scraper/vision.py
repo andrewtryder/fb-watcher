@@ -19,7 +19,9 @@ from scraper.facebook_parser import find_matching_keyword_in_labels
 GOOGLE_VISION_MONTHLY_LIMIT = int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"))
 AZURE_VISION_MONTHLY_LIMIT = int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"))
 
-def _azure_vision_configured(azure_vision_endpoint: str = "") -> bool:
+def _azure_vision_configured(azure_vision_endpoint: str = "", azure_vision_enabled: bool = True) -> bool:
+    if not azure_vision_enabled:
+        return False
     endpoint = azure_vision_endpoint or os.environ.get("AZURE_VISION_ENDPOINT", "")
     return bool(
         endpoint.strip()
@@ -222,7 +224,7 @@ def analyze_post_images_with_vision(
     if settings is None:
         settings = RuntimeSettings.load_from_db(conn)
 
-    azure_ok = _azure_vision_configured(settings.azure_vision_endpoint)
+    azure_ok = _azure_vision_configured(settings.azure_vision_endpoint, getattr(settings, "azure_vision_enabled", True))
     google_ok = _google_vision_configured(settings.google_vision_enabled)
     if not azure_ok and not google_ok:
         log("[vision] No vision provider configured. Skipping image analysis.")

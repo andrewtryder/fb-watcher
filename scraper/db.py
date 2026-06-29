@@ -285,8 +285,9 @@ def seed_default_settings(conn):
         "unmatched_recheck_hours": os.getenv("UNMATCHED_RECHECK_HOURS", "48"),
         "vision_on_text_miss": os.getenv("VISION_ON_TEXT_MISS", "1"),
         "google_vision_enabled": os.getenv("GOOGLE_VISION_ENABLED", "1"),
+        "azure_vision_enabled": os.getenv("AZURE_VISION_ENABLED", "1"),
         "azure_vision_endpoint": os.getenv("AZURE_VISION_ENDPOINT", ""),
-        "azure_vision_api_version": os.getenv("AZURE_VISION_API_VERSION", "2023-07-01-preview"),
+        "azure_vision_api_version": os.getenv("AZURE_VISION_API_VERSION", "2023-10-01"),
         "azure_vision_monthly_limit": os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"),
         "google_vision_monthly_limit": os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000")
     }

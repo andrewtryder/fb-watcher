@@ -67,6 +67,7 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "").strip("'\"")
 ALERT_RECIPIENT = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")).strip("'\"")
 
 GOOGLE_VISION_ENABLED = os.getenv("GOOGLE_VISION_ENABLED", "1").strip().lower() not in ("0", "false")
+AZURE_VISION_ENABLED = os.getenv("AZURE_VISION_ENABLED", "1").strip().lower() not in ("0", "false")
 VISION_ON_TEXT_MISS = os.getenv("VISION_ON_TEXT_MISS", "1").strip().lower() not in ("0", "false")
 AZURE_VISION_MONTHLY_LIMIT = int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"))
 GOOGLE_VISION_MONTHLY_LIMIT = int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"))
