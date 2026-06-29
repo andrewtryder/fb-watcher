@@ -1316,3 +1316,121 @@ def test_save_posts_records_seen_post_on_match(mock_send_alert, tmp_path):
     assert cur.fetchone()[0] == 1
     conn.close()
 
+
+def test_extract_post_id_group_posts_url():
+    from scraper.facebook_parser import extract_post_id
+    assert extract_post_id("https://www.facebook.com/groups/12345/posts/67890/?ref=share") == "67890"
+    assert extract_post_id("https://www.facebook.com/groups/12345/permalink/67890/") == "67890"
+
+def test_extract_post_id_story_fbid():
+    from scraper.facebook_parser import extract_post_id
+    assert extract_post_id("https://m.facebook.com/story.php?story_fbid=556677&id=8899") == "556677"
+    assert extract_post_id("https://m.facebook.com/story.php?multi_permalinks=112233&id=8899") == "112233"
+
+def test_extract_post_id_fbid():
+    from scraper.facebook_parser import extract_post_id
+    assert extract_post_id("https://www.facebook.com/photo.php?fbid=999888") == "999888"
+    assert extract_post_id("https://www.facebook.com/watch/?v=777666") == "777666"
+    assert extract_post_id("https://www.facebook.com/groups/123/posts/abc_def123/") == "abc_def123"
+
+def test_extract_post_from_html_snapshot_basic_post():
+    from scraper.facebook_parser import _extract_post_from_html_snapshot
+    html = """
+    <div role="article">
+        <h2><strong>John Doe</strong></h2>
+        <abbr title="Monday, June 29, 2026 at 10:00 AM">10h ago</abbr>
+        <div data-ad-preview="message">Looking for a free bike frame to build up. Any condition is fine.</div>
+        <a href="/groups/123/posts/77777/">permalink</a>
+    </div>
+    """
+    author, fb_post_time, body, image_urls, fb_post_id = _extract_post_from_html_snapshot(html)
+    assert author == "John Doe"
+    assert fb_post_time == "Monday, June 29, 2026 at 10:00 AM"
+    assert "free bike frame" in body
+    assert len(image_urls) == 0
+    assert fb_post_id == "77777"
+
+def test_extract_post_from_html_snapshot_image_only():
+    from scraper.facebook_parser import _extract_post_from_html_snapshot
+    html = """
+    <div role="article">
+        <h3><strong>Jane Smith</strong></h3>
+        <span class="f5">5h ago</span>
+        <img src="https://cdn.facebook.com/images/nice_pic.jpg" width="600" height="400">
+        <a href="/groups/123/permalink/88888/">permalink</a>
+    </div>
+    """
+    author, fb_post_time, body, image_urls, fb_post_id = _extract_post_from_html_snapshot(html)
+    assert author == "Jane Smith"
+    assert "5h ago" in fb_post_time
+    assert body == ""
+    assert image_urls == ["https://cdn.facebook.com/images/nice_pic.jpg"]
+    assert fb_post_id == "88888"
+
+def test_collect_post_containers_uses_fallback_when_primary_empty():
+    from unittest.mock import MagicMock
+    from scraper.facebook_parser import collect_post_containers
+    
+    mock_driver = MagicMock()
+    
+    mock_el = MagicMock()
+    mock_el.id = "elem123"
+    
+    def side_effect(by, query):
+        if by == "xpath":
+            return []
+        if by == "css selector" and query == "div[role='article']":
+            return [mock_el]
+        return []
+        
+    mock_driver.find_elements.side_effect = side_effect
+    
+    containers = collect_post_containers(mock_driver)
+    assert len(containers) == 1
+    assert containers[0] == mock_el
+
+def test_adaptive_scroll_stops_after_no_growth():
+    from unittest.mock import MagicMock
+    from scraper.browser import scroll_feed_adaptive
+    
+    mock_driver = MagicMock()
+    mock_driver.execute_script.return_value = 800
+    
+    mock_collector = MagicMock(return_value=[MagicMock(), MagicMock()])
+    
+    res = scroll_feed_adaptive(
+        mock_driver,
+        target_candidates=10,
+        max_scrolls=5,
+        base_delay=0.1,
+        no_growth_limit=2,
+        collector=mock_collector
+    )
+    
+    assert res["scrolls"] == 2
+    assert res["stopped_reason"] == "no_growth"
+
+def test_get_permalink_copy_link_uses_passed_card_not_author_lookup():
+    from unittest.mock import MagicMock
+    from scraper.facebook_parser import get_permalink_via_copy_link
+    
+    mock_driver = MagicMock()
+    mock_card = MagicMock()
+    mock_more_btn = MagicMock()
+    mock_card.find_element.return_value = mock_more_btn
+    
+    mock_copy_btn = MagicMock()
+    mock_copy_btn.text = "Copy link"
+    
+    mock_driver.find_elements.return_value = [mock_copy_btn]
+    
+    mock_driver.execute_script.side_effect = lambda script, *args: "https://www.facebook.com/groups/123/posts/456" if "window.__last_copied_text" in script else None
+    
+    canonical, fb_post_id = get_permalink_via_copy_link(mock_driver, mock_card, timeout=2)
+    
+    assert canonical == "https://www.facebook.com/groups/123/posts/456"
+    assert fb_post_id == "456"
+    
+    mock_card.find_element.assert_called_once()
+    mock_driver.find_element.assert_not_called()
+

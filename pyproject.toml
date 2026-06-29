@@ -20,6 +20,7 @@ dependencies = [
     "requests",
     "honeybadger",
     "setuptools",
+    "beautifulsoup4",
 ]
 
 [project.optional-dependencies]

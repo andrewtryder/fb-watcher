@@ -627,27 +627,107 @@ def detect_risk_checkpoint(driver) -> str | None:
         pass
     return None
 
-def scroll_feed(driver, count=15, delay=2.5):
-    log(f"[scrape] Scrolling down feed {count} times to load more posts...")
+def scroll_feed_adaptive(
+    driver,
+    target_candidates=None,
+    max_scrolls=20,
+    base_delay=2.5,
+    no_growth_limit=3,
+    collector=None
+) -> dict:
+    log(f"[scrape] Starting adaptive feed scroll. Target candidates: {target_candidates}")
+    
     try:
-        viewport_height = driver.execute_script("return window.innerHeight || document.documentElement.clientHeight || 800;")
+        val = driver.execute_script("return window.innerHeight || document.documentElement.clientHeight || 800;")
+        if isinstance(val, (int, float)):
+            viewport_height = int(val)
+        else:
+            viewport_height = 800
     except Exception:
         viewport_height = 800
-
+        
     scroll_step = max(viewport_height, 600)
-    for i in range(count):
+    
+    prev_count = 0
+    if collector:
+        try:
+            prev_count = len(collector(driver))
+            log(f"[scrape] Initial candidate count before scroll: {prev_count}")
+        except Exception as e:
+            log(f"[scrape] Error running initial collector check: {e}")
+            
+    scrolls_done = 0
+    no_growth_streak = 0
+    stopped_reason = "max_scrolls"
+    
+    for i in range(max_scrolls):
+        if target_candidates is not None and prev_count >= target_candidates:
+            stopped_reason = "target_reached"
+            log(f"[scrape] Stopping scroll early: candidate count {prev_count} reached target {target_candidates}")
+            break
+            
         try:
             current_y = driver.execute_script("return window.pageYOffset || document.documentElement.scrollTop || 0;")
             target_y = current_y + scroll_step
+            
             driver.execute_script(f"window.scrollTo(0, {target_y // 2});")
             time.sleep(0.5)
             driver.execute_script(f"window.scrollTo(0, {target_y});")
+            
+            delay = random.uniform(base_delay * 0.7, base_delay * 1.4)
             time.sleep(delay)
+            
+            scrolls_done += 1
             new_y = driver.execute_script("return window.pageYOffset || document.documentElement.scrollTop || 0;")
-            log(f"[scrape]   Scroll {i+1}/{count}: scrolled to y={new_y}")
+            
+            curr_count = prev_count
+            if collector:
+                try:
+                    curr_count = len(collector(driver))
+                except Exception as e:
+                    log(f"[scrape] Error running collector check during scroll: {e}")
+                    
+            delta = curr_count - prev_count
+            if delta > 0:
+                no_growth_streak = 0
+            else:
+                no_growth_streak += 1
+                
+            log(
+                f"[scrape] Scroll {scrolls_done}/{max_scrolls}: scrolled to y={new_y}, "
+                f"candidates={curr_count} (delta={delta:+d}), streak={no_growth_streak}"
+            )
+            
+            prev_count = curr_count
+            
+            if no_growth_streak >= no_growth_limit:
+                stopped_reason = "no_growth"
+                log(f"[scrape] Stopping scroll early: candidate count did not grow for {no_growth_limit} scrolls")
+                break
         except Exception as e:
+            stopped_reason = f"error: {str(e)}"
             log(f"[scrape] Error during scroll #{i+1}: {e}")
             break
+            
+    res = {
+        "scrolls": scrolls_done,
+        "final_candidate_count": prev_count,
+        "no_growth_streak": no_growth_streak,
+        "stopped_reason": stopped_reason
+    }
+    log(f"[scrape] Adaptive scroll finished: {res}")
+    return res
+
+def scroll_feed(driver, count=15, delay=2.5, target_candidates=None, no_growth_limit=3, collector=None):
+    log(f"[scrape] Scrolling down feed {count} times to load more posts...")
+    scroll_feed_adaptive(
+        driver,
+        target_candidates=target_candidates,
+        max_scrolls=count,
+        base_delay=delay,
+        no_growth_limit=no_growth_limit,
+        collector=collector
+    )
 
 def dump_dom_via_js(driver, path="/tmp/fb_dom_dump.html"):
     try:

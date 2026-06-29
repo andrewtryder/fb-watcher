@@ -9,6 +9,11 @@ A lightweight, automated Facebook group scraper and keyword matching dashboard b
 - **Stitch Design Interface:** A dark-mode, minimalist design featuring an interactive feed, diagnostics console, and email parameters configuration.
 - **Disk Space Management:** Automatic cleanup of Chrome temporary files and old unmatched database records.
 - **Resilience and Observability:**
+  - **Multi-Strategy Post Container Detection:** Uses both primary XPath selectors and five generic fallback CSS selectors (such as `div[role="article"]`, `div[data-ad-preview="message"]`, etc.) with parent-climbing logic to ensure robust target container extraction.
+  - **See More Expansion:** Automatically scrolls and expands hidden "See more"/"Show more" text blocks inside post containers before text matching occurs.
+  - **HTML Snapshot Parsing:** Extracts post text, timestamps, author metadata, and image links directly from local outerHTML snapshots to avoid `StaleElementReferenceException`.
+  - **Element-Scoped Copy Link Fallback:** Fallback menu clicking (Copy link actions) is completely scoped to the specific post card element rather than globally searching by author name.
+  - **Adaptive Feed Scrolling:** Scrolls down the feed adaptively, stopping early if target candidates are loaded or if no new candidates load for consecutive scrolls.
   - **Circuit Breakers:** Individual circuit breakers for Facebook Session status, Google/Azure Vision API, SMTP alerting, and group-specific scrapes to prevent repeated failures from locking up the system.
   - **Exponential Backoff:** Calculated sleep cycle backoff with jitter on consecutive cycle failures.
   - **Structured Logging:** Unified component logging with automated credential/password auto-redaction in logged strings and context objects.
