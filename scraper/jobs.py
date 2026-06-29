@@ -1,5 +1,6 @@
 # scraper/jobs.py
 import os
+import re
 import time
 import random
 import datetime as dt
@@ -9,6 +10,7 @@ import json
 from scraper.logging import log, log_event
 from scraper.state import health_state
 from scraper.resilience import session_breaker, get_group_breaker, get_next_sleep_seconds
+from scraper.error_reporting import notify_exception
 from scraper.db import (
     init_db,
     prune_old_posts,
@@ -21,6 +23,8 @@ from scraper.db import (
     record_seen_post,
     all_images_cached_with_no_match,
     load_db_keywords,
+    get_exclude_keywords,
+    get_required_keywords,
 )
 from scraper.settings import RuntimeSettings
 from scraper.browser import (
@@ -46,12 +50,79 @@ from scraper.facebook_parser import (
     extract_post_from_container,
     make_post_signature,
     find_matching_keyword,
+    check_keyword_filters,
     click_into_post,
     canonicalize_url,
     expand_signature_aliases,
 )
 from scraper.vision import analyze_post_images_with_vision
 from scraper.notifications import send_alert
+from scraper.freecycle import classify_freecycle_post
+
+
+# ---------------------------------------------------------------------------
+# Debug bundle helper (Part I)
+# ---------------------------------------------------------------------------
+
+def capture_scrape_debug_bundle(
+    driver,
+    group_name: str,
+    group_url: str,
+    reason: str,
+    context: dict | None = None,
+) -> str | None:
+    """Capture a debug bundle (screenshot + DOM + metadata) on a scrape failure.
+
+    Saves to SCRAPE_DEBUG_DIR/{timestamp}_{group_name_slug}_{reason}/.
+    Returns the directory path or None on failure.
+    Does NOT include any passwords, cookies, or API keys in metadata.
+    """
+    try:
+        import hashlib
+        base_dir = os.environ.get("SCRAPE_DEBUG_DIR", "data/debug/scrape")
+        ts = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S")
+        slug = re.sub(r"[^a-zA-Z0-9_-]", "_", group_name)[:30]
+        reason_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", reason)[:30]
+        bundle_dir = os.path.join(base_dir, f"{ts}_{slug}_{reason_slug}")
+        os.makedirs(bundle_dir, exist_ok=True)
+
+        # Screenshot
+        try:
+            dump_screenshot_for_debug(driver, os.path.join(bundle_dir, "screenshot.png"))
+        except Exception as e:
+            log(f"[debug-bundle] Screenshot failed: {e}")
+
+        # DOM dump
+        try:
+            dump_dom_via_js(driver, os.path.join(bundle_dir, "dom.html"))
+        except Exception as e:
+            log(f"[debug-bundle] DOM dump failed: {e}")
+
+        # Metadata JSON (no secrets)
+        try:
+            current_url = "unknown"
+            try:
+                current_url = driver.current_url
+            except Exception:
+                pass
+            metadata = {
+                "timestamp": ts,
+                "group_name": group_name,
+                "group_url": group_url,
+                "current_url": current_url,
+                "reason": reason,
+                "context": context or {},
+            }
+            with open(os.path.join(bundle_dir, "metadata.json"), "w") as f:
+                json.dump(metadata, f, indent=2)
+        except Exception as e:
+            log(f"[debug-bundle] Metadata write failed: {e}")
+
+        log(f"[debug-bundle] Scrape debug bundle saved to {bundle_dir}")
+        return bundle_dir
+    except Exception as exc:
+        log(f"[debug-bundle] Failed to capture scrape debug bundle: {exc}")
+        return None
 
 def capture_element_screenshot_base64(driver, element) -> str | None:
     """
@@ -402,7 +473,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
         health_state.reset_failure("consecutive_facebook_session_failures")
         session_breaker.record_success()
 
-    scr.scroll_feed(
+    scroll_stats = scr.scroll_feed(
         driver,
         count=15,
         delay=2.5,
@@ -410,6 +481,13 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
         no_growth_limit=3,
         collector=scr.collect_post_containers
     )
+    log(f"[scrape] Scroll stats for '{group_name}': {scroll_stats}")
+    if scroll_stats.get("final_candidate_count", 0) == 0:
+        log(f"[scrape] WARNING: scroll produced 0 candidates for '{group_name}'")
+        capture_scrape_debug_bundle(
+            driver, group_name, group_url, reason="zero_scroll_candidates",
+            context={"scroll_stats": scroll_stats}
+        )
     scr.install_copy_link_hook(driver)
 
     from scraper.db import (
@@ -432,7 +510,13 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
     }
 
     db_keywords = scr.load_db_keywords(conn, group_id)
+    exclude_keywords = get_exclude_keywords(conn)
+    required_keywords = get_required_keywords(conn)
     log(f"[scrape] Active matching keywords for '{group_name}': {db_keywords}")
+    if exclude_keywords:
+        log(f"[scrape] Exclude keywords: {exclude_keywords}")
+    if required_keywords:
+        log(f"[scrape] Required keywords: {required_keywords}")
 
     for _ in range(settings.max_new_posts_per_cycle):
         containers = scr.collect_post_containers(driver)
@@ -452,7 +536,11 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
             if extracted is None:
                 continue
 
-            author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card = extracted
+            if len(extracted) == 7:
+                author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card, candidate_url = extracted
+            else:
+                author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card = extracted
+                candidate_url = None
             original_body = body
 
             log(f"[scrape] Candidate #{idx}: author='{author}', time='{fb_post_time}', body='{body}'")
@@ -483,7 +571,11 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                 log("[scrape]   RECHECK: signature past "
                     f"{settings.unmatched_recheck_hours}h TTL, re-evaluating for keyword match")
 
-            matched_keyword = scr.find_matching_keyword(body, db_keywords)
+            matched_keyword, skip_reason = check_keyword_filters(
+                body, db_keywords,
+                exclude_keywords=exclude_keywords,
+                required_keywords=required_keywords,
+            )
             match_rationale = None
             alert_images_b64 = []
             screenshot_b64 = None
@@ -497,9 +589,35 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                     seen_fb_post_ids_this_cycle.add(post_id)
                     existing_fb_post_ids.add(post_id)
 
+            # Freecycle classification (Part J)
+            fc_classification = None
+            if body:
+                try:
+                    fc_classification = classify_freecycle_post(body)
+                    if fc_classification["post_type"] != "unknown":
+                        log(
+                            f"[scrape]   Freecycle: type={fc_classification['post_type']}, "
+                            f"status={fc_classification['availability_status']}, "
+                            f"confidence={fc_classification['confidence']}, "
+                            f"terms={fc_classification['matched_terms']}"
+                        )
+                except Exception as fc_err:
+                    log(f"[scrape]   Freecycle classification error: {fc_err}")
+
+            if skip_reason:
+                log(f"[scrape]   SKIP: keyword filter blocked match — {skip_reason}")
+                _mark_seen(preliminary_sig, fb_post_id_from_card)
+                processed_this_round = True
+                continue
+
             if matched_keyword:
                 cycle_metrics["text_matches"] += 1
                 match_rationale = f'Keyword match in post text: "{matched_keyword}"'
+                if fc_classification and fc_classification["post_type"] != "unknown":
+                    match_rationale += (
+                        f' | Freecycle: {fc_classification["post_type"]}'
+                        f' ({fc_classification["availability_status"]})'
+                    )
                 log(f"[scrape] Keyword '{matched_keyword}' matched! Capturing post screenshot...")
                 screenshot_b64 = scr.capture_element_screenshot_base64(driver, container)
                 if screenshot_b64:
@@ -511,7 +629,11 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                 if not alert_images_b64 and screenshot_b64:
                     alert_images_b64 = [screenshot_b64]
 
-                url, fb_post_id = scr.click_into_post(driver, container, author)
+                # Use candidate_url from snapshot if available (Part L)
+                url = candidate_url
+                fb_post_id = fb_post_id_from_card
+                if not url:
+                    url, fb_post_id = scr.click_into_post(driver, container, author)
                 log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                 if not url:
                     log("[scrape]   SKIP: text match but could not get permalink")
@@ -733,11 +855,7 @@ def main_loop():
                                 last_error_message=f"Group '{group_name}' scrape error: {e}",
                                 last_error_at=dt.datetime.now(dt.UTC).isoformat()
                             )
-                            
-                            honeybadger_key = getattr(scr, "honeybadger_key", None)
-                            if honeybadger_key:
-                                from honeybadger import honeybadger
-                                honeybadger.notify(e)
+                            notify_exception(e, context={"component": "scraper", "group": group_name})
 
                         time.sleep(random.uniform(3, 7))
 
@@ -747,10 +865,7 @@ def main_loop():
                             verify_matched_links_validity(driver, conn)
                         except Exception as e:
                             log(f"[main] Error checking link validity: {e}")
-                            honeybadger_key = getattr(scr, "honeybadger_key", None)
-                            if honeybadger_key:
-                                from honeybadger import honeybadger
-                                honeybadger.notify(e)
+                            notify_exception(e, context={"component": "link_validity_check"})
 
             # 8. Prune DB
             prune_old_posts(conn)
@@ -771,10 +886,7 @@ def main_loop():
                 last_error_message=f"Cycle execution error: {e}",
                 last_error_at=dt.datetime.now(dt.UTC).isoformat()
             )
-            honeybadger_key = getattr(scr, "honeybadger_key", None)
-            if honeybadger_key:
-                from honeybadger import honeybadger
-                honeybadger.notify(e)
+            notify_exception(e, context={"component": "scraper", "phase": "cycle"})
 
         finally:
             # 11. Close browser

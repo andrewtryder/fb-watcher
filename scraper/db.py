@@ -6,6 +6,7 @@ import re
 import hashlib
 import json
 from scraper.logging import log
+from scraper.error_reporting import notify_exception
 
 PARSED_POSTS_TOTAL_KEY = "parsed_posts_total"
 IMAGES_PROCESSED_TOTAL_KEY = "images_processed_total"
@@ -807,11 +808,7 @@ def prune_old_posts(conn):
                 conn.isolation_level = prev_isolation
     except Exception as e:
         log(f"[db] Error pruning old posts: {e}")
-        import scraper.config as config
-        honeybadger_key = getattr(config, "honeybadger_key", None)
-        if honeybadger_key:
-            from honeybadger import honeybadger
-            honeybadger.notify(e)
+        notify_exception(e, context={"db_op": "prune_old_posts"})
 
 def load_db_keywords(conn, group_id: int = None) -> list[str]:
     cur = conn.cursor()
@@ -819,3 +816,24 @@ def load_db_keywords(conn, group_id: int = None) -> list[str]:
     cur.execute("SELECT word FROM keywords ORDER BY word")
     return [row[0] for row in cur.fetchall()]
 
+
+def get_exclude_keywords(conn) -> list[str]:
+    """Load global exclude keywords from the settings table (stored as JSON array)."""
+    try:
+        raw = get_setting(conn, "exclude_keywords")
+        if raw:
+            return json.loads(raw)
+    except Exception as e:
+        log(f"[db] Error loading exclude_keywords: {e}")
+    return []
+
+
+def get_required_keywords(conn) -> list[str]:
+    """Load global required keywords from the settings table (stored as JSON array)."""
+    try:
+        raw = get_setting(conn, "required_keywords")
+        if raw:
+            return json.loads(raw)
+    except Exception as e:
+        log(f"[db] Error loading required_keywords: {e}")
+    return []

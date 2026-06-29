@@ -63,10 +63,17 @@ _values["CHROME_PROFILE_PATH"] = os.getenv(
 from scraper.fb_config import FACEBOOK_MOBILE_URL, MOBILE_USER_AGENT, get_chrome_major_version
 
 honeybadger_key = os.getenv("HONEYBADGER_API_KEY")
-if honeybadger_key:
-    from honeybadger import honeybadger
-    honeybadger.configure(api_key=honeybadger_key.strip("'\""))
 _values["honeybadger_key"] = honeybadger_key
+
+# Configure error reporting via centralized, test-safe wrapper.
+# This is intentionally deferred (not a bare configure call) so that tests
+# which import scraper.config are never accidentally initialising Honeybadger.
+try:
+    from scraper.error_reporting import configure_error_reporting
+    configure_error_reporting()
+except Exception as _er_exc:
+    import logging as _logging
+    _logging.getLogger(__name__).warning("[config] Could not configure error reporting: %s", _er_exc)
 
 _values["KEYWORDS"] = [
     k.strip().lower()

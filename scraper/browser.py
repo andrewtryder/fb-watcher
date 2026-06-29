@@ -1050,9 +1050,14 @@ def scroll_feed_adaptive(
     log(f"[scrape] Adaptive scroll finished: {res}")
     return res
 
-def scroll_feed(driver, count=15, delay=2.5, target_candidates=None, no_growth_limit=3, collector=None):
+def scroll_feed(driver, count=15, delay=2.5, target_candidates=None, no_growth_limit=3, collector=None) -> dict:
+    """Scroll the feed and return adaptive scroll statistics.
+
+    Returns the stats dict from scroll_feed_adaptive:
+      scrolls, final_candidate_count, no_growth_streak, stopped_reason
+    """
     log(f"[scrape] Scrolling down feed {count} times to load more posts...")
-    scroll_feed_adaptive(
+    return scroll_feed_adaptive(
         driver,
         target_candidates=target_candidates,
         max_scrolls=count,

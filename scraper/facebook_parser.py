@@ -168,7 +168,169 @@ def _element_fingerprint(element) -> str:
     except Exception:
         return ""
 
+
+def _score_post_container(element) -> int:
+    """Score a candidate post container. Higher = more likely to be the real post card."""
+    score = 0
+    try:
+        attrs_js = element.parent.execute_script(
+            """
+            var el = arguments[0];
+            var result = {};
+            try { result.hasTrackingId = !!el.getAttribute('data-tracking-duration-id'); } catch(e) {}
+            try { result.isArticle = el.getAttribute('role') === 'article'; } catch(e) {}
+            try {
+                var pagelet = el.getAttribute('data-pagelet') || '';
+                result.isFeedUnit = pagelet.indexOf('FeedUnit_') === 0;
+            } catch(e) {}
+            try {
+                var r = el.getBoundingClientRect();
+                result.area = r.width * r.height;
+            } catch(e) { result.area = 0; }
+            return result;
+            """,
+            element
+        )
+        if attrs_js:
+            if attrs_js.get("hasTrackingId"):
+                score += 30
+            if attrs_js.get("isArticle"):
+                score += 20
+            if attrs_js.get("isFeedUnit"):
+                score += 25
+            area = attrs_js.get("area", 0) or 0
+            if area > 50000:
+                score += 15
+            elif area > 10000:
+                score += 8
+    except Exception:
+        pass
+    return score
+
+
+def _element_contains_other(candidate, other) -> bool:
+    """Return True if candidate DOM element contains other element."""
+    try:
+        return bool(candidate.parent.execute_script(
+            "return arguments[0].contains(arguments[1]);",
+            candidate, other
+        ))
+    except Exception:
+        return False
+
+
+def _get_element_bounding_rect(element) -> tuple[int, int, int, int] | None:
+    """Return (left, top, width, height) rounded to nearest 5px, or None on failure."""
+    try:
+        rect = element.parent.execute_script(
+            "var r = arguments[0].getBoundingClientRect();"
+            "return [r.left, r.top, r.width, r.height];",
+            element
+        )
+        if rect and len(rect) == 4:
+            def _r(v): return round(v / 5) * 5
+            return (_r(rect[0]), _r(rect[1]), _r(rect[2]), _r(rect[3]))
+    except Exception:
+        pass
+    return None
+
+
+def _dedupe_and_rank_post_containers(elements) -> list:
+    """
+    Deduplicate post container candidates using a layered fingerprint approach:
+      1. Post ID from visible anchors
+      2. Canonical permalink href
+      3. Normalized text prefix + first image URL path
+      4. Bounding rect (rounded to 5px)
+      5. Selenium element ID fallback
+
+    When two candidates share a fingerprint, the one with the higher
+    _score_post_container() wins (prefers larger enclosing containers).
+    """
+    fingerprint_to_element: dict[str, tuple[int, object]] = {}  # fp -> (score, element)
+
+    for el in elements:
+        fps: list[str] = []
+
+        # Layer 1: post ID from anchors
+        try:
+            anchors = el.find_elements(By.CSS_SELECTOR,
+                "a[href*='story.php'], a[href*='/permalink/'], a[href*='/posts/'],"
+                " a[href*='/groups/'], a[href*='/photos/'], a[href*='/videos/']")
+            for a in anchors:
+                href = a.get_attribute("href")
+                if href:
+                    pid = extract_post_id(href)
+                    if pid:
+                        fps.append(f"pid:{pid}")
+                        break
+        except Exception:
+            pass
+
+        # Layer 2: canonical permalink href
+        if not fps:
+            try:
+                anchors = el.find_elements(By.CSS_SELECTOR, "a[href*='/permalink/']")[:1]
+                for a in anchors:
+                    href = canonicalize_url(a.get_attribute("href"))
+                    if href:
+                        fps.append(f"href:{href}")
+            except Exception:
+                pass
+
+        # Layer 3: text prefix + image path
+        if not fps:
+            try:
+                text_prefix = normalize_for_signature((el.text or ""))[:80]
+                if text_prefix:
+                    img_part = ""
+                    try:
+                        imgs = el.find_elements(By.TAG_NAME, "img")[:1]
+                        if imgs:
+                            src = imgs[0].get_attribute("src") or ""
+                            img_part = normalize_image_url_for_signature(src)[-40:]
+                    except Exception:
+                        pass
+                    fps.append(f"text:{text_prefix}|img:{img_part}")
+            except Exception:
+                pass
+
+        # Layer 4: bounding rect
+        if not fps:
+            rect = _get_element_bounding_rect(el)
+            if rect:
+                fps.append(f"rect:{rect}")
+
+        # Layer 5: Selenium element ID
+        if not fps:
+            eid = _element_fingerprint(el)
+            if eid:
+                fps.append(f"eid:{eid}")
+
+        if not fps:
+            # Cannot fingerprint — include anyway
+            fps.append(f"idx:{id(el)}")
+
+        score = _score_post_container(el)
+        fp = fps[0]
+
+        if fp not in fingerprint_to_element:
+            fingerprint_to_element[fp] = (score, el)
+        else:
+            existing_score, existing_el = fingerprint_to_element[fp]
+            if score > existing_score:
+                log(f"[scrape] Dedupe: replacing lower-scored container for fp '{fp[:50]}' (score {existing_score}→{score})")
+                fingerprint_to_element[fp] = (score, el)
+            else:
+                log(f"[scrape] Dedupe: dropping lower-scored duplicate (fp '{fp[:50]}', score {score} vs {existing_score})")
+
+    # Sort by score descending to return highest-quality containers first
+    sorted_items = sorted(fingerprint_to_element.values(), key=lambda t: t[0], reverse=True)
+    return [el for _, el in sorted_items]
+
+
 def _dedupe_elements(elements):
+    """Simple Selenium-ID-only dedupe (kept for internal use in fallback paths)."""
     seen = set()
     deduped = []
     for el in elements:
@@ -180,6 +342,7 @@ def _dedupe_elements(elements):
         except Exception:
             pass
     return deduped
+
 
 def _find_post_ancestor(element):
     """Climb up from a text node or preview element to a likely enclosing post/card container."""
@@ -214,96 +377,317 @@ def _find_post_ancestor(element):
         log(f"[scrape] Error climbing to ancestor: {e}")
         return element
 
-def collect_post_containers(driver):
-    log("[scrape] Collecting post containers from feed (no scrolling)...")
-    
-    # Strategy 1: Primary Mobile Selector
+def _collect_with_strategy(driver, name: str, by, query: str, climb: bool) -> list:
+    """Run a single selector strategy and return resolved (possibly climbed) elements."""
     try:
-        primary_containers = driver.find_elements(
+        elements = driver.find_elements(by, query)
+        raw_count = len(elements)
+        if not elements:
+            log(f"[scrape] {name}: 0 raw elements")
+            return []
+        log(f"[scrape] {name}: {raw_count} raw elements")
+        if climb:
+            resolved = [_find_post_ancestor(el) for el in elements]
+        else:
+            resolved = list(elements)
+        log(f"[scrape] {name}: {len(resolved)} resolved elements")
+        return resolved
+    except Exception as e:
+        log(f"[scrape] {name} failed: {e}")
+        return []
+
+
+def collect_post_containers(driver):
+    """Collect and merge post containers from all selector strategies.
+
+    All strategies run regardless of whether earlier ones succeed. Results
+    are merged, deduplicated, and ranked so enclosing post cards beat nested
+    child nodes.
+    """
+    log("[scrape] Collecting post containers from feed (merging all strategies)...")
+
+    strategies = [
+        (
+            "Strategy 1 (Primary XPath)",
             By.XPATH,
             "//div[@data-tracking-duration-id and "
             ".//div[starts-with(@data-testid, 'post-profile-image')] and "
             ".//span[contains(@class,'f2') and contains(@class,'a')] and "
-            ".//span[contains(@class,'f5')]]"
-        )
-        if primary_containers:
-            log(f"[scrape] Strategy 1 (Primary XPath) found {len(primary_containers)} candidates")
-            return _dedupe_elements(primary_containers)
-    except Exception as e:
-        log(f"[scrape] Strategy 1 failed: {e}")
-
-    # Fallback strategies
-    fallbacks = [
+            ".//span[contains(@class,'f5')]]",
+            False,
+        ),
         ("Strategy 2 (div[role='article'])", By.CSS_SELECTOR, "div[role='article']", False),
-        ("Strategy 3 (div[data-ad-preview='message'])", By.CSS_SELECTOR, "div[data-ad-preview='message']", True),
-        ("Strategy 4 (div[data-ad-rendering-role='story_message'])", By.CSS_SELECTOR, "div[data-ad-rendering-role='story_message']", True),
-        ("Strategy 5 (div[data-pagelet^='FeedUnit_'])", By.CSS_SELECTOR, "div[data-pagelet^='FeedUnit_']", False),
-        ("Strategy 6 (Combined CSS)", By.CSS_SELECTOR, "div[role='article'], div[data-ad-preview='message'], div[data-pagelet^='FeedUnit_']", True),
+        ("Strategy 3 (data-ad-preview='message')", By.CSS_SELECTOR, "div[data-ad-preview='message']", True),
+        ("Strategy 4 (data-ad-rendering-role='story_message')", By.CSS_SELECTOR, "div[data-ad-rendering-role='story_message']", True),
+        ("Strategy 5 (data-pagelet^='FeedUnit_')", By.CSS_SELECTOR, "div[data-pagelet^='FeedUnit_']", False),
+        (
+            "Strategy 6 (Combined CSS)",
+            By.CSS_SELECTOR,
+            "div[role='article'], div[data-ad-preview='message'], div[data-pagelet^='FeedUnit_']",
+            True,
+        ),
     ]
 
-    for name, by, query, climb in fallbacks:
-        try:
-            elements = driver.find_elements(by, query)
-            if elements:
-                log(f"[scrape] {name} found {len(elements)} raw elements")
-                resolved = []
-                for el in elements:
-                    if climb:
-                        resolved.append(_find_post_ancestor(el))
-                    else:
-                        resolved.append(el)
-                deduped = _dedupe_elements(resolved)
-                if deduped:
-                    log(f"[scrape] {name} resolved to {len(deduped)} deduplicated post containers")
-                    return deduped
-        except Exception as e:
-            log(f"[scrape] {name} failed: {e}")
+    all_elements = []
+    for name, by, query, climb in strategies:
+        results = _collect_with_strategy(driver, name, by, query, climb)
+        all_elements.extend(results)
 
-    log("[scrape] All post container strategies found 0 candidates")
-    return []
+    if not all_elements:
+        log("[scrape] All post container strategies found 0 candidates")
+        return []
 
-def expand_post_text(driver, container) -> bool:
+    log(f"[scrape] Total before dedupe: {len(all_elements)} candidates from all strategies")
+    deduped = _dedupe_and_rank_post_containers(all_elements)
+    log(f"[scrape] Final post containers after dedupe+rank: {len(deduped)}")
+    return deduped
+
+def expand_post_text(driver, container) -> int:
     """
-    Find and click 'See more' or 'Show more' controls inside a specific post container.
-    Returns True if at least one expansion click was attempted/succeeded.
+    Find and click 'See more' / 'Show more' controls inside a specific post container.
+
+    Improvements over prior version:
+    - Climbs from matching text nodes to the nearest actionable ancestor
+      (button, a, [role=button], [tabindex]) before clicking.
+    - Dedupes targets by element fingerprint to avoid double-clicks.
+    - Handles StaleElementReferenceException gracefully per element.
+    - Returns the count of expansion controls clicked (int).
+      Backward-compatible: callers that check truthiness still work.
     """
+    _CLIMB_JS = """
+    var el = arguments[0];
+    var actionable = el.closest('button, a, [role="button"], [tabindex]');
+    return actionable || el;
+    """
+
+    # Collect raw candidate elements (text matches)
+    raw_candidates = []
     xpaths = [
         ".//div[@role='button'][contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]",
         ".//a[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]",
-        ".//span[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]"
+        ".//span[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'see more') or contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'show more')]",
     ]
-    
-    clicked_any = False
     for xpath in xpaths:
         try:
-            buttons = container.find_elements(By.XPATH, xpath)
-            for btn in buttons:
-                # Scroll the button into view
-                try:
-                    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
-                    time.sleep(0.5)
-                except Exception as scroll_err:
-                    log(f"[scrape] Scroll for see-more failed: {scroll_err}")
-                
-                # Try clicking using normal Selenium click
-                try:
-                    btn.click()
-                    clicked_any = True
-                    log("[scrape] Clicked 'See more' expansion button via Selenium click")
-                    time.sleep(random.uniform(0.5, 1.0))
-                except Exception:
-                    # Fallback to JS click
-                    try:
-                        driver.execute_script("arguments[0].click();", btn)
-                        clicked_any = True
-                        log("[scrape] Clicked 'See more' expansion button via JS click fallback")
-                        time.sleep(random.uniform(0.5, 1.0))
-                    except Exception as click_err:
-                        log(f"[scrape] See-more click failed: {click_err}")
+            raw_candidates.extend(container.find_elements(By.XPATH, xpath))
+        except StaleElementReferenceException:
+            log("[scrape] Post container went stale while searching for see-more; continuing")
+            return 0
         except Exception as e:
-            log(f"[scrape] Error finding see-more buttons with path '{xpath}': {e}")
-            
-    return clicked_any
+            log(f"[scrape] Error searching see-more xpath: {e}")
+
+    if not raw_candidates:
+        return 0
+
+    # Climb each candidate to an actionable ancestor; dedupe by element ID
+    targets: list = []
+    seen_ids: set = set()
+    for candidate in raw_candidates:
+        try:
+            actionable = driver.execute_script(_CLIMB_JS, candidate)
+            target = actionable if actionable is not None else candidate
+            eid = _element_fingerprint(target)
+            if eid and eid in seen_ids:
+                continue
+            if eid:
+                seen_ids.add(eid)
+            targets.append(target)
+        except StaleElementReferenceException:
+            log("[scrape] Candidate went stale during ancestor climb; skipping")
+        except Exception as e:
+            log(f"[scrape] Ancestor climb failed: {e}")
+            targets.append(candidate)
+
+    clicks = 0
+    for btn in targets:
+        try:
+            driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", btn)
+            time.sleep(0.4)
+        except StaleElementReferenceException:
+            log("[scrape] See-more button went stale before scroll; skipping")
+            continue
+        except Exception:
+            pass
+
+        try:
+            btn.click()
+            clicks += 1
+            log("[scrape] Clicked 'See more' expansion button via Selenium click")
+            time.sleep(random.uniform(0.5, 1.0))
+        except StaleElementReferenceException:
+            log("[scrape] See-more button went stale during click; skipping")
+        except Exception:
+            try:
+                driver.execute_script("arguments[0].click();", btn)
+                clicks += 1
+                log("[scrape] Clicked 'See more' expansion button via JS click fallback")
+                time.sleep(random.uniform(0.5, 1.0))
+            except StaleElementReferenceException:
+                log("[scrape] See-more button went stale during JS click; skipping")
+            except Exception as click_err:
+                log(f"[scrape] See-more click failed: {click_err}")
+
+    return clicks
+
+# ---------------------------------------------------------------------------
+# Freecycle terms used in body scoring (Part E)
+# ---------------------------------------------------------------------------
+_FREECYCLE_TERMS = [
+    "offer", "offered", "wanted", "iso", "curb alert", "curbside",
+    "pickup", "porch", "free", "available", "taken", "pending",
+    "received", "found", "looking for",
+]
+
+_UI_NOISE_BODY_REJECT = [
+    "write a comment",
+    "view previous comments",
+    "view more comments",
+    "top contributor",
+    "rising contributor",
+    "new contributor",
+    "comment as",
+    "like · reply",
+    "reply",
+    "see translation",
+]
+
+
+def _score_body_text_candidate(node, author: str) -> int:
+    """
+    Score a BeautifulSoup tag as a body text candidate.
+
+    Returns -999 to reject outright, otherwise a positive/negative score.
+    Higher score = more likely to be the actual post body.
+    """
+    txt = node.get_text().strip()
+    lower = txt.lower()
+
+    # Hard rejection criteria
+    if not txt or len(txt) < 5:
+        return -999
+    if author and txt.strip() == author.strip():
+        return -999
+    if node.find_parent(["button", "a"]):
+        return -999
+    for noise in _UI_NOISE_BODY_REJECT:
+        if noise in lower:
+            return -999
+    # Reject pure UI noise tokens shorter than 60 chars
+    if any(tok in lower for tok in UI_NOISE_TOKENS) and len(txt) < 60:
+        return -999
+
+    score = 0
+
+    # Structural rewards — check node itself AND its ancestor chain
+    nodes_to_check = [node] + list(node.parents)
+    for check_node in nodes_to_check:
+        node_attrs = check_node.attrs if hasattr(check_node, 'attrs') else {}
+        if node_attrs.get("data-ad-preview") == "message":
+            score += 30
+            break  # only count once
+    for check_node in nodes_to_check:
+        node_attrs = check_node.attrs if hasattr(check_node, 'attrs') else {}
+        if node_attrs.get("data-ad-rendering-role") == "story_message":
+            score += 30
+            break
+    for check_node in nodes_to_check:
+        node_attrs = check_node.attrs if hasattr(check_node, 'attrs') else {}
+        if node_attrs.get("data-ad-comet-preview") == "message":
+            score += 25
+            break
+
+    # Freecycle term rewards
+    freecycle_hits = sum(1 for term in _FREECYCLE_TERMS if term in lower)
+    score += min(freecycle_hits * 5, 20)
+
+    # Multiline reward
+    if "\n" in txt:
+        score += 5
+
+    # Length reward
+    if len(txt) > 30:
+        score += 3
+
+    return score
+
+
+def _is_avatar_image(img_tag) -> bool:
+    """Return True if a BeautifulSoup img tag looks like a profile avatar."""
+    alt = (img_tag.get("alt") or "").lower()
+    if "profile picture" in alt:
+        return True
+    data_perflog = (img_tag.get("data-imgperflogname") or "").lower()
+    if "profile" in data_perflog or "avatar" in data_perflog:
+        return True
+    src = (img_tag.get("src") or "").lower()
+    # Thumbnail-size CDN pattern: p50x50, p40x40, etc.
+    if re.search(r'/p[0-9]{2,3}x[0-9]{2,3}/', src):
+        return True
+    return False
+
+
+def _is_avatar_img_element(img_elem) -> bool:
+    """Return True if a Selenium img WebElement looks like a profile avatar."""
+    try:
+        alt = (img_elem.get_attribute("alt") or "").lower()
+        if "profile picture" in alt:
+            return True
+        data_perflog = (img_elem.get_attribute("data-imgperflogname") or "").lower()
+        if "profile" in data_perflog or "avatar" in data_perflog:
+            return True
+        src = (img_elem.get_attribute("src") or "").lower()
+        if re.search(r'/p[0-9]{2,3}x[0-9]{2,3}/', src):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def check_keyword_filters(
+    body: str,
+    keywords: list[str],
+    exclude_keywords: list[str] | None = None,
+    required_keywords: list[str] | None = None,
+) -> tuple[str | None, str | None]:
+    """
+    Apply include, exclude, and required keyword checks.
+
+    Returns (matched_keyword, skip_reason).
+    - If no keyword matches: (None, None)
+    - If keyword matches but excluded: (None, "excluded: <term>")
+    - If keyword matches but required absent: (None, "required not found")
+    - If keyword matches and passes all filters: (matched_keyword, None)
+    """
+    matched = find_matching_keyword(body, keywords)
+    if not matched:
+        return None, None
+
+    # Check exclude keywords
+    if exclude_keywords:
+        for excl in exclude_keywords:
+            excl_clean = excl.strip().lower()
+            if not excl_clean:
+                continue
+            pattern = r"\b" + re.escape(excl_clean) + r"\b"
+            if re.search(pattern, body.lower()):
+                return None, f"excluded: '{excl_clean}'"
+
+    # Check required keywords
+    if required_keywords:
+        found_required = False
+        for req in required_keywords:
+            req_clean = req.strip().lower()
+            if not req_clean:
+                continue
+            pattern = r"\b" + re.escape(req_clean) + r"\b"
+            if re.search(pattern, body.lower()):
+                found_required = True
+                break
+        if not found_required:
+            return None, "required keyword not present"
+
+    return matched, None
+
 
 def _extract_post_from_html_snapshot(html: str):
     soup = BeautifulSoup(html, "html.parser")
@@ -355,52 +739,52 @@ def _extract_post_from_html_snapshot(html: str):
                 
     fb_post_time = clean_time(fb_post_time_raw)
 
-    # 3. Body text
+    # 3. Body text — scored candidates
     body_raw = ""
+    body_candidates: list[tuple[int, str]] = []  # (score, text)
+
+    # Priority selectors (high structural confidence)
     body_selectors = [
         "div[data-ad-rendering-role='story_message']",
         "div[data-ad-preview='message']",
         "div[data-ad-comet-preview='message']",
     ]
     for sel in body_selectors:
-        found = soup.select_one(sel)
-        if found:
-            body_raw = found.get_text().strip()
-            if body_raw:
-                break
-                
-    if not body_raw:
-        native_texts = []
-        for div in soup.find_all("div"):
-            classes = div.get("class", [])
-            if classes and any("native-text" in c for c in classes):
-                txt = div.get_text().strip()
-                if txt and txt != author:
-                    lower = txt.lower()
-                    if any(tok in lower for tok in UI_NOISE_TOKENS) and len(txt) < 60:
-                        continue
-                    native_texts.append(txt)
-        if native_texts:
-            body_raw = max(native_texts, key=len)
-
-    if not body_raw:
-        auto_dirs = []
-        for div in soup.select("div[dir='auto']"):
-            if div.find_parent(["button", "a"]):
+        for node in soup.select(sel):
+            txt = node.get_text().strip()
+            if not txt:
                 continue
-            txt = div.get_text().strip()
-            if txt and txt != author:
-                lower = txt.lower()
-                if any(tok in lower for tok in UI_NOISE_TOKENS) and len(txt) < 60:
-                    continue
-                auto_dirs.append(txt)
-        if auto_dirs:
-            body_raw = max(auto_dirs, key=len)
+            score = _score_body_text_candidate(node, author)
+            if score != -999:
+                body_candidates.append((score, txt))
+
+    # native-text divs
+    for div in soup.find_all("div"):
+        classes = div.get("class", [])
+        if classes and any("native-text" in c for c in classes):
+            score = _score_body_text_candidate(div, author)
+            if score != -999:
+                body_candidates.append((score, div.get_text().strip()))
+
+    # dir=auto divs
+    for div in soup.select("div[dir='auto']"):
+        score = _score_body_text_candidate(div, author)
+        if score != -999:
+            body_candidates.append((score, div.get_text().strip()))
+
+    if body_candidates:
+        # Sort by score desc, then by length desc as tiebreaker
+        body_candidates.sort(key=lambda t: (t[0], len(t[1])), reverse=True)
+        best_score, best_text = body_candidates[0]
+        if best_score > 0 or best_text:
+            body_raw = best_text
 
     body = clean_body(body_raw)
 
-    # 4. Image URLs
+    # 4. Image URLs — with avatar/icon filtering (Part F)
     image_urls = []
+    preferred: list[str] = []
+    regular: list[str] = []
     for img in soup.find_all("img"):
         src = img.get("src")
         if not src:
@@ -412,24 +796,33 @@ def _extract_post_from_html_snapshot(html: str):
             continue
         if "/rsrc.php/" in lower_src:
             continue
+        if _is_avatar_image(img):
+            continue
         try:
             w = int(img.get("width", "0"))
             h = int(img.get("height", "0"))
         except ValueError:
             w = h = 0
-            
         if w and h and (w < 80 or h < 80):
             continue
-            
-        if src not in image_urls:
+        data_perflog = (img.get("data-imgperflogname") or "").lower()
+        if "mediagridphoto" in data_perflog or "storyphoto" in data_perflog:
+            preferred.append(src)
+        else:
+            regular.append(src)
+    seen_srcs: set[str] = set()
+    for src in preferred + regular:
+        if src not in seen_srcs:
+            seen_srcs.add(src)
             image_urls.append(src)
 
-    # 5. Candidate post ID
+    # 5. Candidate post ID + candidate permalink URL (Part L)
     fb_post_id = None
+    candidate_url: str | None = None
     anchor_selectors = [
-        "a[href*='story.php']",
         "a[href*='/permalink/']",
         "a[href*='/posts/']",
+        "a[href*='story.php']",
         "a[href*='/groups/']",
         "a[href*='/photos/']",
         "a[href*='/videos/']",
@@ -441,11 +834,14 @@ def _extract_post_from_html_snapshot(html: str):
                 extracted_id = extract_post_id(href)
                 if extracted_id:
                     fb_post_id = extracted_id
+                    canon = canonicalize_url(href)
+                    if canon and any(marker in canon for marker in ("/posts/", "/permalink/", "story_fbid=", "/share/")):
+                        candidate_url = canon
                     break
         if fb_post_id:
             break
 
-    return author, fb_post_time, body, image_urls, fb_post_id
+    return author, fb_post_time, body, image_urls, fb_post_id, candidate_url
 
 def extract_post_from_container(container):
     try:
@@ -453,15 +849,19 @@ def extract_post_from_container(container):
         if html:
             snapshot_data = _extract_post_from_html_snapshot(html)
             if snapshot_data:
-                author, fb_post_time, body, image_urls, fb_post_id = snapshot_data
+                author, fb_post_time, body, image_urls, fb_post_id, candidate_url = snapshot_data
                 if author and (body or image_urls):
                     log(f"[scrape] Successfully extracted post from HTML snapshot: author='{author}'")
-                    return author, fb_post_time, body, None, image_urls, fb_post_id
+                    return author, fb_post_time, body, None, image_urls, fb_post_id, candidate_url
     except Exception as e:
         log(f"[scrape] HTML snapshot parsing failed, falling back to Selenium: {e}")
 
     # Fallback to pure Selenium-based extraction
-    return _extract_post_from_container_selenium(container)
+    result = _extract_post_from_container_selenium(container)
+    if result is not None and len(result) == 6:
+        # Add candidate_url=None if Selenium path returns old 6-tuple
+        return result + (None,)
+    return result
 
 def _extract_post_from_container_selenium(container):
     try:
@@ -658,25 +1058,72 @@ def get_permalink_via_copy_link(driver, card_element, timeout: int = 10):
         log(f"[nav] Failed finding/clicking actions menu for card_element: {e}")
         return None, None
 
-    # Locate 'Copy link' in modal sheet
+    # Locate 'Copy link' in the active menu/dialog container (Part G)
     try:
         copy_btn = None
-        for sel in ["span", "div", "a", "button"]:
-            elems = driver.find_elements(By.CSS_SELECTOR, sel)
-            for el in elems:
-                txt = (el.text or "").strip().lower()
-                if "copy link" in txt:
-                    copy_btn = el
-                    break
-            if copy_btn:
+
+        # Find the most recently opened menu/modal container
+        menu_container = None
+        menu_selectors = [
+            "[role='menu']",
+            "[role='dialog']",
+            "[aria-modal='true']",
+            "[data-testid='contextual_layer']",
+        ]
+        for menu_sel in menu_selectors:
+            menus = driver.find_elements(By.CSS_SELECTOR, menu_sel)
+            visible = [m for m in menus if m.is_displayed()]
+            if visible:
+                # Last visible one is the most recently opened
+                menu_container = visible[-1]
+                log(f"[nav] Copy link: found menu container ({menu_sel})")
                 break
 
+        if menu_container:
+            # Search within the menu container only
+            for sel in ["span", "div", "a", "button"]:
+                elems = menu_container.find_elements(By.CSS_SELECTOR, sel)
+                for el in elems:
+                    txt = (el.text or "").strip().lower()
+                    if txt == "copy link" or txt == "copy link to post":
+                        copy_btn = el
+                        break
+                if copy_btn:
+                    break
+
+            if not copy_btn:
+                # XPATH within container
+                try:
+                    copy_btn = menu_container.find_element(
+                        By.XPATH,
+                        ".//*[translate(normalize-space(text()), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='copy link']"
+                    )
+                except Exception:
+                    pass
+
         if not copy_btn:
-            # Try XPATH fallback
-            copy_btn = driver.find_element(
-                By.XPATH,
-                "//*[translate(normalize-space(text()), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='copy link']"
-            )
+            # Fallback to page-wide search (with warning)
+            log("[nav] Copy link: no menu container found, falling back to page-wide search")
+            for sel in ["span", "div", "a", "button"]:
+                elems = driver.find_elements(By.CSS_SELECTOR, sel)
+                for el in elems:
+                    try:
+                        if not el.is_displayed():
+                            continue
+                    except Exception:
+                        continue
+                    txt = (el.text or "").strip().lower()
+                    if "copy link" in txt:
+                        copy_btn = el
+                        break
+                if copy_btn:
+                    break
+
+            if not copy_btn:
+                copy_btn = driver.find_element(
+                    By.XPATH,
+                    "//*[translate(normalize-space(text()), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')='copy link']"
+                )
 
         log(f"[nav] Clicking 'Copy link' button ('{copy_btn.text}')")
         driver.execute_script("arguments[0].click();", copy_btn)
