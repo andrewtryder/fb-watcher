@@ -552,7 +552,7 @@ _UI_NOISE_BODY_REJECT = [
 ]
 
 
-def _score_body_text_candidate(node, author: str) -> int:
+def _score_body_text_candidate(node, author: str, fb_post_time: str = "") -> int:
     """
     Score a BeautifulSoup tag as a body text candidate.
 
@@ -562,11 +562,10 @@ def _score_body_text_candidate(node, author: str) -> int:
     txt = node.get_text().strip()
     lower = txt.lower()
 
-    # Hard rejection criteria
-    if not txt or len(txt) < 5:
+    # Stricter validation check (timestamp-only, UI-only, author-matching, etc.)
+    if not is_valid_post_body_candidate(txt, author=author, fb_post_time=fb_post_time):
         return -999
-    if author and txt.strip() == author.strip():
-        return -999
+
     if node.find_parent(["button", "a"]):
         return -999
     for noise in _UI_NOISE_BODY_REJECT:
@@ -624,6 +623,292 @@ def _is_avatar_image(img_tag) -> bool:
     if re.search(r'/p[0-9]{2,3}x[0-9]{2,3}/', src):
         return True
     return False
+
+
+def normalize_fb_ui_text(text: str | None) -> str:
+    if not text:
+        return ""
+    # Remove zero-width space characters (\u200b, \u200e, \u200f, \ufeff, etc.)
+    text = re.sub(r"[\u200b-\u200d\u200e\u200f\ufeff]", "", text)
+    # Remove common separator icons/characters
+    text = re.sub(r"[\u00b7\u2022\u2027\u25aa\u25cf\u2009]", " ", text)
+    text = text.lower().strip()
+    # Collapse whitespace
+    text = " ".join(text.split())
+    return text
+
+
+def looks_like_timestamp_only(text: str | None) -> bool:
+    if not text:
+        return False
+    cleaned = normalize_fb_ui_text(text)
+    if not cleaned:
+        return False
+
+    # 1. Simple relative patterns like "21m", "1h", "16h", "1d", "2w", "10s", "1m"
+    if re.match(r"^\d+[smhdw]$", cleaned):
+        return True
+
+    # 2. Words-based relative/absolute patterns
+    patterns = [
+        r"^\d+\s+(?:sec|second|min|minute|hr|hour|day|wk|week)s?\s+ago$",
+        r"^yesterday\s+at\s+.*$",
+        r"^today\s+at\s+.*$",
+        r"^just\s+now$",
+        r"^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d+\s+at\s+.*$",
+        r"^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)[a-z]*\s+at\s+.*$",
+        r"^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)[a-z]*,\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d+,\s+\d+\s+at\s+.*$",
+    ]
+    for pat in patterns:
+        if re.match(pat, cleaned):
+            return True
+
+    return False
+
+
+def is_valid_post_body_candidate(text: str | None, *, author: str = "", fb_post_time: str = "") -> bool:
+    if not text:
+        return False
+
+    cleaned = normalize_fb_ui_text(text)
+    if not cleaned:
+        return False
+
+    # Normalize author and timestamp to compare
+    norm_author = normalize_fb_ui_text(author)
+    norm_time = normalize_fb_ui_text(fb_post_time)
+
+    # 1. Reject if equals normalized author or timestamp
+    if cleaned == norm_author or cleaned == norm_time:
+        return False
+
+    # 2. Reject if looks like timestamp only
+    if looks_like_timestamp_only(text):
+        return False
+
+    # 3. Reject UI-only fragments
+    ui_noise_rejects = {
+        "like", "comment", "share", "write a comment", "view previous comments",
+        "view more comments", "top contributor", "rising contributor",
+        "new contributor", "comment as", "like · reply", "reply", "see translation",
+        "see more", "show more", "more", "active", "join group", "joined", "invite",
+        "about", "discussion", "featured", "topics", "members", "events", "media",
+        "files", "search this group", "reel", "reels", "video", "photos", "about this group",
+        "public group", "private group", "visible", "invisible",
+    }
+    if cleaned in ui_noise_rejects:
+        return False
+
+    # 4. Short fragments (e.g. < 5 characters after cleaning)
+    if len(cleaned) < 5:
+        short_whitelist = {"taken", "done", "iso", "free", "curb", "avail"}
+        if not any(w in cleaned for w in short_whitelist):
+            return False
+
+    return True
+
+
+def make_container_identity(container) -> dict:
+    identity = {
+        "fb_post_id": None,
+        "candidate_url": None,
+        "author": None,
+        "timestamp": None,
+        "body_prefix": None,
+        "bounding_rect": None,
+        "element_id": None
+    }
+    try:
+        identity["element_id"] = container.id
+    except Exception:
+        pass
+
+    try:
+        rect = container.rect
+        identity["bounding_rect"] = rect
+    except Exception:
+        pass
+
+    try:
+        html = container.get_attribute("outerHTML")
+        if html:
+            soup = BeautifulSoup(html, "html.parser")
+            # Extract author
+            author = ""
+            author_selectors = [
+                "h2 a[role='link'] strong",
+                "h2 strong",
+                "h3 strong",
+                "a[href*='/user/'] span",
+                "a[href*='/profile.php'] span",
+                "span.f2.a",
+            ]
+            for sel in author_selectors:
+                found = soup.select_one(sel)
+                if found:
+                    author = found.get_text().strip()
+                    if author:
+                        break
+            identity["author"] = author
+
+            # Extract timestamp
+            fb_post_time_raw = ""
+            abbr = soup.find("abbr")
+            if abbr and abbr.get("title"):
+                fb_post_time_raw = abbr.get("title").strip()
+            if not fb_post_time_raw:
+                for span in soup.select("span.f5"):
+                    txt = span.get_text().strip()
+                    lower = txt.lower()
+                    if any(ch in txt for ch in "hmdw") or "yesterday" in lower or " at " in lower:
+                        if not any(tok in lower for tok in UI_NOISE_TOKENS):
+                              fb_post_time_raw = txt
+                              break
+            identity["timestamp"] = fb_post_time_raw
+
+            # Extract body prefix
+            body_raw = ""
+            body_selectors = [
+                "div[data-ad-rendering-role='story_message']",
+                "div[data-ad-preview='message']",
+                "div[data-ad-comet-preview='message']",
+            ]
+            for sel in body_selectors:
+                found = soup.select_one(sel)
+                if found:
+                    body_raw = found.get_text().strip()
+                    if body_raw:
+                        break
+            if not body_raw:
+                # native-text divs
+                for div in soup.find_all("div"):
+                    classes = div.get("class", [])
+                    if classes and any("native-text" in c for c in classes):
+                        txt = div.get_text().strip()
+                        if txt:
+                            body_raw = txt
+                            break
+            if not body_raw:
+                # dir=auto divs
+                for div in soup.select("div[dir='auto']"):
+                    txt = div.get_text().strip()
+                    if txt:
+                        body_raw = txt
+                        break
+            if body_raw:
+                identity["body_prefix"] = body_raw[:50].strip()
+
+            # Extract post ID and candidate URL
+            fb_post_id = None
+            candidate_url = None
+            anchor_selectors = [
+                "a[href*='/permalink/']",
+                "a[href*='/posts/']",
+                "a[href*='story.php']",
+                "a[href*='/groups/']",
+                "a[href*='/photos/']",
+                "a[href*='/videos/']",
+            ]
+            for sel in anchor_selectors:
+                for a in soup.select(sel):
+                    href = a.get("href")
+                    if href:
+                        extracted_id = extract_post_id(href)
+                        if extracted_id:
+                            fb_post_id = extracted_id
+                            canon = canonicalize_url(href)
+                            if canon and any(marker in canon for marker in ("/posts/", "/permalink/", "story_fbid=", "/share/")):
+                                candidate_url = canon
+                            break
+                if fb_post_id:
+                    break
+            identity["fb_post_id"] = fb_post_id
+            identity["candidate_url"] = candidate_url
+    except Exception as e:
+        log(f"[identity] Error computing container identity: {e}")
+
+    return identity
+
+
+def container_matches_identity(container, identity: dict) -> bool:
+    try:
+        new_id = make_container_identity(container)
+    except Exception:
+        return False
+
+    # 1. Same fb_post_id
+    if identity.get("fb_post_id") and new_id.get("fb_post_id"):
+        if identity["fb_post_id"] == new_id["fb_post_id"]:
+            return True
+
+    # 2. Same candidate_url (canonicalized)
+    if identity.get("candidate_url") and new_id.get("candidate_url"):
+        if identity["candidate_url"] == new_id["candidate_url"]:
+            return True
+
+    # 3. Same author + timestamp + body prefix
+    if identity.get("author") and new_id.get("author"):
+        norm_auth_orig = normalize_for_signature(identity["author"])
+        norm_auth_new = normalize_for_signature(new_id["author"])
+        if norm_auth_orig == norm_auth_new:
+            if identity.get("body_prefix") and new_id.get("body_prefix"):
+                norm_body_orig = normalize_for_signature(identity["body_prefix"])
+                norm_body_new = normalize_for_signature(new_id["body_prefix"])
+                if norm_body_orig[:20] == norm_body_new[:20]:
+                    return True
+            if not identity.get("body_prefix") and not new_id.get("body_prefix"):
+                if identity.get("timestamp") and new_id.get("timestamp"):
+                    if identity["timestamp"].strip() == new_id["timestamp"].strip():
+                        return True
+
+    # 4. Bounding rect fallback (approximate matching)
+    if identity.get("bounding_rect") and new_id.get("bounding_rect"):
+        orig_rect = identity["bounding_rect"]
+        new_rect = new_id["bounding_rect"]
+        try:
+            dx = abs(orig_rect.get("x", 0) - new_rect.get("x", 0))
+            dy = abs(orig_rect.get("y", 0) - new_rect.get("y", 0))
+            dw = abs(orig_rect.get("width", 0) - new_rect.get("width", 0))
+            dh = abs(orig_rect.get("height", 0) - new_rect.get("height", 0))
+            if dx < 50 and dy < 150 and dw < 30 and dh < 100:
+                return True
+        except Exception:
+            pass
+
+    # 5. Element ID as last resort
+    if identity.get("element_id") and new_id.get("element_id"):
+        if identity["element_id"] == new_id["element_id"]:
+            return True
+
+    return False
+
+
+def refresh_container_after_dom_change(driver, old_container, identity: dict):
+    """
+    Re-collect post containers and find the best match using the stable identity.
+    If the same post cannot be confidently re-found, fall back safely:
+      - try returning old_container if it is still valid (not stale)
+      - otherwise return None
+    """
+    try:
+        new_containers = collect_post_containers(driver)
+        for cand in new_containers:
+            if container_matches_identity(cand, identity):
+                log("[scrape] Refreshed container successfully re-found by identity.")
+                return cand
+    except Exception as e:
+        log(f"[scrape] Error collecting new containers during refresh: {e}")
+
+    # Fallback to old_container if not stale
+    try:
+        _ = old_container.id
+        log("[scrape] Could not re-find container by identity, but old container is still valid.")
+        return old_container
+    except Exception:
+        pass
+
+    log("[scrape] Refreshed container NOT found, and old container is stale.")
+    return None
 
 
 def _is_avatar_img_element(img_elem) -> bool:
@@ -754,7 +1039,7 @@ def _extract_post_from_html_snapshot(html: str):
             txt = node.get_text().strip()
             if not txt:
                 continue
-            score = _score_body_text_candidate(node, author)
+            score = _score_body_text_candidate(node, author, fb_post_time)
             if score != -999:
                 body_candidates.append((score, txt))
 
@@ -762,13 +1047,13 @@ def _extract_post_from_html_snapshot(html: str):
     for div in soup.find_all("div"):
         classes = div.get("class", [])
         if classes and any("native-text" in c for c in classes):
-            score = _score_body_text_candidate(div, author)
+            score = _score_body_text_candidate(div, author, fb_post_time)
             if score != -999:
                 body_candidates.append((score, div.get_text().strip()))
 
     # dir=auto divs
     for div in soup.select("div[dir='auto']"):
-        score = _score_body_text_candidate(div, author)
+        score = _score_body_text_candidate(div, author, fb_post_time)
         if score != -999:
             body_candidates.append((score, div.get_text().strip()))
 
@@ -780,6 +1065,8 @@ def _extract_post_from_html_snapshot(html: str):
             body_raw = best_text
 
     body = clean_body(body_raw)
+    if not is_valid_post_body_candidate(body, author=author, fb_post_time=fb_post_time):
+        body = ""
 
     # 4. Image URLs — with avatar/icon filtering (Part F)
     image_urls = []
@@ -850,9 +1137,13 @@ def extract_post_from_container(container):
             snapshot_data = _extract_post_from_html_snapshot(html)
             if snapshot_data:
                 author, fb_post_time, body, image_urls, fb_post_id, candidate_url = snapshot_data
-                if author and (body or image_urls):
-                    log(f"[scrape] Successfully extracted post from HTML snapshot: author='{author}'")
-                    return author, fb_post_time, body, None, image_urls, fb_post_id, candidate_url
+                if author:
+                    if body or image_urls:
+                        log(f"[scrape] Successfully extracted post from HTML snapshot: author='{author}'")
+                        return author, fb_post_time, body, None, image_urls, fb_post_id, candidate_url
+                    else:
+                        log("[scrape] HTML snapshot post has no valid body and no images; skipping.")
+                        return None
     except Exception as e:
         log(f"[scrape] HTML snapshot parsing failed, falling back to Selenium: {e}")
 
@@ -948,6 +1239,8 @@ def _extract_post_from_container_selenium(container):
             body_el = el
 
     body = clean_body(body_raw)
+    if not is_valid_post_body_candidate(body, author=author, fb_post_time=fb_post_time):
+        body = ""
 
     image_urls: list[str] = []
     try:
