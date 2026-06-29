@@ -7,8 +7,19 @@ class RuntimeSettings:
     def __init__(self, settings_dict: Dict[str, str]):
         self.settings_dict = settings_dict
 
-        # Check scraper.scraper for monkeypatched constants if imported
-        scr = sys.modules.get("scraper.scraper")
+        # Check scraper.scraper and scraper.config for monkeypatched/default constants
+        _scr = sys.modules.get("scraper.scraper")
+        _cfg = sys.modules.get("scraper.config")
+        
+        class ConfigFallback:
+            def __getattr__(self, name):
+                if _scr and hasattr(_scr, name):
+                    return getattr(_scr, name)
+                if _cfg and hasattr(_cfg, name):
+                    return getattr(_cfg, name)
+                return getattr(_scr, name) if _scr else getattr(_cfg, name) if _cfg else None
+        
+        scr = ConfigFallback()
 
         # smtp_server
         default_server = getattr(scr, "SMTP_SERVER", "smtp.gmail.com") if scr else "smtp.gmail.com"

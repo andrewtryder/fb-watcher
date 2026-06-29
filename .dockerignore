@@ -14,3 +14,4 @@ __pycache__
 .dockerignore
 fly.toml
 cookies.json
+.pytest_cache

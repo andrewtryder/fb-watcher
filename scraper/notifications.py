@@ -9,29 +9,33 @@ from email.mime.image import MIMEImage
 import html as html_module
 
 from scraper.logging import log, log_event
-from scraper.db import get_setting
+from scraper.db import get_setting, set_setting
 from scraper.resilience import smtp_breaker
 from scraper.state import health_state
 
 def get_smtp_server() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "SMTP_SERVER", "smtp.gmail.com")
+    import scraper.config as config
+    return getattr(config, "SMTP_SERVER", "smtp.gmail.com")
 
 def get_smtp_port() -> int:
-    import scraper.scraper as scr
-    return getattr(scr, "SMTP_PORT", 587)
+    import scraper.config as config
+    return getattr(config, "SMTP_PORT", 587)
 
 def get_smtp_user() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "SMTP_USER", "")
+    import scraper.config as config
+    return getattr(config, "SMTP_USER", "")
 
 def get_smtp_password() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "SMTP_PASSWORD", "")
+    # Deprecated default, fallback to get_smtp_password_from_env
+    return get_smtp_password_from_env()
+
+def get_smtp_password_from_env() -> str:
+    import os
+    return os.getenv("SMTP_PASSWORD", "").strip("'\"").strip()
 
 def get_alert_recipient() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "ALERT_RECIPIENT", "")
+    import scraper.config as config
+    return getattr(config, "ALERT_RECIPIENT", "")
 
 def send_alert(
     conn,
@@ -56,7 +60,7 @@ def send_alert(
     except ValueError:
         smtp_port = get_smtp_port()
     smtp_user = get_setting(conn, "smtp_user", get_smtp_user())
-    smtp_password = get_setting(conn, "smtp_password", get_smtp_password())
+    smtp_password = get_smtp_password_from_env()
     alert_recipient = get_setting(conn, "alert_recipient", get_alert_recipient())
 
     if not smtp_user or not smtp_password:
@@ -212,7 +216,9 @@ def send_alert(
         log_event("INFO", "smtp", "smtp_send_success", f"Email dispatched successfully to {alert_recipient}")
         smtp_breaker.record_success()
         health_state.reset_failure("consecutive_smtp_failures")
-        health_state.update(last_alert_sent_at=dt.datetime.now(dt.UTC).isoformat())
+        now_iso = dt.datetime.now(dt.UTC).isoformat()
+        health_state.update(last_alert_sent_at=now_iso)
+        set_setting(conn, "last_alert_sent_at", now_iso)
 
     except Exception as e:
         log_event("ERROR", "smtp", "smtp_send_failure", f"Failed to send email alert: {e}")

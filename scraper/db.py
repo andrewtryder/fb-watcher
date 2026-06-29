@@ -16,20 +16,20 @@ VISION_USAGE_KEYS = {
 }
 
 def get_db_path() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "DB_PATH", "data/posts.db")
+    import scraper.config as config
+    return getattr(config, "DB_PATH", "data/posts.db")
 
 def get_target_urls() -> list:
-    import scraper.scraper as scr
-    return getattr(scr, "TARGET_URLS", [])
+    import scraper.config as config
+    return getattr(config, "TARGET_URLS", [])
 
 def get_keywords() -> list:
-    import scraper.scraper as scr
-    return getattr(scr, "KEYWORDS", [])
+    import scraper.config as config
+    return getattr(config, "KEYWORDS", [])
 
 def get_vision_max_images_per_post() -> int:
-    import scraper.scraper as scr
-    return getattr(scr, "VISION_MAX_IMAGES_PER_POST", 2)
+    import scraper.config as config
+    return getattr(config, "VISION_MAX_IMAGES_PER_POST", 2)
 
 def configure_sqlite_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
@@ -126,6 +126,13 @@ def init_db():
         """
     )
     conn.commit()
+
+    # Migration step: Delete any stored smtp_password to prevent plaintext SQLite storage
+    try:
+        cur.execute("DELETE FROM settings WHERE key = 'smtp_password'")
+        conn.commit()
+    except sqlite3.Error as migration_err:
+        log(f"[db] Failed during settings table migration (smtp_password deletion): {migration_err}")
 
     # Seed default groups
     target_urls = get_target_urls()
@@ -437,17 +444,17 @@ def increment_vision_usage(conn, provider: str, count: int = 1) -> None:
         log(f"[db] Error incrementing {count_key}: {e}")
 
 def get_vision_usage_stats(conn) -> dict:
-    import scraper.scraper as scr
+    import scraper.config as config
     current_month = _current_vision_month()
     return {
         "azure": {
             "count": get_vision_usage(conn, "azure"),
-            "limit": getattr(scr, "AZURE_VISION_MONTHLY_LIMIT", 5000),
+            "limit": getattr(config, "AZURE_VISION_MONTHLY_LIMIT", 5000),
             "month": current_month,
         },
         "google": {
             "count": get_vision_usage(conn, "google"),
-            "limit": getattr(scr, "GOOGLE_VISION_MONTHLY_LIMIT", 1000),
+            "limit": getattr(config, "GOOGLE_VISION_MONTHLY_LIMIT", 1000),
             "month": current_month,
         },
     }
@@ -774,8 +781,8 @@ def prune_old_posts(conn):
                 conn.isolation_level = prev_isolation
     except Exception as e:
         log(f"[db] Error pruning old posts: {e}")
-        import scraper.scraper as scr
-        honeybadger_key = getattr(scr, "honeybadger_key", None)
+        import scraper.config as config
+        honeybadger_key = getattr(config, "honeybadger_key", None)
         if honeybadger_key:
             from honeybadger import honeybadger
             honeybadger.notify(e)

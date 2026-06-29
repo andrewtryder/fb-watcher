@@ -9,7 +9,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 
 from app.auth import is_authenticated, verify_api_auth, PASSWORD_HASH
-from app.db import get_db, DB_PATH
+from app.db import get_db
 from app.models import BulkDeleteRequest
 import scraper.scraper as scr
 from scraper.settings import RuntimeSettings
@@ -219,7 +219,7 @@ def get_settings(db: sqlite3.Connection = Depends(get_db)):
         "smtp_port": settings.smtp_port,
         "smtp_user": settings.smtp_user,
         "alert_recipient": settings.alert_recipient,
-        "has_password": bool(settings.settings_dict.get("smtp_password", os.getenv("SMTP_PASSWORD", ""))),
+        "has_password": bool(os.getenv("SMTP_PASSWORD", "").strip("'\"")),
         
         "min_interval_seconds": settings.min_interval_seconds,
         "max_interval_seconds": settings.max_interval_seconds,
@@ -298,8 +298,8 @@ def save_settings(
     for key, val in settings_to_save.items():
         cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, val))
         
-    if smtp_password and smtp_password.strip():
-        cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_password", smtp_password.strip()))
+    # smtp_password is no longer accepted or persisted to DB. Managed via env/Fly secrets only.
+    pass
         
     db.commit()
     return {"status": "success", "message": "Settings updated successfully"}
