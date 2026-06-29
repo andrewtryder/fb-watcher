@@ -4,6 +4,7 @@
     <meta charset="utf-8"/>
     <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
     <title>FB Watcher</title>
+    <link rel="icon" type="image/png" href="/static/logo.png"/>
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
@@ -177,7 +178,7 @@
     </header>
 
     <div class="flex-1 overflow-y-auto p-container-padding pb-32 md:pb-container-padding">
-        <div class="max-w-3xl mx-auto w-full">
+        <div id="main_content_wrapper" class="max-w-3xl mx-auto w-full transition-all duration-300">
 
             <!-- Session Alert Banner -->
             <div id="session_warning_banner" class="hidden mb-6 flex items-center justify-between gap-4 p-4 border border-red-500/30 rounded bg-red-500/10 text-red-500 text-body-md font-semibold">
@@ -548,6 +549,17 @@
     function switchTab(tabId) {
         document.querySelectorAll('.view-panel').forEach(p => p.classList.add('hidden'));
         document.getElementById(`${tabId}_panel`).classList.remove('hidden');
+
+        const wrapper = document.getElementById('main_content_wrapper');
+        if (wrapper) {
+            if (tabId === 'logs') {
+                wrapper.classList.remove('max-w-3xl');
+                wrapper.classList.add('max-w-6xl');
+            } else {
+                wrapper.classList.remove('max-w-6xl');
+                wrapper.classList.add('max-w-3xl');
+            }
+        }
 
         const pageTitle = document.getElementById('page_title');
         if (pageTitle) pageTitle.textContent = TAB_TITLES[tabId] || 'Panel';

@@ -157,8 +157,8 @@ LAST_RUN = None
 SESSION_STATUS = "OK"
 
 def log(msg: str) -> None:
-    now = dt.datetime.now(dt.UTC).isoformat()
-    formatted = f"[{now} UTC] {msg}"
+    now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M")
+    formatted = f"[{now}] {msg}"
     print(formatted, flush=True)
     
     # Truncate for the in-memory web log buffer to keep payload and rendering fast
@@ -166,7 +166,7 @@ def log(msg: str) -> None:
     if len(truncated) > 300:
         truncated = truncated[:300] + "..."
         
-    formatted_web = f"[{now} UTC] {truncated}"
+    formatted_web = f"[{now}] {truncated}"
     LOG_BUFFER.append(formatted_web)
     if len(LOG_BUFFER) > 100:
         LOG_BUFFER.pop(0)
