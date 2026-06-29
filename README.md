@@ -198,14 +198,39 @@ python3 -c "import json; c=json.load(open('cookies.json')); print([x['name'] for
 
 You should see `['c_user', 'xs']`.
 
-### Login debug artifacts on Fly
+### Login debug bundles in SQLite
 
-When auto re-login fails or hits a checkpoint, timestamped screenshots and DOM dumps are saved under `/data/debug/login` on the volume. List them via API:
+When auto re-login fails, is blocked by a checkpoint/CAPTCHA, or succeeds, the scraper starts a recovery ladder and captures diagnostics. Mobile login at `m.facebook.com` remains primary, with a desktop login fallback at `www.facebook.com`. Safe overlays (e.g. "Not now", cookie consent banners) are automatically dismissed, but checkpoints/CAPTCHA/identity prompts still require manual login or cookie synchronization.
 
-```bash
-curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login
-curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/20260624T165033_pre_login.png --output pre_login.png
-```
+Failed login attempts automatically create a sanitized `application/zip` bundle stored directly in the SQLite database under the `login_debug_bundles` table.
+
+You can manage these bundles via the authenticated API:
+
+* **List all debug bundles (metadata only):**
+  ```bash
+  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles
+  ```
+* **Get detail of a specific bundle (metadata + manifest JSON):**
+  ```bash
+  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID
+  ```
+* **View the manifest of a bundle:**
+  ```bash
+  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID/manifest
+  ```
+* **Download the zip file of a bundle:**
+  ```bash
+  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID/download --output login_bundle.zip
+  ```
+* **Delete a bundle:**
+  ```bash
+  curl -X DELETE -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID
+  ```
+
+> [!WARNING]
+> While these debug bundles are heavily sanitized (removing scripts, passwords, email addresses, cookie values, and access tokens), they may still contain sensitive page text or HTML structure. Avoid sharing these bundles publicly without reviewing their contents.
+
+For backward compatibility, the old flat file-based API endpoints `/api/debug/login` and `/api/debug/login/{filename}` remain fully functional.
 
 ### Optional: auto re-login on Fly
 

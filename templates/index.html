@@ -385,6 +385,29 @@
                     <div class="flex-1 p-stack-md font-code text-code overflow-y-auto whitespace-pre-wrap break-all flex flex-col gap-1.5" id="terminal">
                     </div>
                 </div>
+                <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface mt-6 mb-3">Login Debug Bundles</h3>
+                <div class="rounded-lg border border-outline bg-surface-container overflow-hidden">
+                    <div class="p-4 overflow-x-auto">
+                        <table class="w-full text-left text-body-md border-collapse">
+                            <thead>
+                                <tr class="border-b border-outline">
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md">Created At</th>
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md">Status</th>
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md">Trigger</th>
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md">Classification</th>
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md">Failure Stage</th>
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md">Size</th>
+                                    <th class="py-2 px-3 font-semibold text-on-surface-variant text-label-md text-right">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="login_bundles_body" class="divide-y divide-outline/50 font-mono text-body-sm">
+                                <tr>
+                                    <td colspan="7" class="py-4 text-center text-on-surface-variant font-sans">No login debug bundles captured.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
 
             <!-- ══════════════════════════════════════════════════════════════ -->
@@ -595,7 +618,7 @@
 
         if      (tabId === 'matches')  loadMatches();
         else if (tabId === 'groups')   { loadGroups(); loadGlobalKeywords(); }
-        else if (tabId === 'logs')   { loadStatus(); scrollTerminalToBottom(); }
+        else if (tabId === 'logs')   { loadStatus(); loadLoginBundles(); scrollTerminalToBottom(); }
         else if (tabId === 'settings') loadSettings();
     }
 
@@ -706,6 +729,7 @@
                 mainStatus.className = 'hidden md:flex items-center gap-2 px-3 py-1.5 border border-emerald-500/30 rounded bg-emerald-500/10';
                 mainStatus.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 block animate-pulse"></span><span class="text-code font-code text-emerald-500 uppercase tracking-wider text-[10px]">Active</span>';
             }
+            loadLoginBundles();
         } catch (err) { console.error('Error loading status:', err); }
     }
 
@@ -1401,6 +1425,83 @@
         } catch (err) {
             statusDiv.textContent = 'Network error.';
             statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+        }
+    }
+
+    async function loadLoginBundles() {
+        try {
+            const res = await fetch('/api/debug/login/bundles');
+            if (res.status === 401) return;
+            const bundles = await res.json();
+            
+            const tbody = document.getElementById('login_bundles_body');
+            if (!tbody) return;
+            
+            if (!bundles || bundles.length === 0) {
+                tbody.innerHTML = `
+                    <tr>
+                        <td colspan="7" class="py-4 text-center text-on-surface-variant font-sans">No login debug bundles captured.</td>
+                    </tr>
+                `;
+                return;
+            }
+            
+            tbody.innerHTML = '';
+            bundles.forEach(b => {
+                const tr = document.createElement('tr');
+                tr.className = 'border-b border-outline/30 hover:bg-surface-variant/20';
+                
+                const created = new Date(b.created_at).toLocaleString();
+                const sizeKB = b.zip_size_bytes ? (b.zip_size_bytes / 1024).toFixed(1) + ' KB' : '--';
+                
+                let statusBadge = '';
+                if (b.status === 'success') {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-primary/20 text-primary">success</span>`;
+                } else if (b.status === 'failed') {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-error/20 text-error">failed</span>`;
+                } else if (b.status === 'checkpoint') {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-warning/20 text-warning">checkpoint</span>`;
+                } else if (b.status === 'captcha') {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-warning/20 text-warning">captcha</span>`;
+                } else {
+                    statusBadge = `<span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-on-surface-variant/20 text-on-surface-variant">${escapeHtml(b.status)}</span>`;
+                }
+                
+                const classification = b.login_classification || '--';
+                const failureStage = b.failure_stage || '--';
+                const trigger = b.trigger || '--';
+                
+                tr.innerHTML = `
+                    <td class="py-3 px-3 text-on-surface-variant font-sans">${escapeHtml(created)}</td>
+                    <td class="py-3 px-3">${statusBadge}</td>
+                    <td class="py-3 px-3 text-on-surface-variant">${escapeHtml(trigger)}</td>
+                    <td class="py-3 px-3 text-on-surface-variant">${escapeHtml(classification)}</td>
+                    <td class="py-3 px-3 text-on-surface-variant">${escapeHtml(failureStage)}</td>
+                    <td class="py-3 px-3 text-on-surface-variant">${escapeHtml(sizeKB)}</td>
+                    <td class="py-3 px-3 text-right font-sans space-x-2">
+                        <button onclick="window.open('/api/debug/login/bundles/${b.attempt_id}/manifest', '_blank')" class="text-primary hover:underline bg-transparent border-none cursor-pointer">Manifest</button>
+                        <a href="/api/debug/login/bundles/${b.attempt_id}/download" class="text-primary hover:underline">Download</a>
+                        <button onclick="deleteLoginBundle('${b.attempt_id}')" class="text-error hover:underline bg-transparent border-none cursor-pointer font-semibold">Delete</button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+        } catch (e) {
+            console.error('Error loading login debug bundles:', e);
+        }
+    }
+
+    async function deleteLoginBundle(attemptId) {
+        if (!confirm('Are you sure you want to delete this debug bundle?')) return;
+        try {
+            const res = await fetch(`/api/debug/login/bundles/${attemptId}`, { method: 'DELETE' });
+            if (res.ok) {
+                loadLoginBundles();
+            } else {
+                alert('Failed to delete bundle.');
+            }
+        } catch (e) {
+            console.error('Error deleting bundle:', e);
         }
     }
 

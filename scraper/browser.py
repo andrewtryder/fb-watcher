@@ -329,7 +329,410 @@ def dismiss_continue_as_dialog(driver) -> bool:
         log(f"[login] Error trying to dismiss Continue dialog: {e}")
     return False
 
-def attempt_auto_login(driver, conn=None) -> bool:
+def classify_login_page(driver) -> str:
+    try:
+        url = driver.current_url.lower()
+        if "checkpoint" in url:
+            return "checkpoint"
+        if "captcha" in url:
+            return "captcha"
+            
+        page_text = ""
+        try:
+            page_text = driver.find_element(By.TAG_NAME, "body").text.lower()
+        except Exception:
+            pass
+            
+        for phrase in CHECKPOINT_PHRASES:
+            if phrase in page_text:
+                return "checkpoint"
+                
+        if "captcha" in page_text or "confirm your identity" in page_text or "prove you're not a robot" in page_text or "security check" in page_text:
+            return "captcha"
+            
+        lock_phrases = ["account has been locked", "your account was locked", "account is disabled", "locked your account", "deactivated your account"]
+        for phrase in lock_phrases:
+            if phrase in page_text:
+                return "account_locked"
+                
+        rate_phrases = ["too many attempts", "try again later", "rate limit", "temporarily blocked", "please slow down"]
+        for phrase in rate_phrases:
+            if phrase in page_text:
+                return "rate_limited"
+                
+        bad_pw_phrases = [
+            "incorrect password",
+            "the password you entered is incorrect",
+            "wrong password",
+            "invalid password",
+            "the password you’ve entered is incorrect"
+        ]
+        for phrase in bad_pw_phrases:
+            if phrase in page_text:
+                return "bad_password"
+                
+        if "continue as" in page_text or "log into another account" in page_text:
+            return "continue_as"
+            
+        if "save your login info" in page_text or "save login info" in page_text:
+            return "save_login_info"
+            
+        if "turn on notifications" in page_text:
+            return "notification_prompt"
+            
+        try:
+            email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
+            pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")
+            if email_inputs and pass_inputs:
+                return "login_form"
+            elif pass_inputs:
+                return "password_only"
+        except Exception:
+            pass
+            
+        feed_elements = driver.find_elements(By.CSS_SELECTOR, "div[role='feed'], a[aria-label='Home'], div[data-pagelet*='Feed']")
+        has_login_fields = len(driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")) > 0
+        if feed_elements and not has_login_fields:
+            return "ok"
+            
+        try:
+            is_ok, _ = check_session_status(driver)
+            if is_ok:
+                return "ok"
+        except Exception:
+            pass
+
+        return "unknown"
+    except Exception:
+        return "unknown"
+
+def dismiss_safe_overlays(driver, context: str = "", attempt_id: str | None = None) -> list[dict]:
+    actions = []
+    try:
+        classification = classify_login_page(driver)
+        if classification in ["checkpoint", "captcha", "account_locked"]:
+            log(f"[overlay] Skipping overlay dismissal due to page state: {classification}")
+            return actions
+            
+        page_text = ""
+        try:
+            page_text = driver.find_element(By.TAG_NAME, "body").text.lower()
+        except Exception:
+            pass
+            
+        refuse_phrases = CHECKPOINT_PHRASES + ["confirm your identity", "prove you're not a robot", "try another way", "security code", "two-factor", "2-factor", "approve this login", "your account was locked", "account is disabled"]
+        for phrase in refuse_phrases:
+            if phrase in page_text:
+                log(f"[overlay] Refusing to dismiss overlays. Found blocking phrase: '{phrase}'")
+                return actions
+
+        dialogs = driver.find_elements(By.CSS_SELECTOR, "[role='dialog'], [role='alertdialog'], #cookie-banner, .cookie_banner")
+        for dialog in dialogs:
+            try:
+                dialog_text = dialog.text or ""
+                dialog_text_lower = dialog_text.lower()
+                
+                if any(p in dialog_text_lower for p in refuse_phrases):
+                    log("[overlay] Skipping dialog with checkpoint/security text inside")
+                    continue
+                    
+                buttons = dialog.find_elements(By.CSS_SELECTOR, "button, [role='button'], a, input[type='button'], input[type='submit']")
+                for btn in buttons:
+                    if not btn.is_displayed():
+                        continue
+                    btn_text = (btn.text or btn.get_attribute("aria-label") or btn.get_attribute("value") or "").strip()
+                    btn_text_lower = btn_text.lower()
+                    
+                    is_safe = False
+                    if btn_text_lower in ["not now", "maybe later", "close", "dismiss", "skip", "ok", "decline optional cookies", "decline", "allow all cookies", "only allow essential cookies"]:
+                        is_safe = True
+                    elif btn_text_lower == "continue":
+                        if "continue as" in dialog_text_lower or "save your login info" in dialog_text_lower or "save login info" in dialog_text_lower:
+                            is_safe = True
+                            
+                    if is_safe:
+                        log(f"[overlay] Clicking safe button '{btn_text}' in dialog context '{context}'")
+                        try:
+                            btn.click()
+                        except Exception:
+                            driver.execute_script("arguments[0].click();", btn)
+                            
+                        action = {
+                            "overlay_excerpt": dialog_text[:150],
+                            "button_clicked": btn_text,
+                            "context": context
+                        }
+                        actions.append(action)
+                        time.sleep(random.uniform(1.5, 3))
+                        break
+            except Exception as de:
+                log(f"[overlay] Error in dialog overlay processing: {de}")
+                
+        if attempt_id and actions:
+            from scraper.login_debug import get_login_debug_dir
+            attempt_dir = os.path.join(get_login_debug_dir(), attempt_id)
+            os.makedirs(attempt_dir, exist_ok=True)
+            overlay_file = os.path.join(attempt_dir, "dismissed_overlays.json")
+            existing = []
+            if os.path.exists(overlay_file):
+                try:
+                    with open(overlay_file, "r") as f:
+                        existing = json.load(f)
+                except Exception:
+                    pass
+            existing.extend(actions)
+            with open(overlay_file, "w") as f:
+                json.dump(existing, f, indent=2)
+    except Exception as e:
+        log(f"[overlay] Error in dismiss_safe_overlays: {e}")
+    return actions
+
+def attempt_mobile_login(driver, email: str, password: str, conn=None, attempt_id=None) -> bool:
+    from scraper.login_debug import record_login_debug_stage
+    log("[login] Running mobile login flow...")
+    
+    try:
+        driver.get("https://m.facebook.com/login/")
+        time.sleep(random.uniform(4, 6))
+    except Exception as e:
+        log(f"[login] Mobile navigation failed: {e}")
+        return False
+        
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="pre_login_mobile")
+        
+    try:
+        dismiss_safe_overlays(driver, context="mobile_login_cookie_banner", attempt_id=attempt_id)
+    except Exception as ce:
+        log(f"[login] Mobile cookie banner handling warning: {ce}")
+        
+    pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")
+    email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
+    
+    if not pass_inputs:
+        log("[login] Mobile: Could not find password input field")
+        return False
+        
+    if email_inputs:
+        email_field = email_inputs[0]
+        try:
+            email_field.click()
+            time.sleep(random.uniform(0.1, 0.3))
+        except Exception:
+            pass
+        email_field.clear()
+        time.sleep(random.uniform(0.3, 0.8))
+        for char in email:
+            email_field.send_keys(char)
+            time.sleep(random.uniform(0.05, 0.15))
+        set_input_value_react_compat(driver, email_field, email)
+        log("[login] Mobile: Entered email")
+        
+    pass_field = pass_inputs[0]
+    try:
+        pass_field.click()
+        time.sleep(random.uniform(0.1, 0.3))
+    except Exception:
+        pass
+    pass_field.clear()
+    time.sleep(random.uniform(0.3, 0.8))
+    for char in password:
+        pass_field.send_keys(char)
+        time.sleep(random.uniform(0.05, 0.15))
+    set_input_value_react_compat(driver, pass_field, password)
+    log("[login] Mobile: Entered password")
+    
+    time.sleep(random.uniform(0.5, 1.5))
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="after_credentials_mobile")
+        
+    login_clicked = False
+    try:
+        log("[login] Mobile: Pressing Enter on password field to submit...")
+        pass_field.send_keys(Keys.RETURN)
+        login_clicked = True
+    except Exception as enter_err:
+        log(f"[login] Mobile: Enter key on password field failed: {enter_err}")
+        
+    if not login_clicked:
+        button_selectors = [
+            "button[name='login']",
+            "button[type='submit']",
+            "input[type='submit']",
+            "button",
+            "[role='button']"
+        ]
+        for selector in button_selectors:
+            try:
+                elements = driver.find_elements(By.CSS_SELECTOR, selector)
+                for btn in elements:
+                    btn_text = (btn.text or "").strip().lower()
+                    aria_label = (btn.get_attribute("aria-label") or "").strip().lower()
+                    name = (btn.get_attribute("name") or "").strip().lower()
+                    if "log in" in btn_text or "log in" in aria_label or "login" in name or "submit" in name:
+                        log(f"[login] Mobile: Clicking login button via CSS selector '{selector}'")
+                        try:
+                            btn.click()
+                        except Exception:
+                            driver.execute_script("arguments[0].click();", btn)
+                        login_clicked = True
+                        break
+                if login_clicked:
+                    break
+            except Exception:
+                continue
+                
+    if not login_clicked:
+        try:
+            log("[login] Mobile: Attempting JS form submit fallback...")
+            driver.execute_script("var form = document.querySelector('form'); if (form) form.submit();")
+            login_clicked = True
+        except Exception as e:
+            log(f"[login] Mobile: JS form submit failed: {e}")
+            
+    log("[login] Mobile: Waiting for login to complete (up to 30s)...")
+    for i in range(30):
+        time.sleep(1)
+        checkpoint = detect_risk_checkpoint(driver)
+        if checkpoint:
+            log(f"[login] Mobile: checkpoint during wait: {checkpoint}")
+            break
+        url = driver.current_url.lower()
+        if "login" not in url and "checkpoint" not in url and "recover" not in url:
+            break
+            
+    time.sleep(random.uniform(2, 4))
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="post_submit_mobile")
+        
+    is_ok, reason = check_session_status(driver)
+    return is_ok
+
+def attempt_desktop_login(driver, email: str, password: str, conn=None, attempt_id=None) -> bool:
+    from scraper.login_debug import record_login_debug_stage
+    log("[login] Running desktop login fallback...")
+    
+    try:
+        driver.get("https://www.facebook.com/login/")
+        time.sleep(random.uniform(4, 6))
+    except Exception as e:
+        log(f"[login] Desktop navigation failed: {e}")
+        return False
+        
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="pre_login_desktop")
+        
+    try:
+        dismiss_safe_overlays(driver, context="desktop_login_cookie_banner", attempt_id=attempt_id)
+    except Exception as ce:
+        log(f"[login] Desktop cookie banner handling warning: {ce}")
+        
+    email_inputs = driver.find_elements(By.CSS_SELECTOR, "#email, input[name='email']")
+    pass_inputs = driver.find_elements(By.CSS_SELECTOR, "#pass, input[name='pass'], input[type='password']")
+    
+    if not pass_inputs:
+        log("[login] Desktop: Could not find password input field")
+        return False
+        
+    if email_inputs:
+        email_field = email_inputs[0]
+        try:
+            email_field.click()
+            time.sleep(random.uniform(0.1, 0.3))
+        except Exception:
+            pass
+        email_field.clear()
+        time.sleep(random.uniform(0.3, 0.8))
+        for char in email:
+            email_field.send_keys(char)
+            time.sleep(random.uniform(0.05, 0.15))
+        set_input_value_react_compat(driver, email_field, email)
+        log("[login] Desktop: Entered email")
+        
+    pass_field = pass_inputs[0]
+    try:
+        pass_field.click()
+        time.sleep(random.uniform(0.1, 0.3))
+    except Exception:
+        pass
+    pass_field.clear()
+    time.sleep(random.uniform(0.3, 0.8))
+    for char in password:
+        pass_field.send_keys(char)
+        time.sleep(random.uniform(0.05, 0.15))
+    set_input_value_react_compat(driver, pass_field, password)
+    log("[login] Desktop: Entered password")
+    
+    time.sleep(random.uniform(0.5, 1.5))
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="after_credentials_desktop")
+        
+    login_clicked = False
+    for selector in ["button[name='login']", "button[type='submit']", "[aria-label='Log in']"]:
+        try:
+            btns = driver.find_elements(By.CSS_SELECTOR, selector)
+            if btns:
+                log(f"[login] Desktop: Clicking login button via '{selector}'")
+                try:
+                    btns[0].click()
+                except Exception:
+                    driver.execute_script("arguments[0].click();", btns[0])
+                login_clicked = True
+                break
+        except Exception:
+            continue
+            
+    if not login_clicked:
+        try:
+            log("[login] Desktop: Pressing Enter on password field to submit...")
+            pass_field.send_keys(Keys.RETURN)
+            login_clicked = True
+        except Exception as enter_err:
+            log(f"[login] Desktop: Enter key on password field failed: {enter_err}")
+            
+    if not login_clicked:
+        try:
+            log("[login] Desktop: Attempting JS form submit fallback...")
+            driver.execute_script("var form = document.querySelector('form'); if (form) form.submit();")
+            login_clicked = True
+        except Exception as e:
+            log(f"[login] Desktop: JS form submit failed: {e}")
+            
+    log("[login] Desktop: Waiting for login to complete (up to 30s)...")
+    for i in range(30):
+        time.sleep(1)
+        checkpoint = detect_risk_checkpoint(driver)
+        if checkpoint:
+            log(f"[login] Desktop: checkpoint during wait: {checkpoint}")
+            break
+        url = driver.current_url.lower()
+        
+        try:
+            feed = driver.find_elements(By.CSS_SELECTOR, "div[role='feed'], a[aria-label='Home'], div[data-pagelet*='Feed']")
+            has_login_fields = len(driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")) > 0
+            if feed and not has_login_fields:
+                log("[login] Desktop: Logged-in indicator found.")
+                break
+        except Exception:
+            pass
+            
+        if "login" not in url and "checkpoint" not in url and "recover" not in url:
+            break
+            
+    time.sleep(random.uniform(2, 4))
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="post_submit_desktop")
+        
+    is_ok, reason = check_session_status(driver)
+    return is_ok
+
+def attempt_auto_login(driver, conn=None, target_url=None) -> bool:
+    from scraper.login_debug import (
+        start_login_debug_attempt,
+        record_login_debug_stage,
+        finalize_login_debug_bundle
+    )
+    
     email = get_fb_email()
     password = get_fb_password()
     if not email or not password:
@@ -337,215 +740,144 @@ def attempt_auto_login(driver, conn=None) -> bool:
         return False
 
     log(f"[login] Attempting auto re-login with email: {email[:3]}***")
-    capture_login_debug(driver, "pre_login")
-    dump_screenshot_for_debug(driver, "/tmp/fb_pre_login.png")
-    dump_dom_via_js(driver, "/tmp/fb_pre_login.html")
+    
+    attempt_id = None
+    if conn is not None:
+        try:
+            attempt_id = start_login_debug_attempt(conn, trigger="auto_relogin", target_group_url=target_url)
+        except Exception as db_err:
+            log(f"[login-debug] Failed to start DB login debug attempt: {db_err}")
 
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="pre_login")
+    else:
+        capture_login_debug(driver, "pre_login")
+        dump_screenshot_for_debug(driver, "/tmp/fb_pre_login.png")
+        dump_dom_via_js(driver, "/tmp/fb_pre_login.html")
+
+    dismiss_safe_overlays(driver, context="pre_login", attempt_id=attempt_id)
+
+    continued = False
     try:
-        pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")
-        email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
+        continued = dismiss_continue_as_dialog(driver)
+        if continued:
+            log("[login] Handled 'Continue as' dialog.")
+            if conn is not None and attempt_id:
+                record_login_debug_stage(conn, attempt_id, driver, stage="after_continue_as")
+    except Exception as ce:
+        log(f"[login] Continue as handler error: {ce}")
 
-        if not pass_inputs:
-            log("[login] No password field on current page. Navigating to m.facebook.com/login/")
-            driver.get("https://m.facebook.com/login/")
-            time.sleep(random.uniform(4, 6))
-            pass_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")
-            email_inputs = driver.find_elements(By.CSS_SELECTOR, "input[name='email']")
+    cookies_injected = False
+    if not continued:
+        try:
+            cookies_path = get_cookies_json_path()
+            if os.path.exists(cookies_path):
+                log("[login] Cookies file found. Trying cookie reinjection...")
+                cookies_injected = reinject_cookies_and_refresh(driver, target_url)
+                if cookies_injected:
+                    if conn is not None and attempt_id:
+                        record_login_debug_stage(conn, attempt_id, driver, stage="after_cookie_reinjection")
+        except Exception as ie:
+            log(f"[login] Cookie reinjection error: {ie}")
 
-        if not pass_inputs:
-            log("[login] Could not find password input field even after navigation")
-            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
-            dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
-            return False
+    is_ok = False
+    reason = "Initial state"
+    try:
+        is_ok, reason = check_session_status(driver)
+    except Exception as se:
+        log(f"[login] Initial session status check error: {se}")
 
-        if email_inputs:
-            email_field = email_inputs[0]
-            try:
-                email_field.click()
-                time.sleep(random.uniform(0.1, 0.3))
-            except Exception as ce:
-                log(f"[login] Warning: could not click email field: {ce}")
+    if not is_ok:
+        log("[login] Session not OK. Trying mobile login...")
+        mobile_success = attempt_mobile_login(driver, email, password, conn=conn, attempt_id=attempt_id)
+        
+        is_ok, reason = check_session_status(driver)
+        classification = classify_login_page(driver)
+        
+        try:
+            has_login_fields = len(driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")) > 0
+        except Exception:
+            has_login_fields = False
             
-            email_field.clear()
-            time.sleep(random.uniform(0.3, 0.8))
-            for char in email:
-                email_field.send_keys(char)
-                time.sleep(random.uniform(0.05, 0.15))
-            log("[login] Typed email address")
-            set_input_value_react_compat(driver, email_field, email)
+        if not is_ok and (classification in ["login_form", "password_only", "unknown"] or has_login_fields):
+            log("[login] Mobile login did not succeed or still on login page. Trying desktop fallback login...")
+            desktop_success = attempt_desktop_login(driver, email, password, conn=conn, attempt_id=attempt_id)
+            is_ok, reason = check_session_status(driver)
 
-        pass_field = pass_inputs[0]
+    if is_ok and target_url:
         try:
-            pass_field.click()
-            time.sleep(random.uniform(0.1, 0.3))
-        except Exception as ce:
-            log(f"[login] Warning: could not click password field: {ce}")
+            current_url = driver.current_url
+            if target_url not in current_url:
+                log(f"[login] Navigating to target URL: {target_url}")
+                driver.get(target_url)
+                time.sleep(random.uniform(4, 6))
+                if conn is not None and attempt_id:
+                    record_login_debug_stage(conn, attempt_id, driver, stage="post_target_navigation")
+        except Exception as ne:
+            log(f"[login] Navigation to target URL failed: {ne}")
 
-        pass_field.clear()
-        time.sleep(random.uniform(0.3, 0.8))
-        for char in password:
-            pass_field.send_keys(char)
-            time.sleep(random.uniform(0.05, 0.15))
-        log("[login] Typed password")
-        set_input_value_react_compat(driver, pass_field, password)
+    dismiss_safe_overlays(driver, context="post_target_navigation", attempt_id=attempt_id)
 
-        time.sleep(random.uniform(0.5, 1.5))
-        capture_login_debug(driver, "after_credentials")
+    final_success = False
+    try:
+        is_ok, reason = check_session_status(driver)
+        has_login_fields = len(driver.find_elements(By.CSS_SELECTOR, "input[name='pass'], input[type='password']")) > 0
+        final_success = is_ok and not has_login_fields
+    except Exception as e:
+        log(f"[login] Verification check exception: {e}")
 
-        login_clicked = False
+    if final_success:
         try:
-            log("[login] Pressing Enter on password field to submit...")
-            pass_field.send_keys(Keys.RETURN)
-            login_clicked = True
-        except Exception as enter_err:
-            log(f"[login] Enter key on password field failed: {enter_err}")
+            save_cookies_after_login(driver)
+        except Exception as se:
+            log(f"[login] Failed to save cookies after verification: {se}")
 
-        if not login_clicked:
-            try:
-                log("[login] Dispatching JS Enter keypress event on password field...")
-                driver.execute_script(
-                    "var e = new KeyboardEvent('keydown', "
-                    "{key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true}); "
-                    "arguments[0].dispatchEvent(e);",
-                    pass_field,
-                )
-                login_clicked = True
-            except Exception as js_enter_err:
-                log(f"[login] JS Enter keypress dispatch failed: {js_enter_err}")
-
-        if not login_clicked:
-            button_selectors = [
-                "div[role='button'][aria-label='Log in']",
-                "[role='button'][aria-label='Log in']",
-                "[aria-label='Log in']",
-                "button[name='login']",
-                "button[type='submit']",
-                "input[type='submit']",
-                "button[data-testid='royal_login_button']",
-                "button[value='Log In']",
-                "button",
-                "[role='button']"
-            ]
-            for selector in button_selectors:
-                try:
-                    elements = driver.find_elements(By.CSS_SELECTOR, selector)
-                    for btn in elements:
-                        btn_text = (btn.text or "").strip().lower()
-                        aria_label = (btn.get_attribute("aria-label") or "").strip().lower()
-                        name = (btn.get_attribute("name") or "").strip().lower()
-                        
-                        if "log in" in btn_text or "log in" in aria_label or "login" in name or "submit" in name or "login" in btn_text:
-                            log(f"[login] Clicking login button via CSS selector '{selector}' ('{btn.text}')")
-                            try:
-                                btn.click()
-                            except Exception as ce:
-                                log(f"[login] Standard click on login button failed: {ce}")
-                            try:
-                                driver.execute_script("arguments[0].click();", btn)
-                            except Exception as je:
-                                log(f"[login] JS click on login button failed: {je}")
-                            login_clicked = True
-                            break
-                    if login_clicked:
-                        break
-                except Exception as click_err:
-                    log(f"[login] Selector '{selector}' click failed: {click_err}")
-                    continue
-
-        if not login_clicked:
-            try:
-                log("[login] Attempting JS button click fallback...")
-                login_clicked = driver.execute_script(
-                    "var btn = document.querySelector('[aria-label=\"Log in\"]') || "
-                    "document.querySelector('[role=\"button\"][aria-label=\"Log in\"]') || "
-                    "Array.from(document.querySelectorAll('[role=\"button\"], button, div')).find(el => { "
-                    "  var txt = (el.textContent || '').toLowerCase();"
-                    "  var lbl = (el.getAttribute('aria-label') || '').toLowerCase();"
-                    "  return txt.includes('log in') || lbl.includes('log in');"
-                    "});"
-                    "if (btn) { btn.click(); return true; } return false;"
-                )
-            except Exception as js_err:
-                log(f"[login] JS button click fallback failed: {js_err}")
-
-        if not login_clicked:
-            try:
-                log("[login] Attempting JS form submit fallback...")
-                submitted = driver.execute_script(
-                    "var form = document.querySelector('form'); if (form) { form.submit(); return true; } return false;"
-                )
-                if submitted:
-                    login_clicked = True
-            except Exception as e:
-                log(f"[login] JS form submit fallback failed: {e}")
-
-        if not login_clicked:
-            log("[login] All submission methods failed.")
-            dump_screenshot_for_debug(driver, "/tmp/fb_login_fail.png")
-            dump_dom_via_js(driver, "/tmp/fb_login_fail.html")
-            return False
-
-        log("[login] Waiting for login to complete (up to 45s)...")
-        for i in range(45):
-            time.sleep(1)
-            try:
-                checkpoint = detect_risk_checkpoint(driver)
-                if checkpoint:
-                    log(f"[login] Risk checkpoint detected during wait: {checkpoint}")
-                    capture_login_debug(driver, "checkpoint_detected")
-                    # Import dynamically to avoid circular references
-                    from scraper.notifications import send_alert
-                    if conn is not None:
-                        send_alert(conn, "login_checkpoint", f"{checkpoint}. Manual cookie sync may be required.", subject_prefix="Login Checkpoint")
-                    return False
-                new_url = driver.current_url.lower()
-                if "login" not in new_url and "checkpoint" not in new_url and "recover" not in new_url:
-                    is_ok_now, _ = check_session_status(driver)
-                    if is_ok_now:
-                        log(f"[login] Navigated away from login page to: {driver.current_url}")
-                        break
-            except Exception:
-                pass
-
-        time.sleep(random.uniform(2, 4))
-        capture_login_debug(driver, "post_submit")
+    if conn is not None and attempt_id:
+        record_login_debug_stage(conn, attempt_id, driver, stage="final_state")
+    else:
+        capture_login_debug(driver, "final_state")
         dump_screenshot_for_debug(driver, "/tmp/fb_post_login.png")
         dump_dom_via_js(driver, "/tmp/fb_post_login.html")
 
-        checkpoint = detect_risk_checkpoint(driver)
-        if checkpoint:
-            log(f"[login] Auto re-login blocked by risk checkpoint: {checkpoint}")
-            from scraper.notifications import send_alert
-            if conn is not None:
-                send_alert(conn, "login_checkpoint", f"{checkpoint}. Manual cookie sync may be required.", subject_prefix="Login Checkpoint")
-            return False
+    final_status = "failed"
+    if final_success:
+        final_status = "success"
+    else:
+        classification = classify_login_page(driver)
+        if classification == "checkpoint":
+            final_status = "checkpoint"
+        elif classification == "captcha":
+            final_status = "captcha"
+            
+    log(f"[login] Recovery ladder completed. Success: {final_success}, Status: {final_status}, Reason: {reason}")
+    
+    if conn is not None and attempt_id:
+        try:
+            finalize_login_debug_bundle(
+                conn=conn,
+                attempt_id=attempt_id,
+                status=final_status,
+                failure_stage="desktop_post_submit" if not final_success and final_status == "failed" else None,
+                login_classification=classify_login_page(driver),
+                session_status_reason=reason
+            )
+        except Exception as finalize_err:
+            log(f"[login-debug] Failed to finalize login debug bundle: {finalize_err}")
 
-        is_ok, reason = check_session_status(driver)
-        if is_ok:
-            log("[login] Auto re-login SUCCEEDED!")
-            save_cookies_after_login(driver)
-            from scraper.notifications import send_alert
-            if conn is not None:
-                now_str = dt.datetime.now(dt.UTC).isoformat()
-                send_alert(conn, "auto_relogin", f"The scraper automatically re-logged in at {now_str}.", subject_prefix="Auto Re-Login")
-            return True
+    from scraper.notifications import send_alert
+    if conn is not None:
+        if final_success:
+            now_str = dt.datetime.now(dt.UTC).isoformat()
+            send_alert(conn, "auto_relogin", f"The scraper automatically re-logged in at {now_str}.", subject_prefix="Auto Re-Login")
+        elif final_status == "checkpoint":
+            send_alert(conn, "login_checkpoint", f"Risk checkpoint detected. Manual cookie sync may be required.", subject_prefix="Login Checkpoint")
+        elif final_status == "captcha":
+            send_alert(conn, "login_checkpoint", f"CAPTCHA detected. Manual cookie sync may be required.", subject_prefix="Login CAPTCHA")
         else:
-            log(f"[login] Auto re-login FAILED. Still not OK: {reason}")
-            capture_login_debug(driver, "session_check_fail")
-            from scraper.notifications import send_alert
-            if conn is not None:
-                send_alert(conn, "login_failed", f"Auto re-login failed. Reason: {reason}.", subject_prefix="Login Failed")
-            return False
+            send_alert(conn, "login_failed", f"Auto re-login failed. Reason: {reason}.", subject_prefix="Login Failed")
 
-    except Exception as e:
-        log(f"[login] Auto re-login exception: {e}")
-        capture_login_debug(driver, "session_check_fail")
-        import scraper.config as config
-        honeybadger_key = getattr(config, "honeybadger_key", None)
-        if honeybadger_key:
-            from honeybadger import honeybadger
-            honeybadger.notify(e)
-        return False
+    return final_success
+
 
 def ensure_on_group_feed(driver, group_url: str):
     try:
