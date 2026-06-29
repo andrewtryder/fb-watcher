@@ -1,0 +1,225 @@
+# scraper/notifications.py
+import os
+import base64
+import smtplib
+import datetime as dt
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from email.mime.image import MIMEImage
+import html as html_module
+
+from scraper.logging import log, log_event
+from scraper.db import get_setting
+from scraper.resilience import smtp_breaker
+from scraper.state import health_state
+
+def get_smtp_server() -> str:
+    import scraper.scraper as scr
+    return getattr(scr, "SMTP_SERVER", "smtp.gmail.com")
+
+def get_smtp_port() -> int:
+    import scraper.scraper as scr
+    return getattr(scr, "SMTP_PORT", 587)
+
+def get_smtp_user() -> str:
+    import scraper.scraper as scr
+    return getattr(scr, "SMTP_USER", "")
+
+def get_smtp_password() -> str:
+    import scraper.scraper as scr
+    return getattr(scr, "SMTP_PASSWORD", "")
+
+def get_alert_recipient() -> str:
+    import scraper.scraper as scr
+    return getattr(scr, "ALERT_RECIPIENT", "")
+
+def send_alert(
+    conn,
+    alert_type: str,
+    message: str,
+    subject_prefix: str = "",
+    screenshot_base64: str = None,
+    post_url: str = None,
+    author: str = None,
+    keyword: str = None,
+    body_snippet: str = None,
+    post_text: str = None,
+    match_rationale: str = None,
+    images_base64: list[str] = None,
+):
+    log(f"🔔 [ALERT] [{alert_type.upper()}] {message}")
+
+    # Load settings from DB with fallback to module default
+    smtp_server = get_setting(conn, "smtp_server", get_smtp_server())
+    try:
+        smtp_port = int(get_setting(conn, "smtp_port", str(get_smtp_port())))
+    except ValueError:
+        smtp_port = get_smtp_port()
+    smtp_user = get_setting(conn, "smtp_user", get_smtp_user())
+    smtp_password = get_setting(conn, "smtp_password", get_smtp_password())
+    alert_recipient = get_setting(conn, "alert_recipient", get_alert_recipient())
+
+    if not smtp_user or not smtp_password:
+        log("[alert] SMTP credentials (user/password) not configured, skipping email dispatch.")
+        return
+
+    # Check if SMTP circuit breaker is open
+    if not smtp_breaker.allow_execution():
+        log_event("WARNING", "smtp", "smtp_breaker_active", "SMTP circuit breaker is OPEN. Skipping email alert dispatch.")
+        return
+
+    try:
+        if keyword and author:
+            subject = f"\U0001f514 [{subject_prefix or 'FB Watcher'}] Match: \"{keyword}\" \u2014 by {author}"
+        elif subject_prefix:
+            subject = f"[FB Watcher] ALERT: {alert_type.upper()} in {subject_prefix}"
+        else:
+            subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
+
+        msg = MIMEMultipart("related")
+        msg['Subject'] = subject
+        msg['From'] = smtp_user
+        msg['To'] = alert_recipient
+
+        # Build the HTML body
+        open_btn_html = ""
+        if post_url:
+            open_btn_html = f"""
+            <div style="text-align:center; margin: 24px 0;">
+              <a href="{post_url}" style="
+                display: inline-block;
+                background-color: #1877f2;
+                color: #ffffff;
+                font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                font-size: 16px;
+                font-weight: 700;
+                text-decoration: none;
+                padding: 14px 32px;
+                border-radius: 8px;
+                letter-spacing: 0.02em;
+              ">&#128279; Open Post in Facebook</a>
+            </div>"""
+
+        meta_parts = []
+        if author:  meta_parts.append(f"<b>&#128100; {html_module.escape(author)}</b>")
+        if keyword: meta_parts.append(f"Keyword: <b style='color:#7c3aed'>{html_module.escape(keyword)}</b>")
+
+        display_post_text = post_text if post_text is not None else body_snippet
+        if display_post_text and display_post_text.strip():
+            post_text_html = f"""
+            <p style="font-size:13px;color:#888;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.06em;">Post text</p>
+            <blockquote style="
+              border-left: 4px solid #7c3aed;
+              margin: 0 0 20px;
+              padding: 10px 16px;
+              background: #f5f0ff;
+              border-radius: 0 6px 6px 0;
+              font-size: 15px;
+              color: #333;
+            ">{html_module.escape(display_post_text.strip())}</blockquote>"""
+        else:
+            post_text_html = """
+            <p style="font-size:13px;color:#888;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.06em;">Post text</p>
+            <blockquote style="
+              border-left: 4px solid #ccc;
+              margin: 0 0 20px;
+              padding: 10px 16px;
+              background: #f8f8f8;
+              border-radius: 0 6px 6px 0;
+              font-size: 15px;
+              color: #888;
+              font-style: italic;
+            ">(No text on this post)</blockquote>"""
+
+        match_html = ""
+        if match_rationale:
+            match_html = f"""
+            <p style="font-size:13px;color:#888;margin:0 0 8px;text-transform:uppercase;letter-spacing:0.06em;">Why it matched</p>
+            <div style="
+              border-left: 4px solid #059669;
+              margin: 0 0 20px;
+              padding: 10px 16px;
+              background: #ecfdf5;
+              border-radius: 0 6px 6px 0;
+              font-size: 14px;
+              color: #065f46;
+            ">{html_module.escape(match_rationale)}</div>"""
+        elif body_snippet is None and not display_post_text:
+            match_html = f"<p style='color:#444;font-size:15px;'>{html_module.escape(message)}</p>"
+
+        inline_images = [img for img in (images_base64 or []) if img]
+        if not inline_images and screenshot_base64:
+            inline_images = [screenshot_base64]
+
+        screenshot_html = ""
+        if inline_images:
+            img_tags = []
+            for i, _ in enumerate(inline_images):
+                label = f"Photo {i + 1}" if len(inline_images) > 1 else "Post photo"
+                img_tags.append(
+                    f'<img src="cid:post_image_{i}" alt="{label}" '
+                    f'style="max-width:100%;border-radius:8px;border:1px solid #e0e0e0;display:block;margin-bottom:12px;"/>'
+                )
+            screenshot_html = f"""
+            <p style="font-size:13px;color:#888;margin-top:8px;margin-bottom:8px;">
+              Post photo{"s" if len(inline_images) > 1 else ""} ({len(inline_images)}):
+            </p>
+            {"".join(img_tags)}"""
+
+        html_body = f"""
+        <!DOCTYPE html>
+        <html>
+        <body style="margin:0;padding:24px;background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+          <div style="max-width:600px;margin:0 auto;background:#fff;border-radius:12px;padding:32px;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
+            <div style="font-size:13px;color:#888;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.08em;">FB Watcher &#128064; Keyword Match</div>
+            <h1 style="margin:0 0 8px;font-size:22px;color:#1a1a1a;">{subject_prefix or 'Match Found'}</h1>
+            <p style="margin:0 0 16px;color:#555;font-size:14px;">{' &nbsp;&bull;&nbsp; '.join(meta_parts)}</p>
+            <hr style="border:none;border-top:1px solid #eee;margin:0 0 20px;"/>
+            {open_btn_html}
+            {post_text_html}
+            {match_html}
+            {screenshot_html}
+            <hr style="border:none;border-top:1px solid #eee;margin:24px 0 16px;"/>
+            <p style="font-size:12px;color:#aaa;text-align:center;">FB Watcher &mdash; Automated Keyword Monitoring</p>
+          </div>
+        </body>
+        </html>"""
+
+        msg_alternative = MIMEMultipart("alternative")
+        msg.attach(msg_alternative)
+        msg_alternative.attach(MIMEText(message, "plain"))
+        msg_alternative.attach(MIMEText(html_body, "html"))
+
+        # Attach inline images
+        for i, img_b64 in enumerate(inline_images):
+            try:
+                image_data = base64.b64decode(img_b64)
+                filename = f"post_image_{i + 1}.jpg"
+                msg_image = MIMEImage(image_data, name=filename)
+                msg_image.add_header("Content-ID", f"<post_image_{i}>")
+                msg_image.add_header("Content-Disposition", "inline", filename=filename)
+                msg.attach(msg_image)
+            except Exception as img_err:
+                log(f"[alert] Failed to attach image #{i + 1}: {img_err}")
+
+        # Send mail
+        log_event("INFO", "smtp", "smtp_send_start", f"Attempting to send SMTP alert via {smtp_server}:{smtp_port} to {alert_recipient}")
+        with smtplib.SMTP(smtp_server, smtp_port) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_password)
+            server.sendmail(smtp_user, [alert_recipient], msg.as_string())
+        
+        log_event("INFO", "smtp", "smtp_send_success", f"Email dispatched successfully to {alert_recipient}")
+        smtp_breaker.record_success()
+        health_state.reset_failure("consecutive_smtp_failures")
+        health_state.update(last_alert_sent_at=dt.datetime.now(dt.UTC).isoformat())
+
+    except Exception as e:
+        log_event("ERROR", "smtp", "smtp_send_failure", f"Failed to send email alert: {e}")
+        smtp_breaker.record_failure(str(e))
+        health_state.increment_failure("consecutive_smtp_failures")
+        health_state.update(
+            last_error_component="smtp",
+            last_error_message=str(e),
+            last_error_at=dt.datetime.now(dt.UTC).isoformat()
+        )
