@@ -259,6 +259,32 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_seen_posts_fb_post_id ON seen_posts(fb_post_id, group_url)")
     conn.commit()
 
+    # Login debug bundles schema
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS login_debug_bundles (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            attempt_id TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL,
+            updated_at TEXT,
+            status TEXT NOT NULL DEFAULT 'in_progress',
+            trigger TEXT,
+            failure_stage TEXT,
+            login_classification TEXT,
+            session_status_reason TEXT,
+            target_group_url TEXT,
+            current_url TEXT,
+            manifest_json TEXT,
+            zip_blob BLOB,
+            zip_size_bytes INTEGER,
+            zip_sha256 TEXT,
+            expires_at TEXT
+        )
+        """
+    )
+    conn.commit()
+
+
     # Seed default keywords
     keywords = get_keywords()
     try:

@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import hashlib
+import json
 import urllib.parse
 from datetime import datetime, UTC
 from fastapi import APIRouter, Request, Response, Form, Depends, HTTPException, status, Query
@@ -509,6 +510,91 @@ def list_login_debug_artifacts():
     return artifacts[:100]
 
 
+@router.get("/api/debug/login/bundles", dependencies=[Depends(verify_api_auth)])
+def list_login_debug_bundles(db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute(
+        """
+        SELECT id, attempt_id, created_at, updated_at, status, trigger,
+               failure_stage, login_classification, session_status_reason,
+               target_group_url, current_url, zip_size_bytes, zip_sha256, expires_at
+        FROM login_debug_bundles
+        ORDER BY created_at DESC
+        """
+    )
+    rows = cursor.fetchall()
+    columns = [col[0] for col in cursor.description]
+    return [dict(zip(columns, row)) for row in rows]
+
+
+@router.get("/api/debug/login/bundles/{attempt_id}", dependencies=[Depends(verify_api_auth)])
+def get_login_debug_bundle(attempt_id: str, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute(
+        """
+        SELECT id, attempt_id, created_at, updated_at, status, trigger,
+               failure_stage, login_classification, session_status_reason,
+               target_group_url, current_url, manifest_json, zip_size_bytes, zip_sha256, expires_at
+        FROM login_debug_bundles
+        WHERE attempt_id = ?
+        """,
+        (attempt_id,)
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Bundle not found")
+    
+    columns = [col[0] for col in cursor.description]
+    row_dict = dict(zip(columns, row))
+    manifest = None
+    if row_dict.get("manifest_json"):
+        try:
+            manifest = json.loads(row_dict["manifest_json"])
+        except Exception:
+            pass
+    row_dict["manifest"] = manifest
+    if "manifest_json" in row_dict:
+        del row_dict["manifest_json"]
+    return row_dict
+
+
+
+@router.get("/api/debug/login/bundles/{attempt_id}/manifest", dependencies=[Depends(verify_api_auth)])
+def get_login_debug_bundle_manifest(attempt_id: str, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("SELECT manifest_json FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,))
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        raise HTTPException(status_code=404, detail="Manifest not found")
+    try:
+        return json.loads(row[0])
+    except Exception:
+        raise HTTPException(status_code=500, detail="Invalid manifest JSON in database")
+
+
+@router.get("/api/debug/login/bundles/{attempt_id}/download", dependencies=[Depends(verify_api_auth)])
+def download_login_debug_bundle(attempt_id: str, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("SELECT zip_blob, zip_size_bytes FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,))
+    row = cursor.fetchone()
+    if not row or not row[0]:
+        raise HTTPException(status_code=404, detail="Zip blob not found")
+    
+    zip_bytes = row[0]
+    headers = {
+        "Content-Disposition": f'attachment; filename="login_bundle_{attempt_id}.zip"'
+    }
+    return Response(content=zip_bytes, media_type="application/zip", headers=headers)
+
+
+@router.delete("/api/debug/login/bundles/{attempt_id}", dependencies=[Depends(verify_api_auth)])
+def delete_login_debug_bundle(attempt_id: str, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("DELETE FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,))
+    db.commit()
+    return {"status": "success", "message": f"Bundle {attempt_id} deleted successfully."}
+
+
 @router.get("/api/debug/login/{filename}", dependencies=[Depends(verify_api_auth)])
 def get_login_debug_artifact(filename: str):
     path = _safe_login_debug_path(filename)
@@ -519,3 +605,5 @@ def get_login_debug_artifact(filename: str):
             return Response(content=f.read(), media_type="image/png")
     with open(path, "r", encoding="utf-8") as f:
         return PlainTextResponse(content=f.read())
+
+

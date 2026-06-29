@@ -370,7 +370,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
             password = scr.FB_PASSWORD
             if email and password:
                 log("[session] Attempting full credential re-login...")
-                success = scr.attempt_auto_login(driver, conn)
+                success = scr.attempt_auto_login(driver, conn, target_url=group_url)
                 if success:
                     scr.SESSION_STATUS = "OK"
                     health_state.update(facebook_session_status="OK")
