@@ -1,0 +1,121 @@
+import os
+import sqlite3
+import tempfile
+import pytest
+from unittest.mock import patch
+from scraper.settings import RuntimeSettings
+
+@pytest.fixture
+def temp_db():
+    db_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    db_path = db_file.name
+    db_file.close()
+
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+    conn.commit()
+
+    yield conn, db_path
+
+    conn.close()
+    if os.path.exists(db_path):
+        os.remove(db_path)
+
+
+def test_settings_loading_from_db(temp_db):
+    conn, _ = temp_db
+    cur = conn.cursor()
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_server", "smtp.example.com"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_port", "25"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_user", "testuser"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("alert_recipient", "alert@example.com"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("min_interval_seconds", "300"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("max_interval_seconds", "900"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("max_new_posts_per_cycle", "10"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("unmatched_recheck_hours", "24"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("vision_on_text_miss", "false"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("google_vision_enabled", "0"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("azure_vision_endpoint", "https://test.cognitiveservices.azure.com"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("azure_vision_api_version", "v1.0"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("azure_vision_monthly_limit", "200"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("google_vision_monthly_limit", "150"))
+    conn.commit()
+
+    # Clear env to make sure it loads purely from DB
+    with patch.dict(os.environ, {}, clear=True):
+        settings = RuntimeSettings.load_from_db(conn)
+        
+        assert settings.smtp_server == "smtp.example.com"
+        assert settings.smtp_port == 25
+        assert settings.smtp_user == "testuser"
+        assert settings.alert_recipient == "alert@example.com"
+        assert settings.min_interval_seconds == 300
+        assert settings.max_interval_seconds == 900
+        assert settings.max_new_posts_per_cycle == 10
+        assert settings.unmatched_recheck_hours == 24
+        assert settings.vision_on_text_miss is False
+        assert settings.google_vision_enabled is False
+        assert settings.azure_vision_endpoint == "https://test.cognitiveservices.azure.com"
+        assert settings.azure_vision_api_version == "v1.0"
+        assert settings.azure_vision_monthly_limit == 200
+        assert settings.google_vision_monthly_limit == 150
+
+
+def test_settings_env_fallback(temp_db):
+    conn, _ = temp_db
+    # Database is empty. Load should fall back to env.
+    env_vars = {
+        "SMTP_SERVER": "smtp.env.com",
+        "SMTP_PORT": "465",
+        "SMTP_USER": "envuser",
+        "ALERT_RECIPIENT": "envalert@example.com",
+        "MIN_INTERVAL_SECONDS": "150",
+        "MAX_INTERVAL_SECONDS": "450",
+        "MAX_NEW_POSTS_PER_CYCLE": "15",
+        "UNMATCHED_RECHECK_HOURS": "12",
+        "VISION_ON_TEXT_MISS": "no",
+        "GOOGLE_VISION_ENABLED": "off",
+        "AZURE_VISION_ENDPOINT": "https://env.cognitiveservices.azure.com",
+        "AZURE_VISION_API_VERSION": "v2.0",
+        "AZURE_VISION_MONTHLY_LIMIT": "1000",
+        "GOOGLE_VISION_MONTHLY_LIMIT": "500",
+    }
+    with patch.dict(os.environ, env_vars, clear=True):
+        settings = RuntimeSettings.load_from_db(conn)
+        
+        assert settings.smtp_server == "smtp.env.com"
+        assert settings.smtp_port == 465
+        assert settings.smtp_user == "envuser"
+        assert settings.alert_recipient == "envalert@example.com"
+        assert settings.min_interval_seconds == 150
+        assert settings.max_interval_seconds == 450
+        assert settings.max_new_posts_per_cycle == 15
+        assert settings.unmatched_recheck_hours == 12
+        assert settings.vision_on_text_miss is False
+        assert settings.google_vision_enabled is False
+        assert settings.azure_vision_endpoint == "https://env.cognitiveservices.azure.com"
+        assert settings.azure_vision_api_version == "v2.0"
+        assert settings.azure_vision_monthly_limit == 1000
+        assert settings.google_vision_monthly_limit == 500
+
+
+def test_bool_and_int_parsing(temp_db):
+    conn, _ = temp_db
+    cur = conn.cursor()
+    
+    # Test valid/invalid integers and booleans
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("min_interval_seconds", "invalid_int"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("max_interval_seconds", "-5"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("vision_on_text_miss", "1"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("google_vision_enabled", "yes"))
+    conn.commit()
+
+    with patch.dict(os.environ, {}, clear=True):
+        settings = RuntimeSettings.load_from_db(conn)
+        
+        # min_interval_seconds falls back to the default (240) if invalid
+        assert settings.min_interval_seconds == 240
+        # max_interval_seconds must be >= min_interval_seconds, so it resolves to max(min, 600)
+        assert settings.max_interval_seconds == 600
+        assert settings.vision_on_text_miss is True
+        assert settings.google_vision_enabled is True

@@ -13,3 +13,4 @@ __pycache__
 .env
 .dockerignore
 fly.toml
+cookies.json

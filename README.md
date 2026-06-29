@@ -20,16 +20,50 @@ The scraper uses a **match-first funnel** to minimize slow Copy link navigation 
 
 Unmatched posts are **not** inserted into `posts`; they go to the lightweight `seen_posts` table for dedup.
 
-### Environment variables
+### Configuration Model
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `GOOGLE_VISION_ENABLED` | `1` | Set to `0` to disable Google Vision fallback (code retained). Fly sets `0`. |
-| `VISION_MAX_IMAGES_PER_POST` | `2` | Max feed images analyzed per post per cycle. |
-| `MIN_INTERVAL_SECONDS` | `60` | Minimum wait between scrape cycles (Fly: `900` = 15 min). |
-| `MAX_INTERVAL_SECONDS` | `240` | Maximum wait between scrape cycles (Fly: `1200` = 20 min). |
+We partition application configuration into three layers:
 
-Google Vision credentials can remain in Fly secrets while disabled; the flag blocks all Google client init and calls.
+1. **Environment / Fly Config (Infrastructure & Bootstrap Paths)**
+   Keep these in `.env` / Fly `[env]` config because the app needs them before it can read SQLite, or because they are infrastructure/platform settings:
+   - `DB_PATH` — Path to SQLite database (e.g., `/data/posts.db`)
+   - `CHROME_PROFILE_PATH` — Path to Chrome profile directory
+   - `COOKIES_JSON_PATH` — Path to Facebook cookies file
+   - `LOGIN_DEBUG_DIR` — Path to store debugging screenshots
+   - `HEADLESS` — Set to `1` to run Chrome headlessly
+
+2. **Fly Secrets / Environment Secrets (Sensitive Data - Never Committed)**
+   Set these using `fly secrets set` or in your secure local `.env`:
+   - `WEB_PASSWORD` — Dashboard auth password
+   - `FB_EMAIL` / `FB_PASSWORD` — Facebook email and password credentials
+   - `SMTP_PASSWORD` — Password/App Password for SMTP email notifications
+   - `AZURE_VISION_API_KEY` / `AZURE_VISION_API_KEY_SECONDARY` — Azure Vision credentials
+   - `GOOGLE_APPLICATION_CREDENTIALS` / `GOOGLE_APPLICATION_CREDENTIALS_JSON` / `GOOGLE_VISION_API_KEY` — Google Vision credentials
+   - `HONEYBADGER_API_KEY` — Honeybadger API monitoring key
+
+   **Set Fly Secrets Command:**
+   ```bash
+   fly secrets set \
+     WEB_PASSWORD="your-dashboard-password" \
+     FB_EMAIL="your-facebook-email" \
+     FB_PASSWORD="your-facebook-password" \
+     SMTP_PASSWORD="your-smtp-app-password" \
+     AZURE_VISION_API_KEY="your-azure-key" \
+     HONEYBADGER_API_KEY="your-honeybadger-key"
+   ```
+
+3. **SQLite Settings (Dynamic Application Settings)**
+   These mutable application settings are stored in SQLite and can be modified directly on the **Settings** tab in the dashboard without redeploying:
+   - `smtp_server` / `smtp_port` / `smtp_user` / `alert_recipient`
+   - `min_interval_seconds` / `max_interval_seconds`
+   - `max_new_posts_per_cycle` / `unmatched_recheck_hours`
+   - `vision_on_text_miss` / `vision_max_images_per_post`
+   - `google_vision_enabled` / `azure_vision_endpoint` / `azure_vision_api_version`
+   - `azure_vision_monthly_limit` / `google_vision_monthly_limit`
+
+> [!NOTE]
+> **Deprecated Bootstrap Fallbacks:** The environment variables `TARGET_URL`, `TARGET_URLS`, and `KEYWORDS` are legacy bootstrap-only values. They are only loaded on the first boot if the database is empty to seed the initial groups and keywords tables. Thereafter, all groups and keywords are managed via the dashboard.
+
 
 ---
 
@@ -86,7 +120,7 @@ Access the panel at `http://localhost:8000`.
 
 ## Local Testing
 
-We maintain a suite of unit and mock E2E integration tests to verify the scraping logic, API routes, and database operations.
+We maintain a suite of unit and mocked scraper lifecycle tests to verify the scraping logic, API routes, and database operations.
 
 To run all tests locally:
 
@@ -95,7 +129,7 @@ make test
 ```
 
 > [!NOTE]
-> **GitHub CI/CD Configuration:** End-to-end integration tests are kept strictly local to prevent browser and credential authorization failures inside headless GitHub actions runners. They will not be run as part of the GitHub deployment workflow.
+> **GitHub CI/CD Configuration:** Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
 
 ---
 
@@ -103,9 +137,9 @@ make test
 
 Facebook may show SMS or identity checkpoints from an unfamiliar IP even when 2FA is not enabled on your account. The scraper on Fly cannot complete those checkpoints headlessly. When the dashboard shows a login/session warning, restore the session from your Mac.
 
-### Required Fly path secrets
+### Persistent Fly path settings
 
-Persistent data must live on the mounted volume. If these secrets use relative paths (e.g. `data/posts.db`), keywords and cookies will reset on every deploy:
+Persistent data paths must live on the mounted volume. These are already configured in `fly.toml` under `[env]`, but if you want to override them, you can set them as secrets:
 
 ```bash
 fly secrets set \

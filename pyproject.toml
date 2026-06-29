@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fb-watcher"
+version = "0.1.0"
+description = "FastAPI + Selenium + SQLite Facebook group watcher"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "selenium>=4.25.0",
+    "undetected-chromedriver>=3.5.5",
+    "fastapi",
+    "uvicorn[standard]",
+    "jinja2",
+    "python-multipart",
+    "Pillow",
+    "google-cloud-vision",
+    "requests",
+    "honeybadger",
+    "setuptools",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "httpx",
+    "ruff",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning:starlette.*",
+    "ignore::DeprecationWarning:fastapi.*",
+    "ignore::DeprecationWarning:google.*",
+    "ignore::starlette.exceptions.StarletteDeprecationWarning",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"

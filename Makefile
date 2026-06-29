@@ -13,8 +13,7 @@ help:
 	@echo "  docker-stop          Stop the running Docker containers"
 
 install:
-	.venv/bin/pip install -r requirements.txt
-	.venv/bin/pip install pytest httpx
+	.venv/bin/pip install -e ".[dev]"
 
 test:
 	PYTHONPATH=. .venv/bin/pytest -v tests/
