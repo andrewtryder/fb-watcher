@@ -81,12 +81,16 @@ class RuntimeSettings:
         # google_vision_enabled
         default_google_vision_enabled = getattr(scr, "GOOGLE_VISION_ENABLED", True) if scr else True
         self.google_vision_enabled = self._get_bool("google_vision_enabled", "GOOGLE_VISION_ENABLED", default_google_vision_enabled)
+
+        # azure_vision_enabled
+        default_azure_vision_enabled = getattr(scr, "AZURE_VISION_ENABLED", True) if scr else True
+        self.azure_vision_enabled = self._get_bool("azure_vision_enabled", "AZURE_VISION_ENABLED", default_azure_vision_enabled)
         
         # azure_vision_endpoint
         self.azure_vision_endpoint = self._get_str("azure_vision_endpoint", "AZURE_VISION_ENDPOINT", "")
         
-        # azure_vision_api_version
-        self.azure_vision_api_version = self._get_str("azure_vision_api_version", "AZURE_VISION_API_VERSION", "2023-07-01-preview")
+        # azure_vision_api_version — 2023-10-01 is the current GA version (2023-07-01-preview was retired 2025-03-31)
+        self.azure_vision_api_version = self._get_str("azure_vision_api_version", "AZURE_VISION_API_VERSION", "2023-10-01")
         
         # azure_vision_monthly_limit
         default_azure_limit = getattr(scr, "AZURE_VISION_MONTHLY_LIMIT", 5000) if scr else 5000
