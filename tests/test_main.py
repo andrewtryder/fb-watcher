@@ -2,6 +2,7 @@ import os
 import tempfile
 import pytest
 from fastapi.testclient import TestClient
+from unittest.mock import patch
 
 # Configure environment variables for testing before importing main
 TEMP_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -145,20 +146,31 @@ def test_settings_api(client, auth_cookie):
     cookies = {"session_token": auth_cookie}
     
     # Save settings
-    save_resp = client.post("/api/settings", data={
-        "smtp_user": "test@gmail.com",
-        "alert_recipient": "recv@gmail.com",
-        "smtp_password": "mysecretpassword"
-    }, cookies=cookies)
-    assert save_resp.status_code == 200
-    
-    # Get settings
-    get_resp = client.get("/api/settings", cookies=cookies)
-    assert get_resp.status_code == 200
-    settings = get_resp.json()
-    assert settings["smtp_user"] == "test@gmail.com"
-    assert settings["alert_recipient"] == "recv@gmail.com"
-    assert settings["has_password"] is True
+    with patch.dict("os.environ", {"SMTP_PASSWORD": "mysecretpassword"}):
+        save_resp = client.post("/api/settings", data={
+            "smtp_user": "test@gmail.com",
+            "alert_recipient": "recv@gmail.com",
+            "smtp_password": "some_other_password"
+        }, cookies=cookies)
+        assert save_resp.status_code == 200
+        
+        # Get settings
+        get_resp = client.get("/api/settings", cookies=cookies)
+        assert get_resp.status_code == 200
+        settings = get_resp.json()
+        assert settings["smtp_user"] == "test@gmail.com"
+        assert settings["alert_recipient"] == "recv@gmail.com"
+        assert settings["has_password"] is True
+        assert "smtp_password" not in settings  # Never returns the password
+        
+        # Query DB directly to prove smtp_password was not written
+        import sqlite3
+        conn = sqlite3.connect(TEMP_DB_PATH)
+        cur = conn.cursor()
+        cur.execute("SELECT value FROM settings WHERE key = 'smtp_password'")
+        row = cur.fetchone()
+        conn.close()
+        assert row is None
 
 def test_posts_and_screenshots(client, auth_cookie):
     cookies = {"session_token": auth_cookie}

@@ -125,7 +125,9 @@ def capture_element_screenshot_base64(driver, element) -> str | None:
     return None
 
 def save_posts(conn, posts, db_keywords, group_name: str) -> int:
-    import scraper.scraper as scr
+    from scraper.facebook_parser import canonicalize_url, expand_signature_aliases, find_matching_keyword
+    from scraper.db import increment_parsed_posts_total, record_seen_post, set_setting
+    from scraper.notifications import send_alert
     if not posts:
         log("[db] No posts to save")
         return 0
@@ -136,7 +138,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
     cur.execute("SELECT url, group_url FROM posts WHERE url IS NOT NULL")
     for row_url, row_group in cur.fetchall():
         if row_url:
-            canon = scr.canonicalize_url(row_url) or row_url
+            canon = canonicalize_url(row_url) or row_url
             existing_url_group_pairs.add((canon, row_group or ""))
 
     cur.execute("SELECT fb_post_id FROM posts WHERE fb_post_id IS NOT NULL")
@@ -146,7 +148,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
     cur.execute("SELECT signature FROM posts WHERE signature IS NOT NULL")
     for (row_sig,) in cur.fetchall():
         if row_sig:
-            existing_signatures.update(scr.expand_signature_aliases(row_sig))
+            existing_signatures.update(expand_signature_aliases(row_sig))
 
     inserted = 0
     created_at = dt.datetime.now(dt.UTC).isoformat()
@@ -185,7 +187,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
             screenshot_b64 = None
             matched_keyword = None
 
-        canon_url = scr.canonicalize_url(url) if url else url
+        canon_url = canonicalize_url(url) if url else url
         sig_for_log = signature or ""
         snippet = (body or "")[:80].replace("\n", " ")
 
@@ -195,7 +197,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
             f"sig='{sig_for_log}', url='{canon_url}', group_url='{group_url}', body_snippet='{snippet}'"
         )
 
-        sig_aliases = scr.expand_signature_aliases(signature) if signature else set()
+        sig_aliases = expand_signature_aliases(signature) if signature else set()
         if sig_aliases & seen_signatures_this_batch:
             log("[db]   SKIP: signature already seen in this batch")
             continue
@@ -215,7 +217,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
             continue
 
         if not matched_keyword:
-            matched_keyword = scr.find_matching_keyword(body, db_keywords)
+            matched_keyword = find_matching_keyword(body, db_keywords)
 
         image_json = json.dumps(image_urls or [])
 
@@ -253,7 +255,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
                 ),
             )
             inserted += 1
-            scr.increment_parsed_posts_total(conn)
+            increment_parsed_posts_total(conn)
 
             if signature:
                 existing_signatures.update(sig_aliases)
@@ -267,9 +269,15 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
                     match_rationale = f'Keyword match in post text: "{matched_keyword}"'
                 
                 # Dynamic metrics
-                health_state.update(last_successful_scrape_at=dt.datetime.now(dt.UTC).isoformat())
+                now_iso = dt.datetime.now(dt.UTC).isoformat()
+                health_state.update(
+                    last_match_saved_at=now_iso,
+                    last_successful_scrape_at=now_iso
+                )
+                set_setting(conn, "last_match_saved_at", now_iso)
+                set_setting(conn, "last_successful_scrape_at", now_iso)
                 
-                scr.send_alert(
+                send_alert(
                     conn,
                     "keyword_match",
                     f"Keyword '{matched_keyword}' matched in post by {author} in group '{group_name}' — {canon_url}",
@@ -287,7 +295,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
                     (cur.lastrowid,),
                 )
                 if signature and group_url:
-                    scr.record_seen_post(conn, signature, group_url, fb_post_id)
+                    record_seen_post(conn, signature, group_url, fb_post_id)
 
             log("[db]   INSERTED")
         except sqlite3.IntegrityError:
@@ -692,7 +700,16 @@ def main_loop():
                             scrape_once(driver, conn, group_id, group_name, group_url, settings=settings)
                             group_breaker.record_success()
                             health_state.reset_failure("consecutive_group_failures")
-                            health_state.update(last_successful_group=group_name)
+                            now_iso = dt.datetime.now(dt.UTC).isoformat()
+                            health_state.update(
+                                last_successful_group_scrape_at=now_iso,
+                                last_successful_group=group_name,
+                                last_successful_scrape_at=now_iso
+                            )
+                            from scraper.db import set_setting
+                            set_setting(conn, "last_successful_group_scrape_at", now_iso)
+                            set_setting(conn, "last_successful_group", group_name)
+                            set_setting(conn, "last_successful_scrape_at", now_iso)
                         except Exception as e:
                             log(f"[main] Error scraping group '{group_name}': {e}")
                             group_breaker.record_failure(str(e))
@@ -726,6 +743,10 @@ def main_loop():
 
             # Reset cycle failure counter on complete cycle success
             health_state.reset_failure("consecutive_cycle_failures")
+            now_iso = dt.datetime.now(dt.UTC).isoformat()
+            health_state.update(last_successful_cycle_at=now_iso)
+            from scraper.db import set_setting
+            set_setting(conn, "last_successful_cycle_at", now_iso)
 
         except Exception as e:
             cycle_failed = True

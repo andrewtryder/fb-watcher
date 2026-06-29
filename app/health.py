@@ -4,7 +4,7 @@ import datetime as dt
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.auth import verify_api_auth
-from app.db import get_db, DB_PATH
+from app.db import get_db
 
 router = APIRouter()
 
@@ -15,7 +15,9 @@ def healthz():
 @router.get("/readyz")
 def readyz():
     try:
-        conn = sqlite3.connect(DB_PATH)
+        import scraper.config as config
+        db_path = getattr(config, "DB_PATH", "data/posts.db")
+        conn = sqlite3.connect(db_path)
         conn.execute("SELECT 1")
         conn.close()
         return {"status": "ready"}
@@ -46,13 +48,28 @@ def api_health(db = Depends(get_db)):
             pass
 
     # Retrieve persisted properties from settings table if in-memory ones are empty
-    last_success_scrape = state_snapshot.get("last_successful_scrape_at")
-    if not last_success_scrape and db_reachable:
-        last_success_scrape = scr.get_setting(db, "last_successful_scrape_at", None)
+    last_successful_cycle_at = state_snapshot.get("last_successful_cycle_at")
+    if not last_successful_cycle_at and db_reachable:
+        last_successful_cycle_at = scr.get_setting(db, "last_successful_cycle_at", None)
 
-    last_alert_sent = state_snapshot.get("last_alert_sent_at")
-    if not last_alert_sent and db_reachable:
-        last_alert_sent = scr.get_setting(db, "last_alert_sent_at", None)
+    last_successful_group_scrape_at = state_snapshot.get("last_successful_group_scrape_at")
+    if not last_successful_group_scrape_at and db_reachable:
+        last_successful_group_scrape_at = scr.get_setting(db, "last_successful_group_scrape_at", None)
+
+    last_successful_group = state_snapshot.get("last_successful_group")
+    if not last_successful_group and db_reachable:
+        last_successful_group = scr.get_setting(db, "last_successful_group", None)
+
+    last_match_saved_at = state_snapshot.get("last_match_saved_at")
+    if not last_match_saved_at and db_reachable:
+        last_match_saved_at = scr.get_setting(db, "last_match_saved_at", None)
+
+    last_alert_sent_at = state_snapshot.get("last_alert_sent_at")
+    if not last_alert_sent_at and db_reachable:
+        last_alert_sent_at = scr.get_setting(db, "last_alert_sent_at", None)
+
+    # Alias handling: define explicitly as group success
+    last_successful_scrape_at = last_successful_group_scrape_at
 
     fb_session_status = state_snapshot.get("facebook_session_status")
     if (not fb_session_status or fb_session_status == "UNKNOWN") and db_reachable:
@@ -65,10 +82,14 @@ def api_health(db = Depends(get_db)):
         "scraper_loop_last_heartbeat_at": state_snapshot.get("scraper_loop_last_heartbeat_at"),
         "last_cycle_started_at": state_snapshot.get("last_cycle_started_at"),
         "last_cycle_finished_at": state_snapshot.get("last_cycle_finished_at"),
-        "last_successful_scrape_at": last_success_scrape,
+        "last_successful_cycle_at": last_successful_cycle_at,
+        "last_successful_group_scrape_at": last_successful_group_scrape_at,
+        "last_successful_group": last_successful_group,
+        "last_match_saved_at": last_match_saved_at,
+        "last_successful_scrape_at": last_successful_scrape_at,
         "facebook_session_status": fb_session_status,
         "facebook_session_last_checked_at": state_snapshot.get("facebook_session_last_checked_at"),
-        "last_alert_sent_at": last_alert_sent,
+        "last_alert_sent_at": last_alert_sent_at,
         
         "consecutive_cycle_failures": state_snapshot.get("consecutive_cycle_failures", 0),
         "consecutive_group_failures": state_snapshot.get("consecutive_group_failures", 0),

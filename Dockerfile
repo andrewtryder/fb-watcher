@@ -27,7 +27,9 @@ RUN wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd6
 
 WORKDIR /app
 
-COPY pyproject.toml .
+COPY pyproject.toml README.md ./
+COPY scraper/ scraper/
+COPY app/ app/
 RUN pip install --no-cache-dir .
 
 # Copy everything from the project root (including main.py and templates)

@@ -39,7 +39,7 @@ def temp_db():
 @patch("scraper.scraper.capture_element_screenshot_base64")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
-@patch("scraper.scraper.send_alert")
+@patch("scraper.notifications.send_alert")
 def test_scrape_once_lifecycle(
     mock_send_alert,
     mock_dump_dom,

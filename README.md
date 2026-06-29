@@ -59,7 +59,7 @@ We partition application configuration into three layers:
 
 3. **SQLite Settings (Dynamic Application Settings)**
    These mutable application settings are stored in SQLite and can be modified directly on the **Settings** tab in the dashboard without redeploying:
-   - `smtp_server` / `smtp_port` / `smtp_user` / `alert_recipient`
+   - `smtp_server` / `smtp_port` / `smtp_user` / `alert_recipient` (Note: The `SMTP_PASSWORD` is *never* stored in SQLite. It must be set as an environment variable/Fly secret.)
    - `min_interval_seconds` / `max_interval_seconds`
    - `max_new_posts_per_cycle` / `unmatched_recheck_hours`
    - `vision_on_text_miss` / `vision_max_images_per_post`
@@ -237,3 +237,21 @@ This starts the container in background mode, exposing the FastAPI dashboard at 
 ```bash
 make docker-stop
 ```
+
+---
+
+## Health Check and Status Endpoints
+
+The application provides dedicated health check and liveness endpoints for deployment monitoring (e.g. Fly.io, Kubernetes, Docker):
+- **`/healthz`** (Liveness): Unauthenticated endpoint returning `{"status": "healthy"}`.
+- **`/readyz`** (Readiness): Unauthenticated endpoint verifying connectivity to the SQLite database. Returns `{"status": "ready"}` or HTTP 503 if the database is unreachable.
+- **`/api/health`** (Authenticated Status Details): Returns comprehensive system state metadata including:
+  - `web_alive`: HTTP server status.
+  - `db_reachable`: Database connection status.
+  - `scraper_loop_alive`: Scraper thread liveness.
+  - `last_successful_cycle_at`: Timestamp of the last full loop cycle completed without errors.
+  - `last_successful_group_scrape_at`: Timestamp of the last group scrape completed successfully without errors.
+  - `last_successful_group`: Name of the last group that was successfully scraped.
+  - `last_match_saved_at`: Timestamp of the last keyword/vision match post saved.
+  - `last_alert_sent_at`: Timestamp of the last successfully sent SMTP email dispatch.
+  - Failure counters, circuit breaker states, and scraper parse metrics.

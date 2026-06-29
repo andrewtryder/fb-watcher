@@ -119,3 +119,27 @@ def test_bool_and_int_parsing(temp_db):
         assert settings.max_interval_seconds == 600
         assert settings.vision_on_text_miss is True
         assert settings.google_vision_enabled is True
+
+
+def test_send_alert_reads_password_from_env_only(temp_db):
+    conn, _ = temp_db
+    
+    # Write smtp_password to DB to simulate a legacy DB having it
+    cur = conn.cursor()
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_password", "db_password"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_user", "test@example.com"))
+    conn.commit()
+    
+    from scraper.notifications import send_alert
+    
+    # Patch SMTP and environment
+    with patch("smtplib.SMTP") as mock_smtp_class, \
+         patch.dict("os.environ", {"SMTP_PASSWORD": "env_password"}):
+        
+        mock_smtp = mock_smtp_class.return_value.__enter__.return_value
+        
+        # Trigger send_alert
+        send_alert(conn, "test_alert", "This is a test message")
+        
+        # Verify it logged in with "env_password" (from env) and NOT "db_password" (from DB)
+        mock_smtp.login.assert_called_once_with("test@example.com", "env_password")

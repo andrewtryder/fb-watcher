@@ -416,9 +416,10 @@
                                     <input type="email" id="alert_recipient" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="recipient@gmail.com" required autocomplete="off">
                                 </div>
                                 <div class="flex flex-col gap-2 md:col-span-2">
-                                    <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_password">SMTP App Password</label>
-                                    <input type="password" id="smtp_password" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="••••••••••••••••" autocomplete="new-password">
-                                    <span id="password_hint" class="text-[11px] text-on-surface-variant/70">Password is configured. Leave blank to keep existing.</span>
+                                    <label class="text-label-md font-label-md text-on-surface-variant">SMTP App Password</label>
+                                    <div class="w-full bg-surface-container-low border border-outline text-on-surface-variant text-body-md font-body-md rounded py-3 px-4 select-none">
+                                        SMTP password is managed via environment/Fly secret.
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1323,10 +1324,6 @@
             document.getElementById('azure_vision_monthly_limit').value = settings.azure_vision_monthly_limit || '';
             document.getElementById('google_vision_monthly_limit').value = settings.google_vision_monthly_limit || '';
 
-            const hint = document.getElementById('password_hint');
-            hint.style.display = settings.has_password ? 'block' : 'none';
-            document.getElementById('smtp_password').placeholder = settings.has_password ? '••••••••••••••••' : 'Enter SMTP app password';
-            document.getElementById('smtp_password').value = '';
             document.getElementById('settings_status').textContent = '';
         } catch (err) { console.error(err); }
     }
@@ -1347,8 +1344,7 @@
         formData.append('smtp_user', document.getElementById('smtp_user').value.trim());
         formData.append('alert_recipient', document.getElementById('alert_recipient').value.trim());
         
-        const pw = document.getElementById('smtp_password').value.trim();
-        if (pw) formData.append('smtp_password', pw);
+        // smtp_password is env-only, not sent to POST /api/settings
         
         formData.append('min_interval_seconds', document.getElementById('min_interval_seconds').value);
         formData.append('max_interval_seconds', document.getElementById('max_interval_seconds').value);

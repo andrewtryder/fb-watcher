@@ -50,28 +50,28 @@ UI_NOISE_TOKENS = [
 ]
 
 def get_cookies_json_path() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "COOKIES_JSON_PATH", "cookies.json")
+    import scraper.config as config
+    return getattr(config, "COOKIES_JSON_PATH", "cookies.json")
 
 def get_chrome_profile_path() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "CHROME_PROFILE_PATH", "/app/chrome-profile")
+    import scraper.config as config
+    return getattr(config, "CHROME_PROFILE_PATH", "/app/chrome-profile")
 
 def get_login_debug_dir() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "LOGIN_DEBUG_DIR", "data/debug/login")
+    import scraper.config as config
+    return getattr(config, "LOGIN_DEBUG_DIR", "data/debug/login")
 
 def get_headless() -> bool:
-    import scraper.scraper as scr
-    return getattr(scr, "HEADLESS", False)
+    import scraper.config as config
+    return getattr(config, "HEADLESS", False)
 
 def get_fb_email() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "FB_EMAIL", "")
+    import scraper.config as config
+    return getattr(config, "FB_EMAIL", "")
 
 def get_fb_password() -> str:
-    import scraper.scraper as scr
-    return getattr(scr, "FB_PASSWORD", "")
+    import scraper.config as config
+    return getattr(config, "FB_PASSWORD", "")
 
 def cleanup_chrome_profile_locks():
     profile_path = get_chrome_profile_path()
@@ -540,8 +540,8 @@ def attempt_auto_login(driver, conn=None) -> bool:
     except Exception as e:
         log(f"[login] Auto re-login exception: {e}")
         capture_login_debug(driver, "session_check_fail")
-        import scraper.scraper as scr
-        honeybadger_key = getattr(scr, "honeybadger_key", None)
+        import scraper.config as config
+        honeybadger_key = getattr(config, "honeybadger_key", None)
         if honeybadger_key:
             from honeybadger import honeybadger
             honeybadger.notify(e)

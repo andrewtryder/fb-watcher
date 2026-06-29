@@ -12,9 +12,12 @@ class HealthState:
     scraper_loop_last_heartbeat_at: Optional[str] = None
     last_cycle_started_at: Optional[str] = None
     last_cycle_finished_at: Optional[str] = None
-    last_successful_scrape_at: Optional[str] = None
+    last_successful_cycle_at: Optional[str] = None
+    last_successful_group_scrape_at: Optional[str] = None
     last_successful_group: Optional[str] = None
+    last_match_saved_at: Optional[str] = None
     last_alert_sent_at: Optional[str] = None
+    last_successful_scrape_at: Optional[str] = None  # Backward-compatible alias (defined explicitly as last_successful_group_scrape_at)
     facebook_session_status: str = "UNKNOWN"
     facebook_session_last_checked_at: Optional[str] = None
     
