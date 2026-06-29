@@ -8,6 +8,11 @@ A lightweight, automated Facebook group scraper and keyword matching dashboard b
 - **Group-Specific Keywords:** Associate keywords with specific groups to filter target listings.
 - **Stitch Design Interface:** A dark-mode, minimalist design featuring an interactive feed, diagnostics console, and email parameters configuration.
 - **Disk Space Management:** Automatic cleanup of Chrome temporary files and old unmatched database records.
+- **Resilience and Observability:**
+  - **Circuit Breakers:** Individual circuit breakers for Facebook Session status, Google/Azure Vision API, SMTP alerting, and group-specific scrapes to prevent repeated failures from locking up the system.
+  - **Exponential Backoff:** Calculated sleep cycle backoff with jitter on consecutive cycle failures.
+  - **Structured Logging:** Unified component logging with automated credential/password auto-redaction in logged strings and context objects.
+  - **Liveness & Readiness Endpoints:** Dedicated `/healthz` and `/readyz` endpoints for cloud platform checks, alongside a detailed authenticated `/api/health` API.
 
 ## Scrape funnel
 
