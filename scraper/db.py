@@ -260,6 +260,33 @@ def init_db():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_seen_posts_fb_post_id ON seen_posts(fb_post_id, group_url)")
     conn.commit()
 
+    # Post processing decisions log schema
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS post_processing_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT NOT NULL,
+            scraped_at TEXT NOT NULL,
+            group_url TEXT NOT NULL,
+            author TEXT,
+            post_time TEXT,
+            body TEXT,
+            image_urls TEXT,
+            fb_post_id TEXT,
+            signature TEXT,
+            matched INTEGER NOT NULL,
+            matched_keyword TEXT,
+            skip_reason TEXT,
+            process_log TEXT,
+            vision_run INTEGER NOT NULL DEFAULT 0,
+            vision_results TEXT
+        )
+        """
+    )
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_post_proc_logs_run ON post_processing_logs(run_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_post_proc_logs_scraped ON post_processing_logs(scraped_at DESC)")
+    conn.commit()
+
     # Login debug bundles schema
     cur.execute(
         """
@@ -800,6 +827,19 @@ def prune_old_posts(conn):
 
         if deleted > 0:
             log(f"[db] Pruned {deleted} unmatched posts older than 3 days")
+
+        # Prune decision logs older than 7 days
+        seven_days_ago = (dt.datetime.now(dt.UTC) - dt.timedelta(days=7)).isoformat()
+        cur.execute(
+            "DELETE FROM post_processing_logs WHERE scraped_at < ?",
+            (seven_days_ago,),
+        )
+        deleted_logs = cur.rowcount
+        conn.commit()
+        if deleted_logs > 0:
+            log(f"[db] Pruned {deleted_logs} post processing logs older than 7 days")
+
+        if deleted > 0 or deleted_logs > 0:
             prev_isolation = conn.isolation_level
             conn.isolation_level = None
             try:
@@ -807,7 +847,7 @@ def prune_old_posts(conn):
             finally:
                 conn.isolation_level = prev_isolation
     except Exception as e:
-        log(f"[db] Error pruning old posts: {e}")
+        log(f"[db] Error pruning old posts/logs: {e}")
         notify_exception(e, context={"db_op": "prune_old_posts"})
 
 def load_db_keywords(conn, group_id: int = None) -> list[str]:
@@ -837,3 +877,56 @@ def get_required_keywords(conn) -> list[str]:
     except Exception as e:
         log(f"[db] Error loading required_keywords: {e}")
     return []
+
+
+def insert_post_processing_log(
+    conn,
+    run_id: str,
+    group_url: str,
+    author: str | None,
+    post_time: str | None,
+    body: str | None,
+    image_urls: list[str] | None,
+    fb_post_id: str | None,
+    signature: str | None,
+    matched: bool,
+    matched_keyword: str | None,
+    skip_reason: str | None,
+    process_log: str,
+    vision_run: bool = False,
+    vision_results: str | None = None
+) -> None:
+    cur = conn.cursor()
+    scraped_at = dt.datetime.now(dt.UTC).isoformat()
+    image_urls_str = json.dumps(image_urls) if image_urls else "[]"
+    try:
+        cur.execute(
+            """
+            INSERT INTO post_processing_logs (
+                run_id, scraped_at, group_url, author, post_time, body, image_urls,
+                fb_post_id, signature, matched, matched_keyword, skip_reason, process_log,
+                vision_run, vision_results
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                run_id,
+                scraped_at,
+                group_url,
+                author,
+                post_time,
+                body,
+                image_urls_str,
+                fb_post_id,
+                signature,
+                1 if matched else 0,
+                matched_keyword,
+                skip_reason,
+                process_log,
+                1 if vision_run else 0,
+                vision_results
+            )
+        )
+        conn.commit()
+    except sqlite3.Error as e:
+        log(f"[db] Error inserting post processing log: {e}")
+
