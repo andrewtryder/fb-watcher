@@ -6,6 +6,7 @@ import random
 import datetime as dt
 import sqlite3
 import json
+from bs4 import BeautifulSoup
 
 from scraper.logging import log, log_event
 from scraper.state import health_state
@@ -382,9 +383,14 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
     log(f"[db] Commit done, {inserted} rows inserted this cycle")
     return inserted
 
-def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, settings=None):
+
+def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, settings=None, run_id=None):
     from scraper.settings import RuntimeSettings
     import scraper.scraper as scr
+    import uuid
+
+    if run_id is None:
+        run_id = f"run_{dt.datetime.now(dt.UTC).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
     if settings is None:
         settings = RuntimeSettings.load_from_db(conn)
@@ -617,31 +623,75 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
 
                 log(f"[scrape] Candidate #{idx}: author='{author}', time='{fb_post_time}', body='{body}'")
 
+                process_steps = []
+                process_steps.append("Extracted candidate post container.")
+                process_steps.append(f"Post details: author='{author}', post_time='{fb_post_time}', body_length={len(body) if body else 0}, image_count={len(image_urls)}")
+
+                post_matched = False
+                post_matched_keyword = None
+                post_skip_reason = None
+                post_vision_run = False
+                post_vision_results = None
+
+                def _mark_seen(sig: str, post_id: str | None) -> None:
+                    scr.record_seen_post(conn, sig, group_url, post_id)
+                    seen_signatures_this_cycle.add(sig)
+                    existing_signatures.add(sig)
+                    if post_id:
+                        seen_fb_post_ids_this_cycle.add(post_id)
+                        existing_fb_post_ids.add(post_id)
+
                 if fb_post_id_from_card and (
                     fb_post_id_from_card in existing_fb_post_ids
                     or fb_post_id_from_card in seen_fb_post_ids_this_cycle
                 ):
                     log("[scrape]   SKIP: fb_post_id from card already known")
+                    process_steps.append(f"SKIP: fb_post_id '{fb_post_id_from_card}' already exists in DB or seen this cycle.")
+                    post_skip_reason = "Duplicate Post ID"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, None, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps)
+                    )
                     continue
 
                 preliminary_sig = scr.make_post_signature(
                     author, fb_post_time, body, image_urls, fb_post_id_from_card
                 )
                 log(f"[scrape]   Preliminary signature: '{preliminary_sig}'")
+                process_steps.append(f"Generated preliminary signature: '{preliminary_sig}'")
 
                 if preliminary_sig and preliminary_sig in existing_signatures:
                     cycle_metrics["skipped_seen"] += 1
                     log("[scrape]   SKIP: preliminary signature already in DB")
+                    process_steps.append("SKIP: preliminary signature already exists in DB.")
+                    post_skip_reason = "Duplicate Signature"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps)
+                    )
                     continue
 
                 if preliminary_sig and preliminary_sig in seen_signatures_this_cycle:
                     log("[scrape]   SKIP: preliminary signature already seen in this cycle")
+                    process_steps.append("SKIP: preliminary signature already seen in this cycle.")
+                    post_skip_reason = "Duplicate in cycle"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps)
+                    )
                     continue
 
                 if preliminary_sig and preliminary_sig in expired_seen_signatures:
                     cycle_metrics["rechecked_after_ttl"] += 1
                     log("[scrape]   RECHECK: signature past "
                         f"{settings.unmatched_recheck_hours}h TTL, re-evaluating for keyword match")
+                    process_steps.append(f"RECHECK: signature past {settings.unmatched_recheck_hours}h TTL, re-evaluating for keyword match")
 
                 matched_keyword, skip_reason = check_keyword_filters(
                     body, db_keywords,
@@ -652,16 +702,9 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                 alert_images_b64 = []
                 screenshot_b64 = None
                 log(f"[scrape]   Found {len(image_urls)} image(s)")
+                process_steps.append(f"Keyword check: matched='{matched_keyword}', blocked='{skip_reason}'")
 
-                def _mark_seen(sig: str, post_id: str | None) -> None:
-                    scr.record_seen_post(conn, sig, group_url, post_id)
-                    seen_signatures_this_cycle.add(sig)
-                    existing_signatures.add(sig)
-                    if post_id:
-                        seen_fb_post_ids_this_cycle.add(post_id)
-                        existing_fb_post_ids.add(post_id)
-
-                # Freecycle classification (Part J)
+                # Freecycle classification
                 fc_classification = None
                 if body:
                     try:
@@ -673,11 +716,21 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                                 f"confidence={fc_classification['confidence']}, "
                                 f"terms={fc_classification['matched_terms']}"
                             )
+                            process_steps.append(f"Freecycle classification: type={fc_classification['post_type']}, status={fc_classification['availability_status']}")
                     except Exception as fc_err:
                         log(f"[scrape]   Freecycle classification error: {fc_err}")
+                        process_steps.append(f"Freecycle error: {fc_err}")
 
                 if skip_reason:
                     log(f"[scrape]   SKIP: keyword filter blocked match — {skip_reason}")
+                    process_steps.append(f"SKIP: keyword filter blocked match - {skip_reason}")
+                    post_skip_reason = f"Keyword Filter Blocked: {skip_reason}"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps)
+                    )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
                     continue
@@ -701,7 +754,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                     if not alert_images_b64 and screenshot_b64:
                         alert_images_b64 = [screenshot_b64]
 
-                    # Use candidate_url from snapshot if available (Part L)
+                    # Use candidate_url from snapshot if available
                     url = candidate_url
                     fb_post_id = fb_post_id_from_card
                     if not url:
@@ -709,6 +762,14 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                     log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                     if not url:
                         log("[scrape]   SKIP: text match but could not get permalink")
+                        process_steps.append("SKIP: text match but could not retrieve permalink URL.")
+                        post_skip_reason = "No Permalink URL"
+                        from scraper.db import insert_post_processing_log
+                        insert_post_processing_log(
+                            conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                            fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                            post_skip_reason, "\n".join(process_steps)
+                        )
                         continue
 
                     effective_fb_post_id = fb_post_id or fb_post_id_from_card
@@ -737,16 +798,43 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                     if effective_fb_post_id:
                         seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
                     processed_this_round = True
+                    
+                    # LOG HIT
+                    post_matched = True
+                    post_matched_keyword = matched_keyword
+                    process_steps.append(f"Decision: HIT. Matched keyword '{matched_keyword}'. Navigation succeeded: url='{url}', final_sig='{signature}'")
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        effective_fb_post_id, signature, post_matched, post_matched_keyword,
+                        None, "\n".join(process_steps)
+                    )
                     break
 
                 if image_urls and settings.vision_on_text_miss and scr.all_images_cached_with_no_match(conn, image_urls):
                     log("[scrape]   SKIP vision: all images cached with no prior keyword match")
+                    process_steps.append("SKIP: all images already cached with no prior keyword match.")
+                    post_skip_reason = "Vision Cached Miss"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps)
+                    )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
                     continue
 
                 if image_urls and not settings.vision_on_text_miss:
                     log("[scrape]   SKIP vision: VISION_ON_TEXT_MISS disabled")
+                    process_steps.append("SKIP: vision on text miss is disabled.")
+                    post_skip_reason = "Vision Disabled"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps)
+                    )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
                     continue
@@ -754,9 +842,13 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                 if image_urls and settings.vision_on_text_miss:
                     cycle_metrics["vision_runs"] += 1
                     log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
+                    post_vision_run = True
+                    process_steps.append(f"Running vision analysis on {len(image_urls)} image(s)...")
                     vision_keyword, alert_images_b64, match_rationale = scr.analyze_post_images_with_vision(
                         conn, image_urls, db_keywords, settings=settings
                     )
+                    post_vision_results = match_rationale or "No match"
+                    process_steps.append(f"Vision analysis completed. Results: {post_vision_results}")
                     if vision_keyword:
                         cycle_metrics["vision_matches"] += 1
                         log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
@@ -767,6 +859,15 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                         log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                         if not url:
                             log("[scrape]   SKIP: vision match but could not get permalink")
+                            process_steps.append("SKIP: vision match but could not retrieve permalink URL.")
+                            post_skip_reason = "No Permalink URL (Vision)"
+                            from scraper.db import insert_post_processing_log
+                            insert_post_processing_log(
+                                conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                                fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                                post_skip_reason, "\n".join(process_steps),
+                                vision_run=post_vision_run, vision_results=post_vision_results
+                            )
                             continue
 
                         effective_fb_post_id = fb_post_id or fb_post_id_from_card
@@ -795,22 +896,75 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                         if effective_fb_post_id:
                             seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
                         processed_this_round = True
+                        
+                        # LOG HIT
+                        post_matched = True
+                        post_matched_keyword = matched_keyword
+                        process_steps.append(f"Decision: HIT (Vision). Matched keyword '{matched_keyword}'. Navigation succeeded: url='{url}', final_sig='{signature}'")
+                        from scraper.db import insert_post_processing_log
+                        insert_post_processing_log(
+                            conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                            effective_fb_post_id, signature, post_matched, post_matched_keyword,
+                            None, "\n".join(process_steps),
+                            vision_run=post_vision_run, vision_results=post_vision_results
+                        )
                         break
 
                     log("[scrape] Vision API: No matching objects/labels found.")
+                    process_steps.append("Decision: MISS (Vision). No matching labels found.")
+                    post_skip_reason = "Vision Miss"
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                        post_skip_reason, "\n".join(process_steps),
+                        vision_run=post_vision_run, vision_results=post_vision_results
+                    )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
                     continue
 
                 log("[scrape]   No text or image content to analyze; marking seen")
+                process_steps.append("Decision: MISS. No text keywords matched, and no image URLs available for vision check.")
+                post_skip_reason = "No match"
+                from scraper.db import insert_post_processing_log
+                insert_post_processing_log(
+                    conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                    fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
+                    post_skip_reason, "\n".join(process_steps)
+                )
                 _mark_seen(preliminary_sig, fb_post_id_from_card)
                 processed_this_round = True
                 continue
-            except StaleElementReferenceException:
+            except StaleElementReferenceException as e:
                 log(f"[scrape] Candidate #{idx} became stale during processing; skipping candidate.")
                 cycle_metrics["extract_stale_skips"] += 1
+                if 'process_steps' in locals():
+                    process_steps.append(f"ERROR: Candidate became stale: {e}")
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author if 'author' in locals() else None,
+                        fb_post_time if 'fb_post_time' in locals() else None,
+                        body if 'body' in locals() else None,
+                        image_urls if 'image_urls' in locals() else None,
+                        fb_post_id_from_card if 'fb_post_id_from_card' in locals() else None,
+                        preliminary_sig if 'preliminary_sig' in locals() else None,
+                        False, None, f"Stale Element Error: {e}", "\n".join(process_steps)
+                    )
             except Exception as e:
                 log(f"[scrape] Error processing candidate #{idx}: {e}")
+                if 'process_steps' in locals():
+                    process_steps.append(f"ERROR: Exception occurred: {e}")
+                    from scraper.db import insert_post_processing_log
+                    insert_post_processing_log(
+                        conn, run_id, group_url, author if 'author' in locals() else None,
+                        fb_post_time if 'fb_post_time' in locals() else None,
+                        body if 'body' in locals() else None,
+                        image_urls if 'image_urls' in locals() else None,
+                        fb_post_id_from_card if 'fb_post_id_from_card' in locals() else None,
+                        preliminary_sig if 'preliminary_sig' in locals() else None,
+                        False, None, f"Exception: {e}", "\n".join(process_steps)
+                    )
 
         if not processed_this_round:
             log(f"[scrape] No more new posts found on current feed view for group {group_url}")
@@ -876,6 +1030,10 @@ def main_loop():
         # 3. Cleanup temp files
         cleanup_temp_files()
 
+        # Generate unique run_id for this scraping cycle
+        import uuid
+        cycle_run_id = f"run_{dt.datetime.now(dt.UTC).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
         cycle_failed = False
         try:
             # 4. Load groups/keywords
@@ -917,7 +1075,7 @@ def main_loop():
 
                         log(f"[main] Processing group: '{group_name}' ({group_url})")
                         try:
-                            scrape_once(driver, conn, group_id, group_name, group_url, settings=settings)
+                            scrape_once(driver, conn, group_id, group_name, group_url, run_id=cycle_run_id, settings=settings)
                             group_breaker.record_success()
                             health_state.reset_failure("consecutive_group_failures")
                             now_iso = dt.datetime.now(dt.UTC).isoformat()

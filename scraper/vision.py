@@ -23,10 +23,11 @@ def _azure_vision_configured(azure_vision_endpoint: str = "", azure_vision_enabl
     if not azure_vision_enabled:
         return False
     endpoint = azure_vision_endpoint or os.environ.get("AZURE_VISION_ENDPOINT", "")
-    return bool(
-        endpoint.strip()
-        and os.environ.get("AZURE_VISION_API_KEY", "").strip()
+    has_key = bool(
+        os.environ.get("AZURE_VISION_API_KEY", "").strip()
+        or os.environ.get("AZURE_VISION_KEY", "").strip()
     )
+    return bool(endpoint.strip() and has_key)
 
 def _google_vision_configured(google_vision_enabled: bool = True) -> bool:
     if not google_vision_enabled:
@@ -101,8 +102,8 @@ def _analyze_image_bytes_with_azure(
     api_version = (settings.azure_vision_api_version if settings else "").strip()
     if not api_version:
         api_version = os.environ.get("AZURE_VISION_API_VERSION", "2024-02-01").strip()
-    primary_key = os.environ.get("AZURE_VISION_API_KEY", "").strip()
-    secondary_key = os.environ.get("AZURE_VISION_API_KEY_SECONDARY", "").strip()
+    primary_key = (os.environ.get("AZURE_VISION_API_KEY") or os.environ.get("AZURE_VISION_KEY") or "").strip()
+    secondary_key = (os.environ.get("AZURE_VISION_API_KEY_SECONDARY") or os.environ.get("AZURE_VISION_KEY_SECONDARY") or "").strip()
 
     url = f"{endpoint}/computervision/imageanalysis:analyze?api-version={api_version}&features=tags,objects"
     keys_to_try = [k for k in (primary_key, secondary_key) if k]

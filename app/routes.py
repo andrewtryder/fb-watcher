@@ -371,6 +371,51 @@ def delete_keyword(keyword_id: int, db: sqlite3.Connection = Depends(get_db)):
     db.commit()
     return {"status": "success"}
 
+@router.get("/api/post-processing-logs", dependencies=[Depends(verify_api_auth)])
+def list_post_processing_logs(
+    db: sqlite3.Connection = Depends(get_db),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    matched: int | None = Query(default=None, description="0 = unmatched/skipped, 1 = matched"),
+    group_url: str | None = Query(default=None),
+    search: str | None = Query(default=None)
+):
+    cursor = db.cursor()
+    query = """
+        SELECT id, run_id, scraped_at, group_url, author, post_time, body, image_urls,
+               fb_post_id, signature, matched, matched_keyword, skip_reason, process_log,
+               vision_run, vision_results
+        FROM post_processing_logs
+    """
+    conditions = []
+    params = []
+    
+    if matched is not None:
+        conditions.append("matched = ?")
+        params.append(matched)
+        
+    if group_url:
+        conditions.append("group_url = ?")
+        params.append(group_url)
+        
+    if search:
+        conditions.append("(body LIKE ? OR author LIKE ? OR matched_keyword LIKE ? OR skip_reason LIKE ?)")
+        search_val = f"%{search}%"
+        params.extend([search_val, search_val, search_val, search_val])
+        
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+        
+    query += " ORDER BY scraped_at DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+    
+    try:
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.OperationalError:
+        return []
+
 @router.get("/api/posts", dependencies=[Depends(verify_api_auth)])
 def list_posts(
     db: sqlite3.Connection = Depends(get_db),

@@ -536,12 +536,12 @@ def test_list_keywords_groups_hits(client, auth_cookie):
     assert keywords["treadmill"]["hits"][0]["author"] == "Carol"
 
 
-def test_init_db_creates_post_indexes():
+def test_init_db_creates_post_indexes(monkeypatch):
     import scraper.scraper as scr
 
     db_path = tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
     try:
-        scr.DB_PATH = db_path
+        monkeypatch.setattr(scr, "DB_PATH", db_path)
         conn = scr.init_db()
         cur = conn.cursor()
         cur.execute(
@@ -555,4 +555,77 @@ def test_init_db_creates_post_indexes():
     finally:
         if os.path.exists(db_path):
             os.remove(db_path)
+
+
+def test_post_processing_logs_api(client, auth_cookie):
+    import sqlite3
+    from scraper.db import insert_post_processing_log
+
+    cookies = {"session_token": auth_cookie}
+
+    # Add a mock log directly to DB
+    conn = sqlite3.connect(os.environ["DB_PATH"])
+    insert_post_processing_log(
+        conn,
+        run_id="run_api_1",
+        group_url="https://m.facebook.com/groups/api-test",
+        author="Alice",
+        post_time="10m ago",
+        body="Stroller for sale",
+        image_urls=["http://img.jpg"],
+        fb_post_id="999",
+        signature="sig-api-1",
+        matched=True,
+        matched_keyword="stroller",
+        skip_reason=None,
+        process_log="Matched!"
+    )
+    insert_post_processing_log(
+        conn,
+        run_id="run_api_1",
+        group_url="https://m.facebook.com/groups/api-test",
+        author="Bob",
+        post_time="5m ago",
+        body="Just clean comments",
+        image_urls=[],
+        fb_post_id="888",
+        signature="sig-api-2",
+        matched=False,
+        matched_keyword=None,
+        skip_reason="No match",
+        process_log="Missed"
+    )
+    conn.close()
+
+    # Query API (unauthenticated)
+    client.cookies.clear()
+    resp = client.get("/api/post-processing-logs")
+    assert resp.status_code == 401
+
+    # Query API (authenticated)
+    resp = client.get("/api/post-processing-logs", cookies=cookies)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data) == 2
+    
+    # Check ordering (descending scraped_at)
+    assert data[0]["author"] == "Bob"
+    assert data[0]["matched"] == 0
+    assert data[1]["author"] == "Alice"
+    assert data[1]["matched"] == 1
+
+    # Test filtering by matched
+    resp = client.get("/api/post-processing-logs?matched=1", cookies=cookies)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data) == 1
+    assert data[0]["author"] == "Alice"
+
+    # Test searching
+    resp = client.get("/api/post-processing-logs?search=stroller", cookies=cookies)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert len(data) == 1
+    assert data[0]["author"] == "Alice"
+
 

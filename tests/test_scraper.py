@@ -1438,3 +1438,67 @@ def test_get_permalink_copy_link_uses_passed_card_not_author_lookup():
     mock_card.find_element.assert_called_once()
     mock_driver.find_element.assert_not_called()
 
+def test_post_processing_logs_operations(tmp_path):
+    from scraper.db import init_db, insert_post_processing_log, prune_old_posts
+    import datetime as dt
+    from unittest.mock import patch
+
+    db_file = tmp_path / "posts.db"
+    with patch("scraper.db.get_db_path", return_value=str(db_file)):
+        conn = init_db()
+
+    # Insert a log
+    insert_post_processing_log(
+        conn,
+        run_id="test_run_1",
+        group_url="https://m.facebook.com/groups/test",
+        author="John Doe",
+        post_time="2h ago",
+        body="Baby crib for sale",
+        image_urls=["http://example.com/img.jpg"],
+        fb_post_id="12345",
+        signature="sig1",
+        matched=True,
+        matched_keyword="baby",
+        skip_reason=None,
+        process_log="Step 1: check keywords\nStep 2: matched!"
+    )
+
+    cur = conn.cursor()
+    cur.execute("SELECT * FROM post_processing_logs")
+    rows = cur.fetchall()
+    assert len(rows) == 1
+    row = dict(zip([col[0] for col in cur.description], rows[0]))
+    assert row["run_id"] == "test_run_1"
+    assert row["matched"] == 1
+    assert row["matched_keyword"] == "baby"
+    assert row["process_log"] == "Step 1: check keywords\nStep 2: matched!"
+
+    # Test pruning
+    # Insert a log from 8 days ago
+    eight_days_ago = (dt.datetime.now(dt.UTC) - dt.timedelta(days=8)).isoformat()
+    cur.execute(
+        """
+        INSERT INTO post_processing_logs (
+            run_id, scraped_at, group_url, author, post_time, body, image_urls,
+            fb_post_id, signature, matched, matched_keyword, skip_reason, process_log
+        ) VALUES ('old_run', ?, 'url', 'auth', 'time', 'body', '[]', 'id', 'sig', 0, NULL, 'reason', 'steps')
+        """,
+        (eight_days_ago,)
+    )
+    conn.commit()
+
+    cur.execute("SELECT COUNT(*) FROM post_processing_logs")
+    assert cur.fetchone()[0] == 2
+
+    # Prune
+    prune_old_posts(conn)
+
+    # Old log should be deleted, new log should remain
+    cur.execute("SELECT run_id FROM post_processing_logs")
+    remaining_runs = [r[0] for r in cur.fetchall()]
+    assert len(remaining_runs) == 1
+    assert "test_run_1" in remaining_runs
+    assert "old_run" not in remaining_runs
+
+
