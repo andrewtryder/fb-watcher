@@ -150,7 +150,10 @@ def test_settings_api(client, auth_cookie):
         save_resp = client.post("/api/settings", data={
             "smtp_user": "test@gmail.com",
             "alert_recipient": "recv@gmail.com",
-            "smtp_password": "some_other_password"
+            "smtp_password": "some_other_password",
+            "notification_provider": "pushover",
+            "pushover_user_key": "u123",
+            "pushover_app_key": "a123"
         }, cookies=cookies)
         assert save_resp.status_code == 200
         
@@ -161,7 +164,21 @@ def test_settings_api(client, auth_cookie):
         assert settings["smtp_user"] == "test@gmail.com"
         assert settings["alert_recipient"] == "recv@gmail.com"
         assert settings["has_password"] is True
+        assert settings["notification_provider"] == "pushover"
+        assert settings["pushover_user_key"] == "u123"
+        assert settings["pushover_app_key"] == "a123"
         assert "smtp_password" not in settings  # Never returns the password
+        
+        # Test notification endpoint
+        with patch("scraper.pushover.send_pushover_message", return_value=(True, "Success")) as mock_push:
+            test_resp = client.post("/api/test-notification", data={
+                "notification_provider": "pushover",
+                "pushover_user_key": "u123",
+                "pushover_app_key": "a123"
+            }, cookies=cookies)
+            assert test_resp.status_code == 200
+            assert test_resp.json()["status"] == "success"
+            mock_push.assert_called_once()
         
         # Query DB directly to prove smtp_password was not written
         import sqlite3

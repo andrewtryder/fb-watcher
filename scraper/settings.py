@@ -115,6 +115,11 @@ class RuntimeSettings:
         if self.google_vision_monthly_limit < 0:
             self.google_vision_monthly_limit = 1000
 
+        # Notifications settings
+        self.notification_provider = self._get_str("notification_provider", "NOTIFICATION_PROVIDER", "none").strip().lower()
+        self.pushover_user_key = self._get_str("pushover_user_key", "PUSHOVER_USER_KEY", "")
+        self.pushover_app_key = self._get_str("pushover_app_key", "PUSHOVER_APP_KEY", "")
+
     def _get_str(self, db_key: str, env_key: str, default: str) -> str:
         if db_key in self.settings_dict:
             return self.settings_dict[db_key].strip()

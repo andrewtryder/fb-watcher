@@ -482,33 +482,68 @@
                 <div class="max-w-4xl">
                     <form id="settings_form" class="space-y-8 bg-surface-container border border-outline rounded p-8" onsubmit="saveSettings(event)">
                         
-                        <!-- Section: Email SMTP Settings -->
+                        <!-- Section: Notification Settings -->
                         <div>
-                            <h4 class="text-title-lg font-title-lg font-bold text-primary mb-4 border-b border-outline pb-2">Email & SMTP Config</h4>
-                            <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+                            <h4 class="text-title-lg font-title-lg font-bold text-primary mb-4 border-b border-outline pb-2">Notification Settings</h4>
+                            <div class="grid grid-cols-1 gap-6">
+                                <div class="flex flex-col gap-2">
+                                    <label class="text-label-md font-label-md text-on-surface-variant" for="notification_provider">Notification Provider</label>
+                                    <select id="notification_provider" onchange="toggleNotificationFields()" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all">
+                                        <option value="none">None</option>
+                                        <option value="pushover">Pushover</option>
+                                        <option value="email">Email</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <!-- Sub-section: Pushover Settings -->
+                            <div id="pushover_settings_panel" class="hidden grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
+                                <div class="flex flex-col gap-2">
+                                    <label class="text-label-md font-label-md text-on-surface-variant" for="pushover_user_key">Pushover User Key</label>
+                                    <input type="text" id="pushover_user_key" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. uxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                                </div>
+                                <div class="flex flex-col gap-2">
+                                    <label class="text-label-md font-label-md text-on-surface-variant" for="pushover_app_key">Pushover Application API Token</label>
+                                    <input type="text" id="pushover_app_key" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="e.g. axxxxxxxxxxxxxxxxxxxxxxxxxxxxx" autocomplete="off">
+                                </div>
+                            </div>
+
+                            <!-- Sub-section: Email SMTP Settings -->
+                            <div id="email_settings_panel" class="hidden grid grid-cols-1 md:grid-cols-2 gap-6 mt-6">
                                 <div class="flex flex-col gap-2">
                                     <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_server">SMTP Server</label>
-                                    <input type="text" id="smtp_server" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="smtp.gmail.com" required>
+                                    <input type="text" id="smtp_server" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="smtp.gmail.com">
                                 </div>
                                 <div class="flex flex-col gap-2">
                                     <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_port">SMTP Port</label>
-                                    <input type="number" id="smtp_port" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all" placeholder="587" required>
+                                    <input type="number" id="smtp_port" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all" placeholder="587">
                                 </div>
                                 <div class="flex flex-col gap-2">
                                     <label class="text-label-md font-label-md text-on-surface-variant" for="smtp_user">From Email (SMTP User)</label>
-                                    <input type="email" id="smtp_user" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="sender@gmail.com" required autocomplete="off">
+                                    <input type="email" id="smtp_user" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="sender@gmail.com" autocomplete="off">
                                 </div>
                                 <div class="flex flex-col gap-2">
                                     <label class="text-label-md font-label-md text-on-surface-variant" for="alert_recipient">To Email (Alert Recipient)</label>
-                                    <input type="email" id="alert_recipient" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="recipient@gmail.com" required autocomplete="off">
+                                    <input type="email" id="alert_recipient" class="w-full bg-surface-container-low border border-outline text-on-surface text-body-md font-body-md rounded py-3 px-4 focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary transition-all placeholder:text-on-surface-variant/50" placeholder="recipient@gmail.com" autocomplete="off">
                                 </div>
                                 <div class="flex flex-col gap-2 md:col-span-2">
-                                    <label class="text-label-md font-label-md text-on-surface-variant">SMTP App Password</label>
+                                    <label class="text-label-md font-label-md text-on-surface-variant">SMTP Password (App Password for Gmail)</label>
                                     <div class="w-full bg-surface-container-low border border-outline text-on-surface-variant text-body-md font-body-md rounded py-3 px-4 select-none">
                                         SMTP password is managed via environment/Fly secret.
                                     </div>
                                 </div>
                             </div>
+
+                            <!-- Testing Block -->
+                            <div id="test_notification_panel" class="hidden mt-6 flex flex-col md:flex-row gap-4 items-center border border-outline/30 rounded p-4 bg-surface-container-low">
+                                <p class="text-body-md text-on-surface-variant flex-1 m-0">
+                                    Enter your configuration above and test the delivery before saving.
+                                </p>
+                                <button type="button" id="test_notification_btn" onclick="testNotification(event)" class="bg-secondary text-on-secondary px-6 py-2.5 rounded text-label-md font-label-md hover:bg-secondary-container transition-colors font-bold cursor-pointer">
+                                    Test Notification Settings
+                                </button>
+                            </div>
+                            <div id="test_notification_status" class="mt-2 text-center text-body-md font-semibold min-h-[24px]"></div>
                         </div>
 
                         <!-- Section: Scraper Tuning -->
@@ -1478,8 +1513,93 @@
             document.getElementById('azure_vision_monthly_limit').value = settings.azure_vision_monthly_limit || '';
             document.getElementById('google_vision_monthly_limit').value = settings.google_vision_monthly_limit || '';
 
+            document.getElementById('notification_provider').value = settings.notification_provider || 'none';
+            document.getElementById('pushover_user_key').value = settings.pushover_user_key || '';
+            document.getElementById('pushover_app_key').value = settings.pushover_app_key || '';
+
+            toggleNotificationFields();
+
             document.getElementById('settings_status').textContent = '';
         } catch (err) { console.error(err); }
+    }
+
+    function toggleNotificationFields() {
+        const val = document.getElementById('notification_provider').value;
+        const pushoverPanel = document.getElementById('pushover_settings_panel');
+        const emailPanel = document.getElementById('email_settings_panel');
+        const testPanel = document.getElementById('test_notification_panel');
+
+        pushoverPanel.classList.add('hidden');
+        emailPanel.classList.add('hidden');
+        testPanel.classList.add('hidden');
+
+        // Inputs
+        const smtpServer = document.getElementById('smtp_server');
+        const smtpPort = document.getElementById('smtp_port');
+        const smtpUser = document.getElementById('smtp_user');
+        const alertRecipient = document.getElementById('alert_recipient');
+        const pushoverUser = document.getElementById('pushover_user_key');
+        const pushoverApp = document.getElementById('pushover_app_key');
+
+        smtpServer.required = false;
+        smtpPort.required = false;
+        smtpUser.required = false;
+        alertRecipient.required = false;
+        pushoverUser.required = false;
+        pushoverApp.required = false;
+
+        if (val === 'pushover') {
+            pushoverPanel.classList.remove('hidden');
+            testPanel.classList.remove('hidden');
+            pushoverUser.required = true;
+            pushoverApp.required = true;
+        } else if (val === 'email') {
+            emailPanel.classList.remove('hidden');
+            testPanel.classList.remove('hidden');
+            smtpServer.required = true;
+            smtpPort.required = true;
+            smtpUser.required = true;
+            alertRecipient.required = true;
+        }
+    }
+
+    async function testNotification(e) {
+        if (e) e.preventDefault();
+        const statusDiv = document.getElementById('test_notification_status');
+        const btn = document.getElementById('test_notification_btn');
+        const originalBtnContent = btn.innerHTML;
+
+        setButtonLoading(btn, true, originalBtnContent, '<span class="material-symbols-outlined text-[18px] animate-spin">sync</span> Testing...');
+        statusDiv.textContent = 'Sending test notification...';
+        statusDiv.className = 'mt-2 text-center text-body-md font-semibold min-h-[24px] text-primary';
+
+        const formData = new FormData();
+        formData.append('notification_provider', document.getElementById('notification_provider').value);
+        formData.append('smtp_server', document.getElementById('smtp_server').value.trim());
+        formData.append('smtp_port', document.getElementById('smtp_port').value);
+        formData.append('smtp_user', document.getElementById('smtp_user').value.trim());
+        formData.append('alert_recipient', document.getElementById('alert_recipient').value.trim());
+        formData.append('pushover_user_key', document.getElementById('pushover_user_key').value.trim());
+        formData.append('pushover_app_key', document.getElementById('pushover_app_key').value.trim());
+
+        try {
+            const res = await fetch('/api/test-notification', { method: 'POST', body: formData });
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            const data = await res.json();
+            if (res.ok && data.status === 'success') {
+                statusDiv.textContent = '✓ ' + data.message;
+                statusDiv.className = 'mt-2 text-center text-body-md font-semibold min-h-[24px] text-primary';
+            } else {
+                statusDiv.textContent = 'Error: ' + (data.detail || 'unknown error');
+                statusDiv.className = 'mt-2 text-center text-body-md font-semibold min-h-[24px] text-error';
+            }
+        } catch (err) {
+            console.error(err);
+            statusDiv.textContent = 'Network error occurred.';
+            statusDiv.className = 'mt-2 text-center text-body-md font-semibold min-h-[24px] text-error';
+        } finally {
+            setButtonLoading(btn, false, originalBtnContent);
+        }
     }
 
     async function saveSettings(e) {
@@ -1497,6 +1617,9 @@
         formData.append('smtp_port', document.getElementById('smtp_port').value);
         formData.append('smtp_user', document.getElementById('smtp_user').value.trim());
         formData.append('alert_recipient', document.getElementById('alert_recipient').value.trim());
+        formData.append('notification_provider', document.getElementById('notification_provider').value);
+        formData.append('pushover_user_key', document.getElementById('pushover_user_key').value.trim());
+        formData.append('pushover_app_key', document.getElementById('pushover_app_key').value.trim());
         
         // smtp_password is env-only, not sent to POST /api/settings
         

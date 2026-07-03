@@ -235,13 +235,17 @@ def get_settings(db: sqlite3.Connection = Depends(get_db)):
         "azure_vision_api_version": settings.azure_vision_api_version,
         "azure_vision_monthly_limit": settings.azure_vision_monthly_limit,
         "google_vision_monthly_limit": settings.google_vision_monthly_limit,
+
+        "notification_provider": settings.notification_provider,
+        "pushover_user_key": settings.pushover_user_key,
+        "pushover_app_key": settings.pushover_app_key,
     }
 
 
 @router.post("/api/settings", dependencies=[Depends(verify_api_auth)])
 def save_settings(
-    smtp_user: str = Form(...),
-    alert_recipient: str = Form(...),
+    smtp_user: str = Form(""),
+    alert_recipient: str = Form(""),
     smtp_server: str = Form("smtp.gmail.com"),
     smtp_port: int = Form(587),
     smtp_password: str = Form(None),
@@ -257,6 +261,9 @@ def save_settings(
     azure_vision_api_version: str = Form("2023-10-01"),
     azure_vision_monthly_limit: int = Form(5000),
     google_vision_monthly_limit: int = Form(1000),
+    notification_provider: str = Form("none"),
+    pushover_user_key: str = Form(""),
+    pushover_app_key: str = Form(""),
     db: sqlite3.Connection = Depends(get_db)
 ):
     if min_interval_seconds < 10:
@@ -273,6 +280,14 @@ def save_settings(
         raise HTTPException(status_code=400, detail="Unmatched recheck hours cannot be negative")
     if azure_vision_monthly_limit < 0 or google_vision_monthly_limit < 0:
         raise HTTPException(status_code=400, detail="Vision monthly limits cannot be negative")
+
+    provider_clean = notification_provider.strip().lower()
+    if provider_clean not in ("none", "pushover", "email"):
+        raise HTTPException(status_code=400, detail="Invalid notification provider")
+
+    if provider_clean == "email":
+        if not smtp_user.strip() or not alert_recipient.strip():
+            raise HTTPException(status_code=400, detail="SMTP User and Alert Recipient are required when Email notifications are enabled")
 
     cursor = db.cursor()
     cursor.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
@@ -294,16 +309,94 @@ def save_settings(
         "azure_vision_api_version": azure_vision_api_version.strip(),
         "azure_vision_monthly_limit": str(azure_vision_monthly_limit),
         "google_vision_monthly_limit": str(google_vision_monthly_limit),
+        "notification_provider": provider_clean,
+        "pushover_user_key": pushover_user_key.strip(),
+        "pushover_app_key": pushover_app_key.strip(),
     }
     
     for key, val in settings_to_save.items():
         cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, val))
         
-    # smtp_password is no longer accepted or persisted to DB. Managed via env/Fly secrets only.
-    pass
-        
     db.commit()
     return {"status": "success", "message": "Settings updated successfully"}
+
+
+@router.post("/api/test-notification", dependencies=[Depends(verify_api_auth)])
+def test_notification(
+    notification_provider: str = Form(...),
+    smtp_server: str = Form(""),
+    smtp_port: int = Form(587),
+    smtp_user: str = Form(""),
+    alert_recipient: str = Form(""),
+    pushover_user_key: str = Form(""),
+    pushover_app_key: str = Form(""),
+    db: sqlite3.Connection = Depends(get_db)
+):
+    from scraper.notifications import get_smtp_password_from_env
+    smtp_password = get_smtp_password_from_env()
+
+    test_msg = "This is a test notification from your Facebook Watcher Control Center! If you are reading this, your notification pipeline is configured correctly."
+    test_subject = "Test Notification Alert"
+
+    provider_clean = notification_provider.strip().lower()
+    if provider_clean == "none":
+        return {"status": "success", "message": "Notification provider is set to None. No alert sent."}
+
+    elif provider_clean == "pushover":
+        from scraper.pushover import send_pushover_message
+        if not pushover_user_key.strip() or not pushover_app_key.strip():
+            raise HTTPException(status_code=400, detail="Pushover User Key and Application Key are required")
+        
+        success, err_msg = send_pushover_message(
+            user_key=pushover_user_key.strip(),
+            app_key=pushover_app_key.strip(),
+            message=test_msg,
+            title=test_subject,
+        )
+        if not success:
+            raise HTTPException(status_code=400, detail=f"Pushover failed: {err_msg}")
+        return {"status": "success", "message": "Pushover test alert sent successfully!"}
+
+    elif provider_clean == "email":
+        if not smtp_server.strip() or not smtp_user.strip() or not alert_recipient.strip():
+            raise HTTPException(status_code=400, detail="SMTP Server, User, and Recipient are required")
+        if not smtp_password:
+            raise HTTPException(status_code=400, detail="SMTP Password is not configured in the environment (.env)")
+
+        import smtplib
+        from email.mime.text import MIMEText
+        from email.mime.multipart import MIMEMultipart
+
+        try:
+            msg = MIMEMultipart("alternative")
+            msg['Subject'] = f"🔔 [FB Watcher] {test_subject}"
+            msg['From'] = smtp_user.strip()
+            msg['To'] = alert_recipient.strip()
+
+            html_body = f"""
+            <html>
+            <body style="font-family: sans-serif; padding: 20px; background-color: #f4f4f4;">
+              <div style="max-width: 600px; margin: auto; background: white; padding: 20px; border-radius: 8px;">
+                <h2>Test Notification</h2>
+                <p>{test_msg}</p>
+              </div>
+            </body>
+            </html>
+            """
+            msg.attach(MIMEText(test_msg, "plain"))
+            msg.attach(MIMEText(html_body, "html"))
+
+            with smtplib.SMTP(smtp_server.strip(), smtp_port) as server:
+                server.starttls()
+                server.login(smtp_user.strip(), smtp_password)
+                server.sendmail(smtp_user.strip(), [alert_recipient.strip()], msg.as_string())
+
+            return {"status": "success", "message": "SMTP Email test alert sent successfully!"}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"SMTP Email failed: {str(e)}")
+
+    else:
+        raise HTTPException(status_code=400, detail=f"Invalid notification provider: {notification_provider}")
 
 @router.get("/api/keywords", dependencies=[Depends(verify_api_auth)])
 def list_keywords(db: sqlite3.Connection = Depends(get_db)):

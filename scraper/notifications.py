@@ -53,7 +53,44 @@ def send_alert(
 ):
     log(f"🔔 [ALERT] [{alert_type.upper()}] {message}")
 
-    # Load settings from DB with fallback to module default
+    from scraper.settings import RuntimeSettings
+    settings = RuntimeSettings.load_from_db(conn)
+
+    provider = settings.notification_provider
+    if provider == "none":
+        log("[alert] Notification provider is set to 'none'. Skipping alert dispatch.")
+        return
+
+    if provider == "pushover":
+        from scraper.pushover import send_pushover_message
+        user_key = settings.pushover_user_key
+        app_key = settings.pushover_app_key
+        if not user_key or not app_key:
+            log("[alert] Pushover credentials not configured, skipping Pushover dispatch.")
+            return
+
+        title = f"[{subject_prefix or 'FB Watcher'}] Match: \"{keyword}\" — by {author}" if (keyword and author) else (f"[{subject_prefix}] ALERT: {alert_type.upper()}" if subject_prefix else f"ALERT: {alert_type.upper()}")
+        resolved_screenshot = screenshot_base64
+        if not resolved_screenshot and images_base64:
+            resolved_screenshot = images_base64[0]
+
+        success, err_msg = send_pushover_message(
+            user_key=user_key,
+            app_key=app_key,
+            message=message,
+            title=title,
+            url=post_url,
+            screenshot_base64=resolved_screenshot,
+        )
+        if success:
+            now_iso = dt.datetime.now(dt.UTC).isoformat()
+            health_state.update(last_alert_sent_at=now_iso)
+            set_setting(conn, "last_alert_sent_at", now_iso)
+        else:
+            log(f"[alert] Failed to send Pushover alert: {err_msg}")
+        return
+
+    # Fallback/Default to Email (if provider is 'email')
     smtp_server = get_setting(conn, "smtp_server", get_smtp_server())
     try:
         smtp_port = int(get_setting(conn, "smtp_port", str(get_smtp_port())))
