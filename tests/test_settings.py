@@ -128,6 +128,7 @@ def test_send_alert_reads_password_from_env_only(temp_db):
     cur = conn.cursor()
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_password", "db_password"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_user", "test@example.com"))
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("notification_provider", "email"))
     conn.commit()
     
     from scraper.notifications import send_alert

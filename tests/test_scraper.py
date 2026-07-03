@@ -1502,3 +1502,51 @@ def test_post_processing_logs_operations(tmp_path):
     assert "old_run" not in remaining_runs
 
 
+def test_pushover_message_success():
+    from scraper.pushover import send_pushover_message
+    from unittest.mock import patch, MagicMock
+
+    with patch("requests.post") as mock_post:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_post.return_value = mock_resp
+
+        success, msg = send_pushover_message("userkey123", "appkey123", "Test Message", "Test Title", "http://post.url", "dGVzdA==")
+        assert success is True
+        assert msg == "Success"
+        mock_post.assert_called_once()
+        kwargs = mock_post.call_args[1]
+        assert kwargs["data"]["user"] == "userkey123"
+        assert kwargs["data"]["token"] == "appkey123"
+        assert "attachment" in kwargs["files"]
+
+
+def test_notifications_routing(tmp_path):
+    from scraper.db import init_db, set_setting
+    from scraper.notifications import send_alert
+    from unittest.mock import patch
+
+    db_file = tmp_path / "posts.db"
+    with patch("scraper.db.get_db_path", return_value=str(db_file)):
+        conn = init_db()
+
+    # None provider
+    set_setting(conn, "notification_provider", "none")
+    with patch("scraper.pushover.send_pushover_message") as mock_push, \
+         patch("smtplib.SMTP") as mock_smtp:
+        send_alert(conn, "test_alert", "hello world")
+        mock_push.assert_not_called()
+        mock_smtp.assert_not_called()
+
+    # Pushover provider
+    set_setting(conn, "notification_provider", "pushover")
+    set_setting(conn, "pushover_user_key", "usr123")
+    set_setting(conn, "pushover_app_key", "app123")
+    with patch("scraper.pushover.send_pushover_message", return_value=(True, "Success")) as mock_push:
+        send_alert(conn, "test_alert", "hello world", author="John", keyword="free")
+        mock_push.assert_called_once()
+        assert mock_push.call_args[1]["user_key"] == "usr123"
+        assert mock_push.call_args[1]["app_key"] == "app123"
+
+
+
