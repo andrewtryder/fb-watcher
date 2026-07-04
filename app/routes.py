@@ -398,6 +398,15 @@ def test_notification(
     else:
         raise HTTPException(status_code=400, detail=f"Invalid notification provider: {notification_provider}")
 
+@router.get("/api/stats/timeseries", dependencies=[Depends(verify_api_auth)])
+def get_stats_timeseries(
+    db: sqlite3.Connection = Depends(get_db),
+    days: int = Query(default=7, ge=1, le=30),
+):
+    groups = scr.get_activity_timeseries(db, days=days)
+    return {"days": days, "groups": groups}
+
+
 @router.get("/api/keywords", dependencies=[Depends(verify_api_auth)])
 def list_keywords(db: sqlite3.Connection = Depends(get_db)):
     cursor = db.cursor()

@@ -182,12 +182,49 @@ def repair_session_if_needed(driver, conn, ctx: ScrapeContext) -> bool:
                 health_state.update(facebook_session_status=checkpoint)
                 session_breaker.record_failure(checkpoint)
                 log(f"[session] Stopping scrape cycle — {checkpoint}")
-                scr.capture_login_debug(driver, "checkpoint_detected")
+
+                screenshot_b64 = None
+                try:
+                    screenshot_b64 = driver.get_screenshot_as_base64()
+                except Exception as ss_err:
+                    log(f"[session] Failed to capture checkpoint screenshot: {ss_err}")
+
+                try:
+                    from scraper.login_debug import (
+                        start_login_debug_attempt,
+                        record_login_debug_stage,
+                        finalize_login_debug_bundle,
+                    )
+                    attempt_id = start_login_debug_attempt(
+                        conn, trigger="checkpoint_detected", target_group_url=group_url
+                    )
+                    record_login_debug_stage(conn, attempt_id, driver, stage="checkpoint_detected")
+                    classification = scr.classify_login_page(driver)
+                    final_status = "checkpoint"
+                    if classification == "captcha":
+                        final_status = "captcha"
+                    finalize_login_debug_bundle(
+                        conn=conn,
+                        attempt_id=attempt_id,
+                        status=final_status,
+                        failure_stage="checkpoint_detected",
+                        login_classification=classification,
+                        session_status_reason=checkpoint,
+                    )
+                except Exception as bundle_err:
+                    log(f"[login-debug] Failed to save checkpoint login debug bundle: {bundle_err}")
+
                 capture_scrape_debug_bundle(
                     driver, group_name, group_url, reason="login_checkpoint",
                     context={"checkpoint": checkpoint, "session_reason": reason}
                 )
-                scr.send_alert(conn, "login_checkpoint", checkpoint, subject_prefix=group_name)
+                scr.send_alert(
+                    conn,
+                    "login_checkpoint",
+                    checkpoint,
+                    subject_prefix=group_name,
+                    screenshot_base64=screenshot_b64,
+                )
                 return False
 
             email = scr.FB_EMAIL

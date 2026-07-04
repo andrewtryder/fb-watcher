@@ -1696,3 +1696,70 @@ def test_crash_recovery_replays_pending_alert(mock_send_alert, tmp_path):
     conn.close()
 
 
+def test_get_activity_timeseries_buckets_new_posts_and_hits():
+    import sqlite3
+    import tempfile
+    import os
+    import datetime as dt
+    from scraper.db import init_db, get_activity_timeseries
+
+    fd, db_path = tempfile.mkstemp(suffix=".db")
+    os.close(fd)
+    try:
+        with patch("scraper.db.get_db_path", return_value=db_path), \
+             patch("scraper.db.get_target_urls", return_value=[]), \
+             patch("scraper.db.get_keywords", return_value=[]):
+            init_db()
+        conn = sqlite3.connect(db_path)
+        cur = conn.cursor()
+
+        group_url = "https://m.facebook.com/groups/test-activity"
+        now = dt.datetime.now(dt.UTC).replace(minute=0, second=0, microsecond=0)
+        cur.execute(
+            "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+            ("Activity Group", group_url, now.isoformat()),
+        )
+        cur.execute(
+            """
+            INSERT INTO posts (
+                created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+                signature, group_url, matched_keyword, alert_sent
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                now.isoformat(),
+                "Alice",
+                "Free desk",
+                "https://www.facebook.com/groups/test/permalink/1/",
+                "[]",
+                "1",
+                "1 hour ago",
+                "1|alice|free desk",
+                group_url,
+                "desk",
+                0,
+            ),
+        )
+        cur.execute(
+            """
+            INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            ("2|bob|chair", "2", group_url, now.isoformat()),
+        )
+        conn.commit()
+
+        series = get_activity_timeseries(conn, days=7)
+        conn.close()
+
+        assert len(series) == 1
+        group = series[0]
+        assert group["group_name"] == "Activity Group"
+        assert group["group_url"] == group_url
+        assert len(group["buckets"]) == 7 * 24
+        assert sum(group["new_counts"]) == 2
+        assert sum(group["hit_counts"]) == 1
+    finally:
+        if os.path.exists(db_path):
+            os.remove(db_path)
+
