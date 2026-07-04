@@ -12,23 +12,15 @@ from fastapi.testclient import TestClient
 from scraper.db import init_db
 from scraper.login_debug import (
     redact_url,
-    redact_text,
     sanitize_dom,
     collect_cookie_summary,
-    collect_selector_probe,
-    collect_overlay_probe,
-    collect_browser_snapshot,
     start_login_debug_attempt,
-    record_login_debug_stage,
     finalize_login_debug_bundle,
-    build_login_debug_zip,
-    prune_old_login_debug_bundles
+    build_login_debug_zip
 )
 from scraper.browser import (
     classify_login_page,
     dismiss_safe_overlays,
-    attempt_desktop_login,
-    attempt_mobile_login,
     attempt_auto_login
 )
 from main import app, get_db

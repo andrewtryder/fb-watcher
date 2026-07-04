@@ -30,7 +30,6 @@ def get_smtp_password() -> str:
     return get_smtp_password_from_env()
 
 def get_smtp_password_from_env() -> str:
-    import os
     return os.getenv("SMTP_PASSWORD", "").strip("'\"").strip()
 
 def get_alert_recipient() -> str:
@@ -142,8 +141,10 @@ def send_alert(
             </div>"""
 
         meta_parts = []
-        if author:  meta_parts.append(f"<b>&#128100; {html_module.escape(author)}</b>")
-        if keyword: meta_parts.append(f"Keyword: <b style='color:#7c3aed'>{html_module.escape(keyword)}</b>")
+        if author:
+            meta_parts.append(f"<b>&#128100; {html_module.escape(author)}</b>")
+        if keyword:
+            meta_parts.append(f"Keyword: <b style='color:#7c3aed'>{html_module.escape(keyword)}</b>")
 
         display_post_text = post_text if post_text is not None else body_snippet
         if display_post_text and display_post_text.strip():

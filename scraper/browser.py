@@ -4,15 +4,8 @@ import time
 import random
 import json
 import datetime as dt
-from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
-from selenium.common.exceptions import (
-    NoSuchElementException,
-    StaleElementReferenceException,
-)
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 import undetected_chromedriver as uc
 
 from scraper.logging import log, log_event
@@ -789,7 +782,7 @@ def attempt_auto_login(driver, conn=None, target_url=None) -> bool:
 
     if not is_ok:
         log("[login] Session not OK. Trying mobile login...")
-        mobile_success = attempt_mobile_login(driver, email, password, conn=conn, attempt_id=attempt_id)
+        attempt_mobile_login(driver, email, password, conn=conn, attempt_id=attempt_id)
         
         is_ok, reason = check_session_status(driver)
         classification = classify_login_page(driver)
@@ -801,7 +794,7 @@ def attempt_auto_login(driver, conn=None, target_url=None) -> bool:
             
         if not is_ok and (classification in ["login_form", "password_only", "unknown"] or has_login_fields):
             log("[login] Mobile login did not succeed or still on login page. Trying desktop fallback login...")
-            desktop_success = attempt_desktop_login(driver, email, password, conn=conn, attempt_id=attempt_id)
+            attempt_desktop_login(driver, email, password, conn=conn, attempt_id=attempt_id)
             is_ok, reason = check_session_status(driver)
 
     if is_ok and target_url:
@@ -870,9 +863,9 @@ def attempt_auto_login(driver, conn=None, target_url=None) -> bool:
             now_str = dt.datetime.now(dt.UTC).isoformat()
             send_alert(conn, "auto_relogin", f"The scraper automatically re-logged in at {now_str}.", subject_prefix="Auto Re-Login")
         elif final_status == "checkpoint":
-            send_alert(conn, "login_checkpoint", f"Risk checkpoint detected. Manual cookie sync may be required.", subject_prefix="Login Checkpoint")
+            send_alert(conn, "login_checkpoint", "Risk checkpoint detected. Manual cookie sync may be required.", subject_prefix="Login Checkpoint")
         elif final_status == "captcha":
-            send_alert(conn, "login_checkpoint", f"CAPTCHA detected. Manual cookie sync may be required.", subject_prefix="Login CAPTCHA")
+            send_alert(conn, "login_checkpoint", "CAPTCHA detected. Manual cookie sync may be required.", subject_prefix="Login CAPTCHA")
         else:
             send_alert(conn, "login_failed", f"Auto re-login failed. Reason: {reason}.", subject_prefix="Login Failed")
 

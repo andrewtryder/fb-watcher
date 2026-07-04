@@ -1,7 +1,7 @@
 import os
 import sqlite3
 import sys
-from typing import Dict, Any
+from typing import Dict
 
 class RuntimeSettings:
     def __init__(self, settings_dict: Dict[str, str]):

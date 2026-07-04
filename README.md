@@ -139,7 +139,7 @@ make test
 ```
 
 > [!NOTE]
-> **GitHub CI/CD Configuration:** Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
+> **GitHub CI/CD:** On every pull request and push to `main`, GitHub Actions runs `ruff check` and the full pytest suite (`.github/workflows/fly.yml`). Deploy to Fly.io runs only after those checks pass on a push to `main`. Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub Actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
 
 ---
 

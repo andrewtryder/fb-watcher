@@ -1,8 +1,7 @@
 # tests/test_resilience.py
-import pytest
 import time
 from scraper.resilience import CircuitBreaker, get_next_sleep_seconds
-from scraper.logging import log, log_event, LOG_BUFFER
+from scraper.logging import log, LOG_BUFFER
 
 def test_circuit_breaker_flow():
     breaker = CircuitBreaker(name="test", failure_threshold=2, cooldown_seconds=1)

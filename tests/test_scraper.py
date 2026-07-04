@@ -1,4 +1,3 @@
-import pytest
 from unittest.mock import MagicMock, patch
 from scraper.scraper import find_matching_keyword, extract_post_id, scrape_once
 
@@ -433,7 +432,7 @@ def test_vision_usage_monthly_reset(tmp_path):
 
 
 def test_capture_element_screenshot_base64_resize():
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
     from scraper.scraper import capture_element_screenshot_base64
     from PIL import Image
     import io
@@ -762,7 +761,6 @@ def test_funnel_cached_images_skip_copy_link(
     mock_ensure_feed,
     tmp_path,
 ):
-    import sqlite3
     from scraper import scraper as scr
 
     scr.DB_PATH = str(tmp_path / "funnel_cache.db")
@@ -837,7 +835,6 @@ def test_in_cycle_fb_post_id_dedup(
     mock_ensure_feed,
     tmp_path,
 ):
-    import sqlite3
     from scraper import scraper as scr
 
     scr.DB_PATH = str(tmp_path / "funnel_dedup.db")
