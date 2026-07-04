@@ -62,7 +62,6 @@ class CircuitBreaker:
             return True
         if self.state == "OPEN":
             if time.time() >= (self.next_allowed_at or 0.0):
-                old_state = self.state
                 self.state = "HALF_OPEN"
                 from scraper.logging import log_event
                 log_event("INFO", "health", "circuit_breaker_state", f"Circuit breaker '{self.name}' entered HALF_OPEN state (cooldown expired).")

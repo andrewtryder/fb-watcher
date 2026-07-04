@@ -14,7 +14,7 @@ os.environ["WEB_PASSWORD"] = "testpassword"
 os.environ["TARGET_URLS"] = ""
 os.environ["TARGET_URL"] = ""
 
-from main import app, get_db
+from main import app
 
 @pytest.fixture(scope="module")
 def client():

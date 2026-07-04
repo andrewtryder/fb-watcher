@@ -1,6 +1,3 @@
-import os
-import sys
-import pytest
 from unittest.mock import patch
 
 def test_config_paths_monkeypatch():
@@ -21,16 +18,14 @@ def test_config_paths_monkeypatch():
         conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
         conn.commit()
         
-        settings = RuntimeSettings.load_from_db(conn)
+        RuntimeSettings.load_from_db(conn)
         conn.close()
         
         # Verify ConfigFallback and settings resolve DB_PATH correctly
         # settings doesn't store DB_PATH but let's test it falls back properly
         import sys
-        scr = sys.modules.get("scraper.scraper")
         cfg = sys.modules.get("scraper.config")
         
         # ConfigFallback will resolve DB_PATH to monkeypatched value
-        from scraper.settings import sys as settings_sys
         # Ensure our settings module uses ConfigFallback which checks scraper.config
         assert cfg.DB_PATH == "data/test_monkeypatched.db"

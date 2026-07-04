@@ -5,10 +5,7 @@ Tests for the centralized Honeybadger error-reporting wrapper.
 All tests verify that Honeybadger is never called during a test run
 even when HONEYBADGER_API_KEY is set in the environment.
 """
-import os
 import sys
-import importlib
-import pytest
 from unittest.mock import patch, MagicMock
 
 

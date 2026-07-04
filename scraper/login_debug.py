@@ -1,6 +1,5 @@
 # scraper/login_debug.py
 import os
-import time
 import json
 import datetime as dt
 import uuid
@@ -8,7 +7,6 @@ import re
 import hashlib
 import zipfile
 import io
-import tempfile
 from urllib.parse import urlparse, urlunparse
 from bs4 import BeautifulSoup
 from selenium.webdriver.common.by import By
