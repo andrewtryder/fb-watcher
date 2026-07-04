@@ -1549,4 +1549,153 @@ def test_notifications_routing(tmp_path):
         assert mock_push.call_args[1]["app_key"] == "app123"
 
 
+@patch("scraper.jobs.dispatch_pending_alerts")
+def test_save_posts_calls_dispatch_after_insert(mock_dispatch, tmp_path):
+    from scraper.scraper import save_posts
+    import scraper.scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "outbox_order.db")
+    conn = scr.init_db()
+
+    post = (
+        "123|seller|free treadmill",
+        "123",
+        "https://www.facebook.com/groups/test/permalink/123/",
+        "1 hour ago",
+        "Seller",
+        "Free treadmill",
+        [],
+        "https://m.facebook.com/groups/test",
+        None,
+        "treadmill",
+        'Keyword match in post text: "treadmill"',
+        [],
+    )
+
+    save_posts(conn, [post], ["treadmill"], "Test Group")
+
+    mock_dispatch.assert_called_once_with(conn)
+    cur = conn.cursor()
+    cur.execute("SELECT alert_sent FROM posts WHERE matched_keyword IS NOT NULL")
+    assert cur.fetchone()[0] == 0
+    conn.close()
+
+
+@patch("scraper.notifications.send_alert")
+def test_dispatch_pending_alerts_only_sends_unsent(mock_send_alert, tmp_path):
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "dispatch_unsent.db")
+    conn = scr.init_db()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent, screenshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free chair",
+            "https://www.facebook.com/groups/test/permalink/1/",
+            "[]",
+            "1",
+            "1 hour ago",
+            "1|seller|free chair",
+            "https://m.facebook.com/groups/test",
+            "chair",
+            0,
+            None,
+        ),
+    )
+    conn.commit()
+
+    count = dispatch_pending_alerts(conn)
+    assert count == 1
+    mock_send_alert.assert_called_once()
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+@patch("scraper.notifications.send_alert")
+def test_dispatch_pending_alerts_skips_already_sent(mock_send_alert, tmp_path):
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "dispatch_sent.db")
+    conn = scr.init_db()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent, screenshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free chair",
+            "https://www.facebook.com/groups/test/permalink/1/",
+            "[]",
+            "1",
+            "1 hour ago",
+            "1|seller|free chair",
+            "https://m.facebook.com/groups/test",
+            "chair",
+            1,
+            None,
+        ),
+    )
+    conn.commit()
+
+    count = dispatch_pending_alerts(conn)
+    assert count == 0
+    mock_send_alert.assert_not_called()
+    conn.close()
+
+
+@patch("scraper.notifications.send_alert")
+def test_crash_recovery_replays_pending_alert(mock_send_alert, tmp_path):
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    scr.DB_PATH = str(tmp_path / "crash_recovery.db")
+    conn = scr.init_db()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent, screenshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free desk",
+            "https://www.facebook.com/groups/test/permalink/2/",
+            "[]",
+            "2",
+            "2 hours ago",
+            "2|seller|free desk",
+            "https://m.facebook.com/groups/test",
+            "desk",
+            0,
+            None,
+        ),
+    )
+    conn.commit()
+
+    dispatch_pending_alerts(conn)
+    mock_send_alert.assert_called_once()
+    mock_send_alert.reset_mock()
+    dispatch_pending_alerts(conn)
+    mock_send_alert.assert_not_called()
+    conn.close()
+
 

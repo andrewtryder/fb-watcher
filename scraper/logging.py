@@ -3,7 +3,30 @@ import datetime as dt
 import json
 import re
 
-LOG_BUFFER = []
+from scraper.runtime_state import runtime_state
+
+
+class _LogBufferProxy:
+    """Thread-safe proxy for legacy LOG_BUFFER access in tests and API."""
+
+    def append(self, item: str) -> None:
+        runtime_state.append_log(item)
+
+    def clear(self) -> None:
+        runtime_state.clear_log_buffer()
+
+    def __len__(self) -> int:
+        return len(runtime_state.get_log_buffer())
+
+    def __getitem__(self, index):
+        return runtime_state.get_log_buffer()[index]
+
+
+LOG_BUFFER = _LogBufferProxy()
+
+
+def get_log_buffer() -> list[str]:
+    return runtime_state.get_log_buffer()
 
 # Regex to redact secrets/passwords/keys in strings
 SECRET_KEYS_RE = re.compile(r"(password|key|cookie|auth|token|credential|pass|secret)", re.IGNORECASE)
@@ -54,9 +77,7 @@ def log_event(level: str, component: str, event: str, message: str, context: dic
     if len(truncated) > 300:
         truncated = truncated[:300] + "..."
     formatted_web = f"[{now_readable}] {truncated}"
-    LOG_BUFFER.append(formatted_web)
-    if len(LOG_BUFFER) > 100:
-        LOG_BUFFER.pop(0)
+    runtime_state.append_log(formatted_web)
 
 # Backward-compatible log wrapper
 def log(msg: str) -> None:

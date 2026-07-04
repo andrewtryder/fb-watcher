@@ -944,7 +944,7 @@ def check_session_status(driver) -> tuple[bool, str]:
 
         return True, "OK"
     except Exception as e:
-        return True, f"OK (status check failed: {e})"
+        return False, f"Session check error: {e}"
 
 def detect_risk_checkpoint(driver) -> str | None:
     try:

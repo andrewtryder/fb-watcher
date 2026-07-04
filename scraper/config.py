@@ -121,8 +121,7 @@ _values["AZURE_VISION_MONTHLY_LIMIT"] = int(os.getenv("AZURE_VISION_MONTHLY_LIMI
 _values["GOOGLE_VISION_MONTHLY_LIMIT"] = int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"))
 _values["VISION_MAX_IMAGES_PER_POST"] = int(os.getenv("VISION_MAX_IMAGES_PER_POST", "2"))
 
-_values["LAST_RUN"] = None
-_values["SESSION_STATUS"] = "OK"
+# LAST_RUN and SESSION_STATUS live in runtime_state (thread-safe); see __getattr__ below.
 
 # Export list to support from config import *
 __all__ = list(_values.keys()) + [
@@ -135,6 +134,12 @@ __all__ = list(_values.keys()) + [
 def __getattr__(name):
     if name.startswith("__"):
         raise AttributeError(name)
+    if name == "SESSION_STATUS":
+        from scraper.runtime_state import runtime_state
+        return runtime_state.get_session_status()
+    if name == "LAST_RUN":
+        from scraper.runtime_state import runtime_state
+        return runtime_state.get_last_run()
     # Check scraper.scraper first (for test monkeypatching compatibility)
     scr = sys.modules.get("scraper.scraper")
     if scr and hasattr(scr, name):

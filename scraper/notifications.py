@@ -266,3 +266,69 @@ def send_alert(
             last_error_message=str(e),
             last_error_at=dt.datetime.now(dt.UTC).isoformat()
         )
+
+
+def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
+    """Send alerts for matched posts that were committed with alert_sent=0."""
+    cur = conn.cursor()
+    if group_name:
+        cur.execute(
+            """
+            SELECT id, author, body, url, matched_keyword, screenshot, group_url
+            FROM posts
+            WHERE matched_keyword IS NOT NULL AND alert_sent = 0
+              AND group_url IN (
+                  SELECT url FROM groups WHERE name = ?
+              )
+            ORDER BY id
+            """,
+            (group_name,),
+        )
+    else:
+        cur.execute(
+            """
+            SELECT id, author, body, url, matched_keyword, screenshot, group_url
+            FROM posts
+            WHERE matched_keyword IS NOT NULL AND alert_sent = 0
+            ORDER BY id
+            """
+        )
+
+    rows = cur.fetchall()
+    if not rows:
+        return 0
+
+    dispatched = 0
+    for row_id, author, body, url, matched_keyword, screenshot_b64, row_group_url in rows:
+        subject_group = group_name
+        if not subject_group and row_group_url:
+            cur.execute("SELECT name FROM groups WHERE url = ? LIMIT 1", (row_group_url,))
+            name_row = cur.fetchone()
+            subject_group = name_row[0] if name_row else "FB Watcher"
+
+        match_rationale = f'Keyword match in post text: "{matched_keyword}"'
+        alert_images_b64 = [screenshot_b64] if screenshot_b64 else []
+
+        try:
+            send_alert(
+                conn,
+                "keyword_match",
+                f"Keyword '{matched_keyword}' matched in post by {author} in group '{subject_group}' — {url}",
+                subject_prefix=subject_group,
+                screenshot_base64=screenshot_b64,
+                post_url=url,
+                author=author,
+                keyword=matched_keyword,
+                post_text=body,
+                match_rationale=match_rationale,
+                images_base64=alert_images_b64,
+            )
+            cur.execute("UPDATE posts SET alert_sent = 1 WHERE id = ?", (row_id,))
+            dispatched += 1
+        except Exception as e:
+            log(f"[alert] Failed to dispatch pending alert for post id={row_id}: {e}")
+
+    if dispatched:
+        conn.commit()
+        log(f"[alert] Dispatched {dispatched} pending alert(s)")
+    return dispatched
