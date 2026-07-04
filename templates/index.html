@@ -6,6 +6,7 @@
     <title>FB Watcher</title>
     <link rel="icon" type="image/png" href="/static/logo.png"/>
     <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
     <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet"/>
     <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=swap" rel="stylesheet"/>
     <script id="tailwind-config">
@@ -131,6 +132,10 @@
         <button id="side_tab_groups" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('groups')">
             <span class="material-symbols-outlined text-[20px]">groups</span>
             <span class="text-label-md font-label-md">Groups &amp; Keywords</span>
+        </button>
+        <button id="side_tab_stats" class="hidden md:flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('stats')">
+            <span class="material-symbols-outlined text-[20px]">show_chart</span>
+            <span class="text-label-md font-label-md">Activity</span>
         </button>
         <button id="side_tab_logs" class="flex items-center gap-3 px-4 py-3 text-on-surface-variant hover:bg-surface-variant hover:text-on-surface transition-colors duration-200 ease-in-out rounded w-full text-left cursor-pointer" onclick="switchTab('logs')">
             <span class="material-symbols-outlined text-[20px]">terminal</span>
@@ -310,6 +315,25 @@
                             <!-- Groups list renders here -->
                         </div>
                     </section>
+                </div>
+            </div>
+
+            <!-- ══════════════════════════════════════════════════════════════ -->
+            <!-- ACTIVITY PANEL (Desktop)                                      -->
+            <!-- ══════════════════════════════════════════════════════════════ -->
+            <div id="stats_panel" class="view-panel hidden space-y-stack-md">
+                <div class="flex items-center justify-between mb-2">
+                    <div>
+                        <h3 class="text-headline-sm font-headline-sm font-semibold text-on-surface">Activity (Last 7 Days)</h3>
+                        <p class="text-body-md text-on-surface-variant/80 mt-1">Hourly new posts discovered vs keyword hits, per watched group.</p>
+                    </div>
+                    <button onclick="loadActivityStats()" class="flex items-center gap-1.5 px-3 py-1.5 text-on-surface-variant hover:text-on-surface border border-outline hover:bg-surface-variant rounded text-label-md font-label-md transition-colors cursor-pointer">
+                        <span class="material-symbols-outlined text-[15px]">refresh</span>
+                        Refresh
+                    </button>
+                </div>
+                <div id="stats_charts_container" class="space-y-stack-md">
+                    <div class="py-12 text-center text-on-surface-variant">Loading activity charts...</div>
                 </div>
             </div>
 
@@ -735,8 +759,9 @@
     // ─────────────────────────────────────────────────────────────────────────
     // TAB NAVIGATION
     // ─────────────────────────────────────────────────────────────────────────
-    const TAB_TITLES = { matches:'Matches', groups:'Groups & Keywords', logs:'Diagnostics', settings:'Email Settings' };
-    const ALL_TABS   = ['matches','groups','logs','settings'];
+    const TAB_TITLES = { matches:'Matches', groups:'Groups & Keywords', stats:'Activity', logs:'Diagnostics', settings:'Email Settings' };
+    const ALL_TABS   = ['matches','groups','stats','logs','settings'];
+    const activityCharts = {};
 
     function switchTab(tabId) {
         document.querySelectorAll('.view-panel').forEach(p => p.classList.add('hidden'));
@@ -744,7 +769,7 @@
 
         const wrapper = document.getElementById('main_content_wrapper');
         if (wrapper) {
-            if (tabId === 'logs') {
+            if (tabId === 'logs' || tabId === 'stats') {
                 wrapper.classList.remove('max-w-3xl');
                 wrapper.classList.add('max-w-6xl');
             } else {
@@ -776,6 +801,7 @@
 
         if      (tabId === 'matches')  loadMatches();
         else if (tabId === 'groups')   { loadGroups(); loadGlobalKeywords(); }
+        else if (tabId === 'stats')    loadActivityStats();
         else if (tabId === 'logs')   {
             loadStatus();
             loadLoginBundles();
@@ -1678,6 +1704,133 @@
         } catch (err) {
             statusDiv.textContent = 'Network error.';
             statusDiv.className = 'mt-4 text-center text-body-md font-semibold min-h-[24px] text-error';
+        }
+    }
+
+    function formatActivityBucketLabel(isoString) {
+        const d = new Date(isoString);
+        if (Number.isNaN(d.getTime())) return isoString;
+        return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric' });
+    }
+
+    async function loadActivityStats() {
+        const container = document.getElementById('stats_charts_container');
+        if (!container) return;
+
+        container.innerHTML = '<div class="py-12 text-center text-on-surface-variant">Loading activity charts...</div>';
+
+        try {
+            const res = await fetch('/api/stats/timeseries?days=7');
+            if (res.status === 401) { window.location.href = '/login'; return; }
+            if (!res.ok) throw new Error('Failed to load activity stats');
+
+            const data = await res.json();
+            const groups = data.groups || [];
+
+            if (!groups.length) {
+                container.innerHTML = `
+                    <div class="py-16 text-center text-on-surface-variant flex flex-col items-center gap-3">
+                        <span class="material-symbols-outlined text-5xl opacity-40">show_chart</span>
+                        <p class="text-body-lg">No watched groups yet.</p>
+                        <p class="text-sm opacity-60">Add a group in the Groups tab to start tracking activity.</p>
+                    </div>`;
+                return;
+            }
+
+            container.innerHTML = '';
+            groups.forEach(group => {
+                const totalNew = (group.new_counts || []).reduce((a, b) => a + b, 0);
+                const totalHits = (group.hit_counts || []).reduce((a, b) => a + b, 0);
+                const slug = btoa(unescape(encodeURIComponent(group.group_url || group.group_name))).replace(/[^a-zA-Z0-9]/g, '');
+                const canvasId = `activity_chart_${slug}`;
+
+                const card = document.createElement('div');
+                card.className = 'rounded-xl border border-outline bg-surface-container p-5 space-y-4';
+                card.innerHTML = `
+                    <div class="flex flex-wrap items-start justify-between gap-3">
+                        <div>
+                            <h4 class="text-headline-sm font-headline-sm font-semibold text-on-surface">${escapeHtml(group.group_name)}</h4>
+                            <p class="text-body-sm text-on-surface-variant mt-1 break-all">${escapeHtml(group.group_url)}</p>
+                        </div>
+                        <div class="flex gap-4 text-label-md font-label-md">
+                            <span class="text-on-surface-variant">New: <strong class="text-on-surface">${totalNew}</strong></span>
+                            <span class="text-on-surface-variant">Hits: <strong class="text-primary">${totalHits}</strong></span>
+                        </div>
+                    </div>
+                    <div class="relative h-64 md:h-72">
+                        <canvas id="${canvasId}"></canvas>
+                    </div>`;
+                container.appendChild(card);
+
+                const labels = (group.buckets || []).map(formatActivityBucketLabel);
+                const canvas = document.getElementById(canvasId);
+                if (!canvas || typeof Chart === 'undefined') return;
+
+                const chartKey = group.group_url || group.group_name;
+                if (activityCharts[chartKey]) {
+                    activityCharts[chartKey].destroy();
+                }
+
+                activityCharts[chartKey] = new Chart(canvas, {
+                    type: 'line',
+                    data: {
+                        labels,
+                        datasets: [
+                            {
+                                label: 'New posts',
+                                data: group.new_counts || [],
+                                borderColor: '#94a3b8',
+                                backgroundColor: 'rgba(148, 163, 184, 0.15)',
+                                tension: 0.25,
+                                fill: true,
+                                pointRadius: 0,
+                                pointHoverRadius: 3,
+                            },
+                            {
+                                label: 'Hits',
+                                data: group.hit_counts || [],
+                                borderColor: '#d2bbff',
+                                backgroundColor: 'rgba(210, 187, 255, 0.12)',
+                                tension: 0.25,
+                                fill: true,
+                                pointRadius: 0,
+                                pointHoverRadius: 3,
+                            },
+                        ],
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        interaction: { mode: 'index', intersect: false },
+                        plugins: {
+                            legend: {
+                                labels: { color: '#ccc3d8', boxWidth: 12 },
+                            },
+                        },
+                        scales: {
+                            x: {
+                                ticks: {
+                                    color: '#ccc3d8',
+                                    maxTicksLimit: 8,
+                                    maxRotation: 0,
+                                },
+                                grid: { color: 'rgba(39, 39, 42, 0.5)' },
+                            },
+                            y: {
+                                beginAtZero: true,
+                                ticks: {
+                                    color: '#ccc3d8',
+                                    precision: 0,
+                                },
+                                grid: { color: 'rgba(39, 39, 42, 0.5)' },
+                            },
+                        },
+                    },
+                });
+            });
+        } catch (e) {
+            console.error('Error loading activity stats:', e);
+            container.innerHTML = '<div class="py-12 text-center text-error">Failed to load activity charts.</div>';
         }
     }
 

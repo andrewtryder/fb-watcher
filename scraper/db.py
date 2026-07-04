@@ -258,6 +258,7 @@ def init_db():
         """
     )
     cur.execute("CREATE INDEX IF NOT EXISTS idx_seen_posts_fb_post_id ON seen_posts(fb_post_id, group_url)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_seen_posts_group_seen ON seen_posts(group_url, seen_at)")
     conn.commit()
 
     # Post processing decisions log schema
@@ -452,6 +453,105 @@ def get_parse_stats(conn) -> dict:
             "last_12h": 0,
             "last_1h": 0,
         }
+
+
+def _parse_iso_timestamp(ts: str) -> dt.datetime | None:
+    if not ts:
+        return None
+    try:
+        normalized = ts.replace("Z", "+00:00")
+        parsed = dt.datetime.fromisoformat(normalized)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.UTC)
+        return parsed.astimezone(dt.UTC)
+    except (ValueError, TypeError):
+        return None
+
+
+def _hour_bucket_key(ts: dt.datetime) -> str:
+    floored = ts.astimezone(dt.UTC).replace(minute=0, second=0, microsecond=0)
+    return floored.isoformat()
+
+
+def get_activity_timeseries(conn, days: int = 7) -> list[dict]:
+    """Return hourly new-post and hit counts per group for the last `days` days (UTC)."""
+    if days <= 0:
+        days = 7
+
+    now = dt.datetime.now(dt.UTC).replace(minute=0, second=0, microsecond=0)
+    num_buckets = days * 24
+    bucket_starts = [
+        now - dt.timedelta(hours=(num_buckets - 1 - i))
+        for i in range(num_buckets)
+    ]
+    bucket_keys = [b.isoformat() for b in bucket_starts]
+    bucket_index = {key: idx for idx, key in enumerate(bucket_keys)}
+    window_start = bucket_starts[0].isoformat()
+
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT name, url FROM groups ORDER BY name")
+        group_rows = cur.fetchall()
+    except sqlite3.Error as e:
+        log(f"[db] Error loading groups for activity timeseries: {e}")
+        return []
+
+    results: list[dict] = []
+    for name, group_url in group_rows:
+        new_counts = [0] * num_buckets
+        hit_counts = [0] * num_buckets
+
+        try:
+            cur.execute(
+                """
+                SELECT created_at, matched_keyword
+                FROM posts
+                WHERE group_url = ? AND created_at >= ?
+                """,
+                (group_url, window_start),
+            )
+            for created_at, matched_keyword in cur.fetchall():
+                parsed = _parse_iso_timestamp(created_at)
+                if not parsed:
+                    continue
+                idx = bucket_index.get(_hour_bucket_key(parsed))
+                if idx is None:
+                    continue
+                new_counts[idx] += 1
+                if matched_keyword:
+                    hit_counts[idx] += 1
+
+            cur.execute(
+                """
+                SELECT seen_at
+                FROM seen_posts
+                WHERE group_url = ? AND seen_at >= ?
+                """,
+                (group_url, window_start),
+            )
+            for (seen_at,) in cur.fetchall():
+                parsed = _parse_iso_timestamp(seen_at)
+                if not parsed:
+                    continue
+                idx = bucket_index.get(_hour_bucket_key(parsed))
+                if idx is None:
+                    continue
+                new_counts[idx] += 1
+        except sqlite3.Error as e:
+            log(f"[db] Error building activity timeseries for {group_url}: {e}")
+
+        results.append(
+            {
+                "group_name": name,
+                "group_url": group_url,
+                "buckets": bucket_keys,
+                "new_counts": new_counts,
+                "hit_counts": hit_counts,
+            }
+        )
+
+    return results
+
 
 def _unmatched_seen_cutoff_iso(unmatched_recheck_hours: int = 48) -> str | None:
     if unmatched_recheck_hours <= 0:

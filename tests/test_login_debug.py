@@ -346,3 +346,60 @@ def test_debug_bundle_manifest_route_returns_json(temp_db):
 
     
     app.dependency_overrides.clear()
+
+
+def test_repair_session_checkpoint_saves_db_bundle_and_alert_screenshot(temp_db, tmp_path, monkeypatch):
+    """Checkpoint detection should persist a login_debug_bundles row and attach a screenshot to alerts."""
+    from scraper.scrape_phases import build_scrape_context, repair_session_if_needed
+
+    monkeypatch.setattr("scraper.login_debug.get_login_debug_dir", lambda: str(tmp_path))
+
+    cur = temp_db.cursor()
+    group_url = "https://m.facebook.com/groups/123456789"
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", group_url, dt.datetime.now(dt.UTC).isoformat()),
+    )
+    temp_db.commit()
+
+    driver = MagicMock()
+    driver.get_screenshot_as_base64.return_value = "fakeScreenshotBase64"
+    driver.current_url = "https://m.facebook.com/checkpoint/"
+    driver.page_source = "<html><body>verification code</body></html>"
+    driver.title = "Checkpoint"
+    driver.find_element.return_value = MagicMock(text="verification code")
+    driver.find_elements.return_value = []
+    driver.get_cookies.return_value = []
+    driver.save_screenshot = MagicMock()
+
+    ctx = build_scrape_context(temp_db, group_id=1, group_name="Test Group", group_url=group_url)
+
+    alert_calls = []
+
+    def capture_alert(conn, alert_type, message, **kwargs):
+        alert_calls.append({"alert_type": alert_type, "kwargs": kwargs})
+
+    with patch("scraper.scrape_phases.scr.ensure_on_group_feed"), \
+         patch("scraper.scrape_phases.scr.check_session_status", return_value=(False, "checkpoint URL")), \
+         patch("scraper.scrape_phases.scr.dismiss_continue_as_dialog", return_value=False), \
+         patch("scraper.scrape_phases.scr.COOKIES_JSON_PATH", "/nonexistent/cookies.json"), \
+         patch("scraper.scrape_phases.scr.detect_risk_checkpoint", return_value="SMS_CHECKPOINT: checkpoint URL"), \
+         patch("scraper.scrape_phases.capture_scrape_debug_bundle"), \
+         patch("scraper.scrape_phases.scr.send_alert", side_effect=capture_alert):
+        result = repair_session_if_needed(driver, temp_db, ctx)
+
+    assert result is False
+    assert len(alert_calls) == 1
+    assert alert_calls[0]["alert_type"] == "login_checkpoint"
+    assert alert_calls[0]["kwargs"].get("screenshot_base64") == "fakeScreenshotBase64"
+
+    cur.execute(
+        "SELECT status, trigger, zip_blob, zip_size_bytes FROM login_debug_bundles WHERE trigger = ?",
+        ("checkpoint_detected",),
+    )
+    row = cur.fetchone()
+    assert row is not None
+    assert row[0] == "checkpoint"
+    assert row[1] == "checkpoint_detected"
+    assert row[2] is not None and len(row[2]) > 0
+    assert row[3] > 0
