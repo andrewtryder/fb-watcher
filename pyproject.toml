@@ -42,6 +42,21 @@ filterwarnings = [
 [tool.ruff]
 line-length = 120
 target-version = "py312"
+exclude = [
+    ".venv",
+    "scratch",
+    "data",
+    "chrome-profile",
+    "selenium-profile",
+    "fb_watcher.egg-info",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"main.py" = ["E402", "F401"]
+"scraper/scraper.py" = ["F403", "F401"]
+"scraper/config.py" = ["E402"]
+"tests/test_health.py" = ["E402"]
+"tests/test_main.py" = ["E402"]
 
 [tool.setuptools]
 packages = ["app", "scraper"]

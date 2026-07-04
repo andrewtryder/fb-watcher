@@ -9,7 +9,6 @@ These tests verify:
 - Preferred media images appear first
 - Candidate permalink is extracted (Part L)
 """
-import pytest
 from scraper.facebook_parser import (
     _extract_post_from_html_snapshot,
     _score_body_text_candidate,

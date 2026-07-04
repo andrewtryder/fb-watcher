@@ -1,4 +1,3 @@
-import pytest
 from unittest.mock import MagicMock, patch
 from scraper.scraper import find_matching_keyword, extract_post_id, scrape_once
 
@@ -433,7 +432,7 @@ def test_vision_usage_monthly_reset(tmp_path):
 
 
 def test_capture_element_screenshot_base64_resize():
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
     from scraper.scraper import capture_element_screenshot_base64
     from PIL import Image
     import io
@@ -749,7 +748,7 @@ def test_record_seen_post_dedup(tmp_path):
 @patch("scraper.scraper.extract_post_from_container")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 def test_funnel_cached_images_skip_copy_link(
     mock_send_alert,
     mock_dump_dom,
@@ -762,7 +761,6 @@ def test_funnel_cached_images_skip_copy_link(
     mock_ensure_feed,
     tmp_path,
 ):
-    import sqlite3
     from scraper import scraper as scr
 
     scr.DB_PATH = str(tmp_path / "funnel_cache.db")
@@ -824,7 +822,7 @@ def test_funnel_cached_images_skip_copy_link(
 @patch("scraper.scraper.extract_post_from_container")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 def test_in_cycle_fb_post_id_dedup(
     mock_send_alert,
     mock_dump_dom,
@@ -837,7 +835,6 @@ def test_in_cycle_fb_post_id_dedup(
     mock_ensure_feed,
     tmp_path,
 ):
-    import sqlite3
     from scraper import scraper as scr
 
     scr.DB_PATH = str(tmp_path / "funnel_dedup.db")
@@ -934,7 +931,7 @@ def test_expired_seen_signatures_eligible_for_recheck(tmp_path):
 @patch("scraper.scraper.extract_post_from_container")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 @patch("scraper.scraper.capture_element_screenshot_base64")
 def test_recheck_after_ttl_matches_new_keyword(
     mock_capture,
@@ -1012,7 +1009,7 @@ def test_recheck_after_ttl_matches_new_keyword(
 @patch("scraper.scraper.extract_post_from_container")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 @patch("scraper.scraper.analyze_post_images_with_vision")
 def test_vision_on_text_miss_disabled_skips_vision(
     mock_analyze_vision,
@@ -1081,7 +1078,7 @@ def test_vision_on_text_miss_disabled_skips_vision(
 @patch("scraper.scraper.extract_post_from_container")
 @patch("scraper.scraper.click_into_post")
 @patch("scraper.scraper.dump_dom_via_js")
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 @patch("scraper.scraper.analyze_post_images_with_vision")
 def test_funnel_still_skips_vision_when_cache_has_no_match(
     mock_analyze_vision,
@@ -1226,7 +1223,7 @@ def test_expired_seen_excludes_already_matched_posts(tmp_path):
     conn.close()
 
 
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 def test_save_posts_no_duplicate_alert_for_signature_alias(mock_send_alert, tmp_path):
     from scraper.scraper import save_posts
     import scraper.scraper as scr
@@ -1281,7 +1278,7 @@ def test_save_posts_no_duplicate_alert_for_signature_alias(mock_send_alert, tmp_
     conn.close()
 
 
-@patch("scraper.notifications.send_alert")
+@patch("scraper.jobs.send_alert")
 def test_save_posts_records_seen_post_on_match(mock_send_alert, tmp_path):
     from scraper.scraper import save_posts
     import scraper.scraper as scr

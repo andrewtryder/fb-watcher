@@ -16,14 +16,9 @@ from selenium.common.exceptions import StaleElementReferenceException
 from scraper.db import (
     init_db,
     prune_old_posts,
-    get_parse_stats,
-    get_image_stats,
-    get_vision_usage_stats,
-    get_setting,
     set_setting,
     increment_parsed_posts_total,
     record_seen_post,
-    all_images_cached_with_no_match,
     load_db_keywords,
     get_exclude_keywords,
     get_required_keywords,
@@ -32,32 +27,16 @@ from scraper.settings import RuntimeSettings
 from scraper.browser import (
     ensure_driver,
     cleanup_temp_files,
-    check_session_status,
-    dismiss_continue_as_dialog,
-    reinject_cookies_and_refresh,
-    detect_risk_checkpoint,
-    attempt_auto_login,
-    ensure_on_group_feed,
-    scroll_feed,
-    scroll_feed_adaptive,
     dump_screenshot_for_debug,
     dump_dom_via_js,
-    capture_login_debug,
 )
 from scraper.facebook_parser import (
     verify_matched_links_validity,
-    install_copy_link_hook,
-    collect_post_containers,
-    expand_post_text,
-    extract_post_from_container,
-    make_post_signature,
     find_matching_keyword,
     check_keyword_filters,
-    click_into_post,
     canonicalize_url,
     expand_signature_aliases,
 )
-from scraper.vision import analyze_post_images_with_vision
 from scraper.notifications import send_alert
 from scraper.freecycle import classify_freecycle_post
 
@@ -80,7 +59,6 @@ def capture_scrape_debug_bundle(
     Does NOT include any passwords, cookies, or API keys in metadata.
     """
     try:
-        import hashlib
         base_dir = os.environ.get("SCRAPE_DEBUG_DIR", "data/debug/scrape")
         ts = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S")
         slug = re.sub(r"[^a-zA-Z0-9_-]", "_", group_name)[:30]
@@ -200,9 +178,6 @@ def capture_element_screenshot_base64(driver, element) -> str | None:
     return None
 
 def save_posts(conn, posts, db_keywords, group_name: str) -> int:
-    from scraper.facebook_parser import canonicalize_url, expand_signature_aliases, find_matching_keyword
-    from scraper.db import increment_parsed_posts_total, record_seen_post, set_setting
-    from scraper.notifications import send_alert
     if not posts:
         log("[db] No posts to save")
         return 0
@@ -396,8 +371,6 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
         settings = RuntimeSettings.load_from_db(conn)
 
     scr.ensure_on_group_feed(driver, group_url)
-    scr.dump_screenshot_for_debug(driver)
-    scr.dump_dom_via_js(driver)
 
     is_ok, reason = scr.check_session_status(driver)
     health_state.update(facebook_session_last_checked_at=dt.datetime.now(dt.UTC).isoformat())
@@ -441,6 +414,10 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                 session_breaker.record_failure(checkpoint)
                 log(f"[session] Stopping scrape cycle — {checkpoint}")
                 scr.capture_login_debug(driver, "checkpoint_detected")
+                capture_scrape_debug_bundle(
+                    driver, group_name, group_url, reason="login_checkpoint",
+                    context={"checkpoint": checkpoint, "session_reason": reason}
+                )
                 scr.send_alert(conn, "login_checkpoint", checkpoint, subject_prefix=group_name)
                 return
 
@@ -461,17 +438,29 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                         health_state.update(facebook_session_status=reason2)
                         session_breaker.record_failure(reason2)
                         log(f"[session] Still not OK after re-login: {reason2}")
+                        capture_scrape_debug_bundle(
+                            driver, group_name, group_url, reason="post_relogin_still_failed",
+                            context={"session_reason": reason2}
+                        )
                         return
                 else:
                     scr.SESSION_STATUS = reason
                     health_state.update(facebook_session_status=reason)
                     session_breaker.record_failure(reason)
+                    capture_scrape_debug_bundle(
+                        driver, group_name, group_url, reason="relogin_failed",
+                        context={"session_reason": reason}
+                    )
                     return
             else:
                 scr.SESSION_STATUS = reason
                 health_state.update(facebook_session_status=reason)
                 session_breaker.record_failure(reason)
                 log("[session] No FB_EMAIL/FB_PASSWORD configured. Cannot auto re-login.")
+                capture_scrape_debug_bundle(
+                    driver, group_name, group_url, reason="logged_out_no_credentials",
+                    context={"session_reason": reason}
+                )
                 scr.send_alert(conn, "session_issue", reason, subject_prefix=group_name)
                 return
     else:
@@ -576,7 +565,7 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
                             cycle_metrics["refresh_failed"] += 1
                             log(f"[scrape] Could not refresh container #{idx} after see-more click.")
                     except StaleElementReferenceException:
-                        log(f"[scrape] Refreshed container check hit stale element; skipping candidate.")
+                        log("[scrape] Refreshed container check hit stale element; skipping candidate.")
                         cycle_metrics["extract_stale_skips"] += 1
                         continue
                     except Exception as e:
@@ -989,9 +978,6 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
     inserted = scr.save_posts(conn, posts_to_save, db_keywords, group_name)
     log(f"[scrape] Inserted {inserted} new posts into DB for group {group_url}")
 
-    scr.dump_dom_via_js(driver)
-    scr.dump_screenshot_for_debug(driver)
-
 
 def main_loop():
     conn = init_db()
@@ -1034,7 +1020,6 @@ def main_loop():
         import uuid
         cycle_run_id = f"run_{dt.datetime.now(dt.UTC).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
 
-        cycle_failed = False
         try:
             # 4. Load groups/keywords
             cur = conn.cursor()
@@ -1120,7 +1105,6 @@ def main_loop():
             set_setting(conn, "last_successful_cycle_at", now_iso)
 
         except Exception as e:
-            cycle_failed = True
             log(f"[main] Error during cycle: {e}")
             health_state.increment_failure("consecutive_cycle_failures")
             health_state.update(

@@ -14,7 +14,7 @@ os.environ["WEB_PASSWORD"] = "testpassword"
 os.environ["TARGET_URLS"] = ""
 os.environ["TARGET_URL"] = ""
 
-from main import app, get_db, canonicalize_group_url
+from main import app, canonicalize_group_url
 
 @pytest.fixture(scope="module")
 def client():

@@ -1,5 +1,4 @@
 # app/db.py
-import os
 import sqlite3
 import scraper.scraper as scr
 

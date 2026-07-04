@@ -1,6 +1,5 @@
 # app/health.py
 import sqlite3
-import datetime as dt
 from fastapi import APIRouter, Depends, HTTPException
 
 from app.auth import verify_api_auth

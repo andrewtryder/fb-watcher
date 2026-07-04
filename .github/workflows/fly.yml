@@ -1,12 +1,38 @@
-name: Fly Deploy
+name: CI
 on:
   push:
     branches:
       - main
+  pull_request:
 
 jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Run tests
+        run: PYTHONPATH=. pytest tests/
+        env:
+          FB_WATCHER_TESTING: "1"
+
   deploy:
     name: Deploy App
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
     concurrency: deploy-group
     steps:

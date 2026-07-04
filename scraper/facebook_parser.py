@@ -15,7 +15,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
 from scraper.logging import log
-from scraper.browser import UI_NOISE_TOKENS, dump_screenshot_for_debug, dump_dom_via_js
+from scraper.browser import UI_NOISE_TOKENS
 
 POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|/share/[a-z]/|story_fbid=)([a-zA-Z0-9_-]+)")
 

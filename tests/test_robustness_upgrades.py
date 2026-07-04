@@ -1,5 +1,4 @@
 # tests/test_robustness_upgrades.py
-import pytest
 from unittest.mock import MagicMock, patch
 from selenium.common.exceptions import StaleElementReferenceException
 
