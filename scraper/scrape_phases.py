@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 from selenium.common.exceptions import StaleElementReferenceException
 
 import scraper.scraper as scr
+from scraper.config import get_settings
 from scraper.logging import log, log_event
 from scraper.state import health_state
 from scraper.resilience import session_breaker
@@ -22,6 +23,7 @@ from scraper.settings import RuntimeSettings
 from scraper.db import get_exclude_keywords, get_required_keywords
 from scraper.facebook_parser import check_keyword_filters
 from scraper.freecycle import classify_freecycle_post
+from scraper.scrape_types import ScrapedCandidate, ScrapedMatch, TextMatchResult
 
 
 def capture_scrape_debug_bundle(
@@ -163,7 +165,7 @@ def repair_session_if_needed(driver, conn, ctx: ScrapeContext) -> bool:
             else:
                 log(f"[session] Still not OK after dismissing dialog: {reason}. Will attempt full re-login.")
 
-        cookies_json_path = scr.COOKIES_JSON_PATH
+        cookies_json_path = get_settings().COOKIES_JSON_PATH
         if not is_ok and os.path.exists(cookies_json_path):
             log("[session] Attempting cookie re-injection before password login...")
             if scr.reinject_cookies_and_refresh(driver, group_url):
@@ -227,23 +229,27 @@ def repair_session_if_needed(driver, conn, ctx: ScrapeContext) -> bool:
                 )
                 return False
 
-            email = scr.FB_EMAIL
-            password = scr.FB_PASSWORD
+            settings = get_settings()
+            email = settings.FB_EMAIL
+            password = settings.FB_PASSWORD
             if email and password:
                 log("[session] Attempting full credential re-login...")
                 success = scr.attempt_auto_login(driver, conn, target_url=group_url)
                 if success:
-                    runtime_state.set_session_status("OK")
-                    health_state.update(facebook_session_status="OK")
-                    health_state.reset_failure("consecutive_facebook_session_failures")
-                    session_breaker.record_success()
                     scr.ensure_on_group_feed(driver, group_url)
                     is_ok2, reason2 = scr.check_session_status(driver)
-                    if not is_ok2:
-                        runtime_state.set_session_status(reason2)
-                        health_state.update(facebook_session_status=reason2)
-                        session_breaker.record_failure(reason2)
-                        log(f"[session] Still not OK after re-login: {reason2}")
+                    if is_ok2:
+                        runtime_state.set_session_status("OK")
+                        health_state.update(facebook_session_status="OK")
+                        health_state.reset_failure("consecutive_facebook_session_failures")
+                        session_breaker.record_success()
+                        log("[session] Session restored after credential re-login.")
+                        return True
+
+                    runtime_state.set_session_status(reason2)
+                    health_state.update(facebook_session_status=reason2)
+                    session_breaker.record_failure(reason2)
+                    log(f"[session] Still not OK after re-login: {reason2}")
                     capture_scrape_debug_bundle(
                         driver, group_name, group_url, reason="post_relogin_still_failed",
                         context={"session_reason": reason2}
@@ -336,9 +342,184 @@ def load_funnel_state(conn, ctx: ScrapeContext) -> FunnelState:
     )
 
 
+def extract_candidate(driver, container, idx: int, cycle_metrics: dict) -> ScrapedCandidate | None:
+    """Compute a container's identity, expand any "See more" text, refresh
+    the container if the DOM changed, and extract its post details.
+
+    Returns `None` (after incrementing the relevant `cycle_metrics` counter)
+    when the candidate should be silently skipped this round. Any other
+    exception -- notably a malformed extraction result that fails to
+    unpack -- is intentionally left to propagate to the caller, so it gets
+    attributed to *this* candidate's iteration rather than being swallowed
+    here (see the stale-locals regression test for `run_match_funnel`).
+    """
+    try:
+        identity = scr.make_container_identity(container)
+    except StaleElementReferenceException:
+        log(f"[scrape] Candidate #{idx} went stale before see-more check; skipping.")
+        cycle_metrics["extract_stale_skips"] += 1
+        return None
+    except Exception as e:
+        log(f"[scrape] Error computing identity for candidate #{idx}: {e}")
+        identity = {}
+
+    clicks = 0
+    try:
+        clicks = scr.expand_post_text(driver, container)
+        cycle_metrics["expand_clicks"] += clicks
+    except StaleElementReferenceException:
+        log(f"[scrape] Stale element during expand_post_text for candidate #{idx}; proceeding with refresh attempt")
+    except Exception as e:
+        log(f"[scrape] Error expanding See more: {e}")
+
+    refreshed_container = container
+    if clicks > 0:
+        log(f"[scrape] Refreshed DOM due to {clicks} see-more clicks. Re-finding container...")
+        try:
+            refreshed = scr.refresh_container_after_dom_change(driver, container, identity)
+            if refreshed:
+                refreshed_container = refreshed
+                cycle_metrics["refresh_success"] += 1
+            else:
+                cycle_metrics["refresh_failed"] += 1
+                log(f"[scrape] Could not refresh container #{idx} after see-more click.")
+        except StaleElementReferenceException:
+            log("[scrape] Refreshed container check hit stale element; skipping candidate.")
+            cycle_metrics["extract_stale_skips"] += 1
+            return None
+        except Exception as e:
+            log(f"[scrape] Error during container refresh: {e}")
+
+    try:
+        extracted = scr.extract_post_from_container(refreshed_container)
+    except StaleElementReferenceException:
+        log(f"[scrape] Refreshed container #{idx} went stale during extraction; skipping.")
+        cycle_metrics["extract_stale_skips"] += 1
+        return None
+    except Exception as e:
+        log(f"[scrape] Error extracting post from container #{idx}: {e}")
+        extracted = None
+
+    if extracted is None:
+        # Categorize invalid body vs no content
+        try:
+            html = refreshed_container.get_attribute("outerHTML")
+            if html:
+                soup = BeautifulSoup(html, "html.parser")
+                raw_text = soup.get_text().strip()
+                if not raw_text or len(raw_text) < 15:
+                    cycle_metrics["extract_no_content_skips"] += 1
+                    log(f"[scrape] Skip candidate #{idx}: no content")
+                else:
+                    cycle_metrics["extract_invalid_body_skips"] += 1
+                    log(f"[scrape] Skip candidate #{idx}: invalid body text (timestamp or UI noise)")
+            else:
+                cycle_metrics["extract_no_content_skips"] += 1
+        except Exception:
+            cycle_metrics["extract_no_content_skips"] += 1
+        return None
+
+    cycle_metrics["extract_success"] += 1
+
+    if len(extracted) == 7:
+        author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card, candidate_url = extracted
+    else:
+        author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card = extracted
+        candidate_url = None
+
+    return ScrapedCandidate(
+        author=author,
+        fb_post_time=fb_post_time,
+        body=body,
+        image_urls=image_urls,
+        fb_post_id=fb_post_id_from_card,
+        element=refreshed_container,
+        candidate_url=candidate_url,
+    )
+
+
+def is_duplicate_fb_post_id(fb_post_id_from_card: str | None, state: FunnelState) -> bool:
+    """True if this candidate's fb_post_id is already known, either from a
+    previous run (DB) or earlier this cycle."""
+    return bool(fb_post_id_from_card) and (
+        fb_post_id_from_card in state.existing_fb_post_ids
+        or fb_post_id_from_card in state.seen_fb_post_ids_this_cycle
+    )
+
+
+def check_duplicate_signature(
+    preliminary_sig: str | None,
+    state: FunnelState,
+    cycle_metrics: dict,
+) -> str | None:
+    """Return a skip reason if this candidate's signature is already known
+    (by prior DB row or earlier this cycle), or `None` if it's new."""
+    if preliminary_sig and preliminary_sig in state.existing_signatures:
+        cycle_metrics["skipped_seen"] += 1
+        log("[scrape]   SKIP: preliminary signature already in DB")
+        return "Duplicate Signature"
+
+    if preliminary_sig and preliminary_sig in state.seen_signatures_this_cycle:
+        log("[scrape]   SKIP: preliminary signature already seen in this cycle")
+        return "Duplicate in cycle"
+
+    return None
+
+
+def evaluate_text_match(
+    body: str | None,
+    db_keywords: list,
+    exclude_keywords: list,
+    required_keywords: list,
+) -> TextMatchResult:
+    """Run keyword filtering and freecycle classification against a
+    candidate's post body."""
+    matched_keyword, skip_reason = check_keyword_filters(
+        body, db_keywords,
+        exclude_keywords=exclude_keywords,
+        required_keywords=required_keywords,
+    )
+    freecycle = None
+    freecycle_error = None
+    if body:
+        try:
+            freecycle = classify_freecycle_post(body)
+        except Exception as fc_err:
+            freecycle_error = fc_err
+    return TextMatchResult(
+        matched_keyword=matched_keyword,
+        skip_reason=skip_reason,
+        freecycle=freecycle,
+        freecycle_error=freecycle_error,
+    )
+
+
+def _log_decision(
+    conn,
+    run_id: str,
+    group_url: str,
+    author, fb_post_time, body, image_urls, fb_post_id, signature,
+    matched: bool,
+    matched_keyword: str | None,
+    skip_reason: str | None,
+    process_steps: list,
+    vision_run: bool = False,
+    vision_results: str | None = None,
+) -> None:
+    """Thin wrapper around `insert_post_processing_log` that joins
+    `process_steps` for callers, avoiding a repeated local import + join at
+    every decision point in `run_match_funnel`."""
+    from scraper.db import insert_post_processing_log
+    insert_post_processing_log(
+        conn, run_id, group_url, author, fb_post_time, body, image_urls,
+        fb_post_id, signature, matched, matched_keyword, skip_reason,
+        "\n".join(process_steps),
+        vision_run=vision_run, vision_results=vision_results,
+    )
+
+
 def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> list:
     group_url = ctx.group_url
-    group_name = ctx.group_name
     settings = ctx.settings
     run_id = ctx.run_id
     cycle_metrics = ctx.cycle_metrics
@@ -350,7 +531,15 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
     db_keywords = state.db_keywords
     exclude_keywords = state.exclude_keywords
     required_keywords = state.required_keywords
-    posts_to_save = []
+    posts_to_save: list[ScrapedMatch] = []
+
+    def _mark_seen(sig: str, post_id: str | None) -> None:
+        scr.record_seen_post(conn, sig, group_url, post_id)
+        seen_signatures_this_cycle.add(sig)
+        existing_signatures.add(sig)
+        if post_id:
+            seen_fb_post_ids_this_cycle.add(post_id)
+            existing_fb_post_ids.add(post_id)
 
     for _ in range(settings.max_new_posts_per_cycle):
         containers = scr.collect_post_containers(driver)
@@ -361,118 +550,42 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
         processed_this_round = False
 
         for idx, container in enumerate(containers):
+            # Reset per-candidate tracking variables at the top of every
+            # iteration so the exception handlers below never accidentally
+            # report a *previous* candidate's author/body/signature if the
+            # current candidate raises before reassigning them. Python's
+            # `for` loop does not give each iteration its own scope, so
+            # without this reset a stale value from candidate N-1 would
+            # still satisfy `'author' in locals()` while candidate N is
+            # being processed.
+            author = fb_post_time = body = image_urls = None
+            fb_post_id_from_card = preliminary_sig = None
+            process_steps = []
             try:
-                # 1. Compute identity before expansion
-                try:
-                    identity = scr.make_container_identity(container)
-                except StaleElementReferenceException:
-                    log(f"[scrape] Candidate #{idx} went stale before see-more check; skipping.")
-                    cycle_metrics["extract_stale_skips"] += 1
-                    continue
-                except Exception as e:
-                    log(f"[scrape] Error computing identity for candidate #{idx}: {e}")
-                    identity = {}
-
-                # 2. Expand post text
-                clicks = 0
-                try:
-                    clicks = scr.expand_post_text(driver, container)
-                    cycle_metrics["expand_clicks"] += clicks
-                except StaleElementReferenceException:
-                    log(f"[scrape] Stale element during expand_post_text for candidate #{idx}; proceeding with refresh attempt")
-                except Exception as e:
-                    log(f"[scrape] Error expanding See more: {e}")
-
-                # 3. Refresh container if clicks occurred
-                refreshed_container = container
-                if clicks > 0:
-                    log(f"[scrape] Refreshed DOM due to {clicks} see-more clicks. Re-finding container...")
-                    try:
-                        refreshed = scr.refresh_container_after_dom_change(driver, container, identity)
-                        if refreshed:
-                            refreshed_container = refreshed
-                            cycle_metrics["refresh_success"] += 1
-                        else:
-                            cycle_metrics["refresh_failed"] += 1
-                            log(f"[scrape] Could not refresh container #{idx} after see-more click.")
-                    except StaleElementReferenceException:
-                        log("[scrape] Refreshed container check hit stale element; skipping candidate.")
-                        cycle_metrics["extract_stale_skips"] += 1
-                        continue
-                    except Exception as e:
-                        log(f"[scrape] Error during container refresh: {e}")
-
-                # 4. Extract post details
-                try:
-                    extracted = scr.extract_post_from_container(refreshed_container)
-                except StaleElementReferenceException:
-                    log(f"[scrape] Refreshed container #{idx} went stale during extraction; skipping.")
-                    cycle_metrics["extract_stale_skips"] += 1
-                    continue
-                except Exception as e:
-                    log(f"[scrape] Error extracting post from container #{idx}: {e}")
-                    extracted = None
-
-                if extracted is None:
-                    # Categorize invalid body vs no content
-                    try:
-                        html = refreshed_container.get_attribute("outerHTML")
-                        if html:
-                            soup = BeautifulSoup(html, "html.parser")
-                            raw_text = soup.get_text().strip()
-                            if not raw_text or len(raw_text) < 15:
-                                cycle_metrics["extract_no_content_skips"] += 1
-                                log(f"[scrape] Skip candidate #{idx}: no content")
-                            else:
-                                cycle_metrics["extract_invalid_body_skips"] += 1
-                                log(f"[scrape] Skip candidate #{idx}: invalid body text (timestamp or UI noise)")
-                        else:
-                            cycle_metrics["extract_no_content_skips"] += 1
-                    except Exception:
-                        cycle_metrics["extract_no_content_skips"] += 1
+                candidate = extract_candidate(driver, container, idx, cycle_metrics)
+                if candidate is None:
                     continue
 
-                cycle_metrics["extract_success"] += 1
-
-                if len(extracted) == 7:
-                    author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card, candidate_url = extracted
-                else:
-                    author, fb_post_time, body, body_el, image_urls, fb_post_id_from_card = extracted
-                    candidate_url = None
+                author = candidate.author
+                fb_post_time = candidate.fb_post_time
+                body = candidate.body
+                image_urls = candidate.image_urls
+                fb_post_id_from_card = candidate.fb_post_id
+                candidate_url = candidate.candidate_url
+                refreshed_container = candidate.element
                 original_body = body
 
                 log(f"[scrape] Candidate #{idx}: author='{author}', time='{fb_post_time}', body='{body}'")
 
-                process_steps = []
                 process_steps.append("Extracted candidate post container.")
                 process_steps.append(f"Post details: author='{author}', post_time='{fb_post_time}', body_length={len(body) if body else 0}, image_count={len(image_urls)}")
 
-                post_matched = False
-                post_matched_keyword = None
-                post_skip_reason = None
-                post_vision_run = False
-                post_vision_results = None
-
-                def _mark_seen(sig: str, post_id: str | None) -> None:
-                    scr.record_seen_post(conn, sig, group_url, post_id)
-                    seen_signatures_this_cycle.add(sig)
-                    existing_signatures.add(sig)
-                    if post_id:
-                        seen_fb_post_ids_this_cycle.add(post_id)
-                        existing_fb_post_ids.add(post_id)
-
-                if fb_post_id_from_card and (
-                    fb_post_id_from_card in existing_fb_post_ids
-                    or fb_post_id_from_card in seen_fb_post_ids_this_cycle
-                ):
+                if is_duplicate_fb_post_id(fb_post_id_from_card, state):
                     log("[scrape]   SKIP: fb_post_id from card already known")
                     process_steps.append(f"SKIP: fb_post_id '{fb_post_id_from_card}' already exists in DB or seen this cycle.")
-                    post_skip_reason = "Duplicate Post ID"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, None, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps)
+                        fb_post_id_from_card, None, False, None, "Duplicate Post ID", process_steps,
                     )
                     continue
 
@@ -482,28 +595,12 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 log(f"[scrape]   Preliminary signature: '{preliminary_sig}'")
                 process_steps.append(f"Generated preliminary signature: '{preliminary_sig}'")
 
-                if preliminary_sig and preliminary_sig in existing_signatures:
-                    cycle_metrics["skipped_seen"] += 1
-                    log("[scrape]   SKIP: preliminary signature already in DB")
-                    process_steps.append("SKIP: preliminary signature already exists in DB.")
-                    post_skip_reason = "Duplicate Signature"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                dup_skip_reason = check_duplicate_signature(preliminary_sig, state, cycle_metrics)
+                if dup_skip_reason:
+                    process_steps.append(f"SKIP: preliminary signature check failed ({dup_skip_reason}).")
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps)
-                    )
-                    continue
-
-                if preliminary_sig and preliminary_sig in seen_signatures_this_cycle:
-                    log("[scrape]   SKIP: preliminary signature already seen in this cycle")
-                    process_steps.append("SKIP: preliminary signature already seen in this cycle.")
-                    post_skip_reason = "Duplicate in cycle"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
-                        conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps)
+                        fb_post_id_from_card, preliminary_sig, False, None, dup_skip_reason, process_steps,
                     )
                     continue
 
@@ -513,43 +610,32 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         f"{settings.unmatched_recheck_hours}h TTL, re-evaluating for keyword match")
                     process_steps.append(f"RECHECK: signature past {settings.unmatched_recheck_hours}h TTL, re-evaluating for keyword match")
 
-                matched_keyword, skip_reason = check_keyword_filters(
-                    body, db_keywords,
-                    exclude_keywords=exclude_keywords,
-                    required_keywords=required_keywords,
-                )
-                match_rationale = None
-                alert_images_b64 = []
-                screenshot_b64 = None
+                text_match = evaluate_text_match(body, db_keywords, exclude_keywords, required_keywords)
+                matched_keyword = text_match.matched_keyword
+                skip_reason = text_match.skip_reason
                 log(f"[scrape]   Found {len(image_urls)} image(s)")
                 process_steps.append(f"Keyword check: matched='{matched_keyword}', blocked='{skip_reason}'")
 
-                # Freecycle classification
-                fc_classification = None
-                if body:
-                    try:
-                        fc_classification = classify_freecycle_post(body)
-                        if fc_classification["post_type"] != "unknown":
-                            log(
-                                f"[scrape]   Freecycle: type={fc_classification['post_type']}, "
-                                f"status={fc_classification['availability_status']}, "
-                                f"confidence={fc_classification['confidence']}, "
-                                f"terms={fc_classification['matched_terms']}"
-                            )
-                            process_steps.append(f"Freecycle classification: type={fc_classification['post_type']}, status={fc_classification['availability_status']}")
-                    except Exception as fc_err:
-                        log(f"[scrape]   Freecycle classification error: {fc_err}")
-                        process_steps.append(f"Freecycle error: {fc_err}")
+                fc_classification = text_match.freecycle
+                if text_match.freecycle_error:
+                    log(f"[scrape]   Freecycle classification error: {text_match.freecycle_error}")
+                    process_steps.append(f"Freecycle error: {text_match.freecycle_error}")
+                elif fc_classification and fc_classification["post_type"] != "unknown":
+                    log(
+                        f"[scrape]   Freecycle: type={fc_classification['post_type']}, "
+                        f"status={fc_classification['availability_status']}, "
+                        f"confidence={fc_classification['confidence']}, "
+                        f"terms={fc_classification['matched_terms']}"
+                    )
+                    process_steps.append(f"Freecycle classification: type={fc_classification['post_type']}, status={fc_classification['availability_status']}")
 
                 if skip_reason:
                     log(f"[scrape]   SKIP: keyword filter blocked match — {skip_reason}")
                     process_steps.append(f"SKIP: keyword filter blocked match - {skip_reason}")
-                    post_skip_reason = f"Keyword Filter Blocked: {skip_reason}"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps)
+                        fb_post_id_from_card, preliminary_sig, False, None,
+                        f"Keyword Filter Blocked: {skip_reason}", process_steps,
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -569,6 +655,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         log("[scrape]   Screenshot captured successfully")
                     else:
                         log("[scrape]   Screenshot capture failed or empty")
+                    alert_images_b64 = []
                     if image_urls:
                         alert_images_b64 = scr.download_images_base64(image_urls)
                     if not alert_images_b64 and screenshot_b64:
@@ -583,12 +670,9 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     if not url:
                         log("[scrape]   SKIP: text match but could not get permalink")
                         process_steps.append("SKIP: text match but could not retrieve permalink URL.")
-                        post_skip_reason = "No Permalink URL"
-                        from scraper.db import insert_post_processing_log
-                        insert_post_processing_log(
+                        _log_decision(
                             conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                            fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                            post_skip_reason, "\n".join(process_steps)
+                            fb_post_id_from_card, preliminary_sig, False, None, "No Permalink URL", process_steps,
                         )
                         continue
 
@@ -599,47 +683,39 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     log(f"[scrape]   Final signature: '{signature}'")
 
                     posts_to_save.append(
-                        (
-                            signature,
-                            effective_fb_post_id,
-                            url,
-                            fb_post_time,
-                            author,
-                            original_body,
-                            image_urls,
-                            group_url,
-                            screenshot_b64,
-                            matched_keyword,
-                            match_rationale,
-                            alert_images_b64,
+                        ScrapedMatch(
+                            signature=signature,
+                            fb_post_id=effective_fb_post_id,
+                            url=url,
+                            fb_post_time=fb_post_time,
+                            author=author,
+                            body=original_body,
+                            image_urls=image_urls,
+                            group_url=group_url,
+                            screenshot_b64=screenshot_b64,
+                            matched_keyword=matched_keyword,
+                            match_rationale=match_rationale,
+                            alert_images_b64=alert_images_b64,
                         )
                     )
                     seen_signatures_this_cycle.add(signature)
                     if effective_fb_post_id:
                         seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
                     processed_this_round = True
-                
-                    # LOG HIT
-                    post_matched = True
-                    post_matched_keyword = matched_keyword
+
                     process_steps.append(f"Decision: HIT. Matched keyword '{matched_keyword}'. Navigation succeeded: url='{url}', final_sig='{signature}'")
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        effective_fb_post_id, signature, post_matched, post_matched_keyword,
-                        None, "\n".join(process_steps)
+                        effective_fb_post_id, signature, True, matched_keyword, None, process_steps,
                     )
                     break
 
                 if image_urls and settings.vision_on_text_miss and scr.all_images_cached_with_no_match(conn, image_urls):
                     log("[scrape]   SKIP vision: all images cached with no prior keyword match")
                     process_steps.append("SKIP: all images already cached with no prior keyword match.")
-                    post_skip_reason = "Vision Cached Miss"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps)
+                        fb_post_id_from_card, preliminary_sig, False, None, "Vision Cached Miss", process_steps,
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -648,12 +724,9 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 if image_urls and not settings.vision_on_text_miss:
                     log("[scrape]   SKIP vision: VISION_ON_TEXT_MISS disabled")
                     process_steps.append("SKIP: vision on text miss is disabled.")
-                    post_skip_reason = "Vision Disabled"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps)
+                        fb_post_id_from_card, preliminary_sig, False, None, "Vision Disabled", process_steps,
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -662,13 +735,12 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 if image_urls and settings.vision_on_text_miss:
                     cycle_metrics["vision_runs"] += 1
                     log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
-                    post_vision_run = True
                     process_steps.append(f"Running vision analysis on {len(image_urls)} image(s)...")
                     vision_keyword, alert_images_b64, match_rationale = scr.analyze_post_images_with_vision(
                         conn, image_urls, db_keywords, settings=settings
                     )
-                    post_vision_results = match_rationale or "No match"
-                    process_steps.append(f"Vision analysis completed. Results: {post_vision_results}")
+                    vision_results = match_rationale or "No match"
+                    process_steps.append(f"Vision analysis completed. Results: {vision_results}")
                     if vision_keyword:
                         cycle_metrics["vision_matches"] += 1
                         log(f"[scrape] Vision API match found: keyword '{vision_keyword}'!")
@@ -680,13 +752,10 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         if not url:
                             log("[scrape]   SKIP: vision match but could not get permalink")
                             process_steps.append("SKIP: vision match but could not retrieve permalink URL.")
-                            post_skip_reason = "No Permalink URL (Vision)"
-                            from scraper.db import insert_post_processing_log
-                            insert_post_processing_log(
+                            _log_decision(
                                 conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                                fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                                post_skip_reason, "\n".join(process_steps),
-                                vision_run=post_vision_run, vision_results=post_vision_results
+                                fb_post_id_from_card, preliminary_sig, False, None, "No Permalink URL (Vision)",
+                                process_steps, vision_run=True, vision_results=vision_results,
                             )
                             continue
 
@@ -697,48 +766,40 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         log(f"[scrape]   Final signature: '{signature}'")
 
                         posts_to_save.append(
-                            (
-                                signature,
-                                effective_fb_post_id,
-                                url,
-                                fb_post_time,
-                                author,
-                                original_body,
-                                image_urls,
-                                group_url,
-                                screenshot_b64,
-                                matched_keyword,
-                                match_rationale,
-                                alert_images_b64,
+                            ScrapedMatch(
+                                signature=signature,
+                                fb_post_id=effective_fb_post_id,
+                                url=url,
+                                fb_post_time=fb_post_time,
+                                author=author,
+                                body=original_body,
+                                image_urls=image_urls,
+                                group_url=group_url,
+                                screenshot_b64=screenshot_b64,
+                                matched_keyword=matched_keyword,
+                                match_rationale=match_rationale,
+                                alert_images_b64=alert_images_b64,
                             )
                         )
                         seen_signatures_this_cycle.add(signature)
                         if effective_fb_post_id:
                             seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
                         processed_this_round = True
-                    
-                        # LOG HIT
-                        post_matched = True
-                        post_matched_keyword = matched_keyword
+
                         process_steps.append(f"Decision: HIT (Vision). Matched keyword '{matched_keyword}'. Navigation succeeded: url='{url}', final_sig='{signature}'")
-                        from scraper.db import insert_post_processing_log
-                        insert_post_processing_log(
+                        _log_decision(
                             conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                            effective_fb_post_id, signature, post_matched, post_matched_keyword,
-                            None, "\n".join(process_steps),
-                            vision_run=post_vision_run, vision_results=post_vision_results
+                            effective_fb_post_id, signature, True, matched_keyword, None,
+                            process_steps, vision_run=True, vision_results=vision_results,
                         )
                         break
 
                     log("[scrape] Vision API: No matching objects/labels found.")
                     process_steps.append("Decision: MISS (Vision). No matching labels found.")
-                    post_skip_reason = "Vision Miss"
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
+                    _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                        fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                        post_skip_reason, "\n".join(process_steps),
-                        vision_run=post_vision_run, vision_results=post_vision_results
+                        fb_post_id_from_card, preliminary_sig, False, None, "Vision Miss",
+                        process_steps, vision_run=True, vision_results=vision_results,
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -746,12 +807,9 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
 
                 log("[scrape]   No text or image content to analyze; marking seen")
                 process_steps.append("Decision: MISS. No text keywords matched, and no image URLs available for vision check.")
-                post_skip_reason = "No match"
-                from scraper.db import insert_post_processing_log
-                insert_post_processing_log(
+                _log_decision(
                     conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                    fb_post_id_from_card, preliminary_sig, post_matched, post_matched_keyword,
-                    post_skip_reason, "\n".join(process_steps)
+                    fb_post_id_from_card, preliminary_sig, False, None, "No match", process_steps,
                 )
                 _mark_seen(preliminary_sig, fb_post_id_from_card)
                 processed_this_round = True
@@ -759,32 +817,18 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
             except StaleElementReferenceException as e:
                 log(f"[scrape] Candidate #{idx} became stale during processing; skipping candidate.")
                 cycle_metrics["extract_stale_skips"] += 1
-                if 'process_steps' in locals():
-                    process_steps.append(f"ERROR: Candidate became stale: {e}")
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
-                        conn, run_id, group_url, author if 'author' in locals() else None,
-                        fb_post_time if 'fb_post_time' in locals() else None,
-                        body if 'body' in locals() else None,
-                        image_urls if 'image_urls' in locals() else None,
-                        fb_post_id_from_card if 'fb_post_id_from_card' in locals() else None,
-                        preliminary_sig if 'preliminary_sig' in locals() else None,
-                        False, None, f"Stale Element Error: {e}", "\n".join(process_steps)
-                    )
+                process_steps.append(f"ERROR: Candidate became stale: {e}")
+                _log_decision(
+                    conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                    fb_post_id_from_card, preliminary_sig, False, None, f"Stale Element Error: {e}", process_steps,
+                )
             except Exception as e:
                 log(f"[scrape] Error processing candidate #{idx}: {e}")
-                if 'process_steps' in locals():
-                    process_steps.append(f"ERROR: Exception occurred: {e}")
-                    from scraper.db import insert_post_processing_log
-                    insert_post_processing_log(
-                        conn, run_id, group_url, author if 'author' in locals() else None,
-                        fb_post_time if 'fb_post_time' in locals() else None,
-                        body if 'body' in locals() else None,
-                        image_urls if 'image_urls' in locals() else None,
-                        fb_post_id_from_card if 'fb_post_id_from_card' in locals() else None,
-                        preliminary_sig if 'preliminary_sig' in locals() else None,
-                        False, None, f"Exception: {e}", "\n".join(process_steps)
-                    )
+                process_steps.append(f"ERROR: Exception occurred: {e}")
+                _log_decision(
+                    conn, run_id, group_url, author, fb_post_time, body, image_urls,
+                    fb_post_id_from_card, preliminary_sig, False, None, f"Exception: {e}", process_steps,
+                )
 
         if not processed_this_round:
             log(f"[scrape] No more new posts found on current feed view for group {group_url}")

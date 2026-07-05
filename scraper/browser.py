@@ -43,28 +43,28 @@ UI_NOISE_TOKENS = [
 ]
 
 def get_cookies_json_path() -> str:
-    import scraper.config as config
-    return getattr(config, "COOKIES_JSON_PATH", "cookies.json")
+    from scraper.config import get_settings
+    return get_settings().COOKIES_JSON_PATH
 
 def get_chrome_profile_path() -> str:
-    import scraper.config as config
-    return getattr(config, "CHROME_PROFILE_PATH", "/app/chrome-profile")
+    from scraper.config import get_settings
+    return get_settings().CHROME_PROFILE_PATH
 
 def get_login_debug_dir() -> str:
-    import scraper.config as config
-    return getattr(config, "LOGIN_DEBUG_DIR", "data/debug/login")
+    from scraper.config import get_settings
+    return get_settings().LOGIN_DEBUG_DIR
 
 def get_headless() -> bool:
-    import scraper.config as config
-    return getattr(config, "HEADLESS", False)
+    from scraper.config import get_settings
+    return get_settings().HEADLESS
 
 def get_fb_email() -> str:
-    import scraper.config as config
-    return getattr(config, "FB_EMAIL", "")
+    from scraper.config import get_settings
+    return get_settings().FB_EMAIL
 
 def get_fb_password() -> str:
-    import scraper.config as config
-    return getattr(config, "FB_PASSWORD", "")
+    from scraper.config import get_settings
+    return get_settings().FB_PASSWORD
 
 def cleanup_chrome_profile_locks():
     profile_path = get_chrome_profile_path()

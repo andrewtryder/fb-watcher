@@ -34,12 +34,18 @@ class HealthState:
     last_error_at: Optional[str] = None
     current_backoff_seconds: float = 0.0
 
+_HEALTH_STATUS_FILENAME = "worker_health.json"
+
+
 class ThreadSafeHealthState:
     def __init__(self):
         self._state = HealthState()
         self._lock = threading.Lock()
-        
-    def get_snapshot(self) -> Dict[str, Any]:
+
+    def _compute_local_snapshot(self) -> Dict[str, Any]:
+        """Snapshot of *this process's* in-memory state. Only meaningful in
+        whichever process actually mutates health_state (the worker loop,
+        or the web process in un-split/local-dev/test setups)."""
         with self._lock:
             import dataclasses
             snapshot = dataclasses.asdict(self._state)
@@ -47,22 +53,43 @@ class ThreadSafeHealthState:
             from scraper.resilience import get_all_breakers_status
             snapshot["circuit_breakers"] = get_all_breakers_status()
             return snapshot
-            
+
+    def _publish(self) -> None:
+        """Best-effort write-through so a separate web process (which never
+        calls update()/increment_failure() itself) can see this process's
+        latest health state. See scraper/worker_status.py."""
+        from scraper import worker_status
+        worker_status.write_json(_HEALTH_STATUS_FILENAME, self._compute_local_snapshot())
+
+    def get_snapshot(self) -> Dict[str, Any]:
+        """Return the most recently published health snapshot, preferring
+        the cross-process file (kept fresh by whichever process is actually
+        running the scrape loop) and falling back to this process's own
+        in-memory state if nothing has been published yet."""
+        from scraper import worker_status
+        published = worker_status.read_json(_HEALTH_STATUS_FILENAME)
+        if published:
+            return published
+        return self._compute_local_snapshot()
+
     def update(self, **kwargs):
         with self._lock:
             for k, v in kwargs.items():
                 if hasattr(self._state, k):
                     setattr(self._state, k, v)
-                    
+        self._publish()
+
     def increment_failure(self, counter_name: str):
         with self._lock:
             if hasattr(self._state, counter_name):
                 current = getattr(self._state, counter_name)
                 setattr(self._state, counter_name, current + 1)
-                
+        self._publish()
+
     def reset_failure(self, counter_name: str):
         with self._lock:
             if hasattr(self._state, counter_name):
                 setattr(self._state, counter_name, 0)
+        self._publish()
 
 health_state = ThreadSafeHealthState()

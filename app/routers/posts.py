@@ -1,0 +1,182 @@
+# app/routers/posts.py
+"""Matched-post CRUD, screenshots, post-processing decision logs, and activity stats."""
+import base64
+import sqlite3
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+
+import scraper.scraper as scr
+from app.auth import verify_api_auth, verify_csrf
+from app.db import get_db
+from app.models import BulkDeleteRequest
+from scraper.blob_store import delete_post_screenshot_file, load_post_screenshot_bytes
+
+router = APIRouter(dependencies=[Depends(verify_api_auth), Depends(verify_csrf)])
+
+
+@router.get("/api/stats/timeseries")
+def get_stats_timeseries(
+    db: sqlite3.Connection = Depends(get_db),
+    days: int = Query(default=7, ge=1, le=30),
+):
+    groups = scr.get_activity_timeseries(db, days=days)
+    return {"days": days, "groups": groups}
+
+
+@router.get("/api/post-processing-logs")
+def list_post_processing_logs(
+    db: sqlite3.Connection = Depends(get_db),
+    limit: int = Query(default=100, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    matched: int | None = Query(default=None, description="0 = unmatched/skipped, 1 = matched"),
+    group_url: str | None = Query(default=None),
+    search: str | None = Query(default=None)
+):
+    cursor = db.cursor()
+    query = """
+        SELECT id, run_id, scraped_at, group_url, author, post_time, body, image_urls,
+               fb_post_id, signature, matched, matched_keyword, skip_reason, process_log,
+               vision_run, vision_results
+        FROM post_processing_logs
+    """
+    conditions = []
+    params = []
+
+    if matched is not None:
+        conditions.append("matched = ?")
+        params.append(matched)
+
+    if group_url:
+        conditions.append("group_url = ?")
+        params.append(group_url)
+
+    if search:
+        conditions.append("(body LIKE ? OR author LIKE ? OR matched_keyword LIKE ? OR skip_reason LIKE ?)")
+        search_val = f"%{search}%"
+        params.extend([search_val, search_val, search_val, search_val])
+
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+
+    query += " ORDER BY scraped_at DESC LIMIT ? OFFSET ?"
+    params.extend([limit, offset])
+
+    try:
+        cursor.execute(query, params)
+        rows = cursor.fetchall()
+        return [dict(row) for row in rows]
+    except sqlite3.OperationalError:
+        return []
+
+
+@router.get("/api/posts")
+def list_posts(
+    db: sqlite3.Connection = Depends(get_db),
+    matched_only: bool = Query(default=True, description="Return only keyword-matched posts")
+):
+    cursor = db.cursor()
+    if matched_only:
+        cursor.execute(
+            """
+            SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+                   signature, group_url, matched_keyword, alert_sent, link_valid
+            FROM posts
+            WHERE matched_keyword IS NOT NULL
+            ORDER BY created_at DESC
+            LIMIT 200
+            """
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+                   signature, group_url, matched_keyword, alert_sent, link_valid
+            FROM posts
+            ORDER BY
+                CASE WHEN matched_keyword IS NOT NULL THEN 0 ELSE 1 END,
+                created_at DESC
+            LIMIT 150
+            """
+        )
+    rows = cursor.fetchall()
+    return [dict(row) for row in rows]
+
+
+@router.get("/api/posts/{post_id}/screenshot")
+def get_post_screenshot(post_id: int, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("SELECT screenshot, screenshot_path FROM posts WHERE id = ?", (post_id,))
+    row = cursor.fetchone()
+    if not row or (not row[0] and not row[1]):
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+
+    legacy_b64, screenshot_path = row[0], row[1]
+    if screenshot_path:
+        img_bytes = load_post_screenshot_bytes(screenshot_path)
+        if img_bytes is not None:
+            return Response(content=img_bytes, media_type="image/png")
+        # Fall through to the legacy column if the file is missing/unreadable.
+
+    if not legacy_b64:
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+    try:
+        img_bytes = base64.b64decode(legacy_b64)
+        return Response(content=img_bytes, media_type="image/png")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Invalid screenshot data")
+
+
+@router.delete("/api/posts/{post_id}")
+def delete_post(post_id: int, db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute(
+        "SELECT screenshot_path FROM posts WHERE id = ? AND matched_keyword IS NOT NULL",
+        (post_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    cursor.execute(
+        "DELETE FROM posts WHERE id = ? AND matched_keyword IS NOT NULL",
+        (post_id,),
+    )
+    db.commit()
+    delete_post_screenshot_file(row[0])
+    return {"status": "success", "deleted": 1}
+
+
+@router.post("/api/posts/bulk-delete")
+def bulk_delete_posts(body: BulkDeleteRequest, db: sqlite3.Connection = Depends(get_db)):
+    if not body.ids:
+        return {"status": "success", "deleted": 0}
+    placeholders = ",".join("?" for _ in body.ids)
+    cursor = db.cursor()
+    cursor.execute(
+        f"SELECT screenshot_path FROM posts WHERE id IN ({placeholders}) AND matched_keyword IS NOT NULL",
+        body.ids,
+    )
+    screenshot_paths = [row[0] for row in cursor.fetchall()]
+
+    cursor.execute(
+        f"DELETE FROM posts WHERE id IN ({placeholders}) AND matched_keyword IS NOT NULL",
+        body.ids,
+    )
+    deleted = cursor.rowcount
+    db.commit()
+    for path in screenshot_paths:
+        delete_post_screenshot_file(path)
+    return {"status": "success", "deleted": deleted}
+
+
+@router.delete("/api/posts")
+def delete_all_posts(db: sqlite3.Connection = Depends(get_db)):
+    cursor = db.cursor()
+    cursor.execute("SELECT screenshot_path FROM posts WHERE matched_keyword IS NOT NULL")
+    screenshot_paths = [row[0] for row in cursor.fetchall()]
+
+    cursor.execute("DELETE FROM posts WHERE matched_keyword IS NOT NULL")
+    db.commit()
+    for path in screenshot_paths:
+        delete_post_screenshot_file(path)
+    return {"status": "success", "message": "All matching posts cleared successfully."}

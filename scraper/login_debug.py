@@ -13,8 +13,8 @@ from selenium.webdriver.common.by import By
 
 def get_login_debug_dir() -> str:
     try:
-        import scraper.config as config
-        return getattr(config, "LOGIN_DEBUG_DIR", "data/debug/login")
+        from scraper.config import get_settings
+        return get_settings().LOGIN_DEBUG_DIR
     except Exception:
         return "data/debug/login"
 
@@ -449,7 +449,10 @@ def finalize_login_debug_bundle(conn, attempt_id, status, failure_stage=None, lo
     
     # Build the zip file
     zip_bytes, zip_size, sha256 = build_login_debug_zip(attempt_dir, manifest)
-    
+
+    from scraper.blob_store import save_login_bundle_zip
+    zip_path = save_login_bundle_zip(zip_bytes, attempt_id)
+
     now_str = dt.datetime.now(dt.UTC).isoformat()
     expires_at = (dt.datetime.now(dt.UTC) + dt.timedelta(days=14)).isoformat()
     
@@ -463,7 +466,7 @@ def finalize_login_debug_bundle(conn, attempt_id, status, failure_stage=None, lo
             session_status_reason = ?,
             current_url = ?,
             manifest_json = ?,
-            zip_blob = ?,
+            zip_path = ?,
             zip_size_bytes = ?,
             zip_sha256 = ?,
             expires_at = ?
@@ -477,7 +480,7 @@ def finalize_login_debug_bundle(conn, attempt_id, status, failure_stage=None, lo
             session_status_reason,
             current_url_redacted,
             json.dumps(manifest),
-            zip_bytes,
+            zip_path,
             zip_size,
             sha256,
             expires_at,
@@ -501,28 +504,36 @@ def finalize_login_debug_bundle(conn, attempt_id, status, failure_stage=None, lo
 
 def prune_old_login_debug_bundles(conn) -> None:
     from scraper.logging import log
+    from scraper.blob_store import delete_login_bundle_zip_file
     try:
         cur = conn.cursor()
         keep_count = int(os.getenv("LOGIN_DEBUG_BUNDLE_KEEP_COUNT", 25))
         retention_days = int(os.getenv("LOGIN_DEBUG_BUNDLE_RETENTION_DAYS", 14))
-        
+
         # 1. Prune by expiration/age
         cutoff_date = (dt.datetime.now(dt.UTC) - dt.timedelta(days=retention_days)).isoformat()
+        cur.execute("SELECT zip_path FROM login_debug_bundles WHERE created_at < ?", (cutoff_date,))
+        zip_paths_by_age = [row[0] for row in cur.fetchall() if row[0]]
         cur.execute("DELETE FROM login_debug_bundles WHERE created_at < ?", (cutoff_date,))
         deleted_by_age = cur.rowcount
-        
+
         # 2. Prune by keep count: keep the latest keep_count bundles
-        cur.execute("SELECT id FROM login_debug_bundles ORDER BY created_at DESC")
+        cur.execute("SELECT id, zip_path FROM login_debug_bundles ORDER BY created_at DESC")
         rows = cur.fetchall()
         deleted_by_count = 0
+        zip_paths_by_count = []
         if len(rows) > keep_count:
-            ids_to_delete = [r[0] for r in rows[keep_count:]]
+            to_delete = rows[keep_count:]
+            ids_to_delete = [r[0] for r in to_delete]
+            zip_paths_by_count = [r[1] for r in to_delete if r[1]]
             placeholders = ",".join("?" for _ in ids_to_delete)
             cur.execute(f"DELETE FROM login_debug_bundles WHERE id IN ({placeholders})", ids_to_delete)
             deleted_by_count = cur.rowcount
-            
+
         if deleted_by_age > 0 or deleted_by_count > 0:
             conn.commit()
+            for path in zip_paths_by_age + zip_paths_by_count:
+                delete_login_bundle_zip_file(path)
             log(f"[login-debug] Pruned bundles. Deleted {deleted_by_age} by age, {deleted_by_count} by keep count.")
     except Exception as e:
         log(f"[login-debug] Error pruning old bundles: {e}")

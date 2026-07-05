@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
+from scraper.config import get_settings, override_settings
 from scraper.scraper import find_matching_keyword, extract_post_id, scrape_once
+from scraper.scrape_types import ScrapedMatch
 
 def test_find_matching_keyword():
     keywords = ["baby clothes", " stroller", "toy"]
@@ -99,7 +101,7 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
     from scraper import scraper as scr
     import os
 
-    scr.DB_PATH = str(tmp_path / "test.db")
+    get_settings().DB_PATH = str(tmp_path / "test.db")
     conn = scr.init_db()
 
     env = {
@@ -156,7 +158,7 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
 def test_record_vision_image_event_increments_stats(tmp_path):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "test.db")
+    get_settings().DB_PATH = str(tmp_path / "test.db")
     conn = scr.init_db()
 
     scr.record_vision_image_event(conn, "abc123", "http://example.com/a.jpg", cache_hit=False)
@@ -364,7 +366,7 @@ def test_vision_cache_works_when_both_quotas_exceeded(tmp_path):
     from scraper import scraper as scr
     import os
 
-    scr.DB_PATH = str(tmp_path / "cache_quota.db")
+    get_settings().DB_PATH = str(tmp_path / "cache_quota.db")
     conn = scr.init_db()
 
     month = scr._current_vision_month()
@@ -466,7 +468,6 @@ def test_capture_element_screenshot_base64_resize():
 def test_signature_db_migration(tmp_path):
     import sqlite3
     import scraper.scraper as scr
-    from unittest.mock import patch
 
     db_file = tmp_path / "test_migration.db"
     
@@ -512,7 +513,7 @@ def test_signature_db_migration(tmp_path):
     conn.close()
 
     # Now run init_db pointing to this database
-    with patch("scraper.scraper.DB_PATH", str(db_file)), patch.dict("os.environ", {"TARGET_URLS": "", "TARGET_URL": ""}):
+    with override_settings(DB_PATH=str(db_file), TARGET_URLS=[], TARGET_URL=None):
         migrated_conn = scr.init_db()
         migrated_cur = migrated_conn.cursor()
         
@@ -575,7 +576,6 @@ def test_prune_old_posts_3_days(tmp_path):
 
 
 def test_cleanup_chrome_profile_locks(tmp_path):
-    from unittest.mock import patch
     import os
     from scraper.scraper import cleanup_chrome_profile_locks
     
@@ -602,7 +602,7 @@ def test_cleanup_chrome_profile_locks(tmp_path):
     assert os.path.lexists(str(singleton_socket))
     
     # Run cleanup
-    with patch("scraper.scraper.CHROME_PROFILE_PATH", str(profile_dir)):
+    with override_settings(CHROME_PROFILE_PATH=str(profile_dir)):
         cleanup_chrome_profile_locks()
         
     # Verify they are deleted
@@ -611,13 +611,12 @@ def test_cleanup_chrome_profile_locks(tmp_path):
     assert not os.path.lexists(str(singleton_socket))
 
 
-def test_default_cookies_json_path(tmp_path, monkeypatch):
-    import scraper.scraper as scr
+def test_default_cookies_json_path(tmp_path):
+    from scraper.config import _default_cookies_json_path
 
     profile = tmp_path / "chrome-profile"
     profile.mkdir()
-    monkeypatch.setattr(scr, "CHROME_PROFILE_PATH", str(profile))
-    assert scr._default_cookies_json_path() == str(tmp_path / "cookies.json")
+    assert _default_cookies_json_path(str(profile)) == str(tmp_path / "cookies.json")
 
 
 def test_detect_risk_checkpoint_url_and_text():
@@ -652,7 +651,7 @@ def test_capture_login_debug_writes_files(tmp_path, monkeypatch):
     import os
     import scraper.scraper as scr
 
-    monkeypatch.setattr(scr, "LOGIN_DEBUG_DIR", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "LOGIN_DEBUG_DIR", str(tmp_path))
 
     class FakeDriver:
         def get_screenshot_as_png(self):
@@ -676,7 +675,7 @@ def test_google_vision_disabled_skips_fallback(tmp_path, monkeypatch):
     import scraper.scraper as scr
     from scraper.scraper import analyze_post_images_with_vision, AZURE_VISION_MONTHLY_LIMIT
 
-    monkeypatch.setattr(scr, "GOOGLE_VISION_ENABLED", False)
+    monkeypatch.setattr(get_settings(), "GOOGLE_VISION_ENABLED", False)
 
     db_file = tmp_path / "google_disabled.db"
     conn = sqlite3.connect(str(db_file))
@@ -712,7 +711,7 @@ def test_google_vision_disabled_skips_fallback(tmp_path, monkeypatch):
 def test_all_images_cached_with_no_match(tmp_path):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "cache_check.db")
+    get_settings().DB_PATH = str(tmp_path / "cache_check.db")
     conn = scr.init_db()
 
     url = "http://cdn.example.com/photo.jpg"
@@ -728,7 +727,7 @@ def test_all_images_cached_with_no_match(tmp_path):
 def test_record_seen_post_dedup(tmp_path):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "seen.db")
+    get_settings().DB_PATH = str(tmp_path / "seen.db")
     conn = scr.init_db()
 
     group_url = "https://m.facebook.com/groups/test"
@@ -763,7 +762,7 @@ def test_funnel_cached_images_skip_copy_link(
 ):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "funnel_cache.db")
+    get_settings().DB_PATH = str(tmp_path / "funnel_cache.db")
     conn = scr.init_db()
 
     mock_check_session.return_value = (True, "OK")
@@ -837,7 +836,7 @@ def test_in_cycle_fb_post_id_dedup(
 ):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "funnel_dedup.db")
+    get_settings().DB_PATH = str(tmp_path / "funnel_dedup.db")
     conn = scr.init_db()
 
     mock_check_session.return_value = (True, "OK")
@@ -888,7 +887,7 @@ def test_expired_seen_signatures_eligible_for_recheck(tmp_path):
     import datetime as dt
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "expired_seen.db")
+    get_settings().DB_PATH = str(tmp_path / "expired_seen.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
     old_seen_at = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=72)).isoformat()
@@ -949,7 +948,7 @@ def test_recheck_after_ttl_matches_new_keyword(
     import datetime as dt
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "recheck_ttl.db")
+    get_settings().DB_PATH = str(tmp_path / "recheck_ttl.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
 
@@ -1027,8 +1026,8 @@ def test_vision_on_text_miss_disabled_skips_vision(
 ):
     from scraper import scraper as scr
 
-    monkeypatch.setattr(scr, "VISION_ON_TEXT_MISS", False)
-    scr.DB_PATH = str(tmp_path / "vision_disabled.db")
+    monkeypatch.setattr(get_settings(), "VISION_ON_TEXT_MISS", False)
+    get_settings().DB_PATH = str(tmp_path / "vision_disabled.db")
     conn = scr.init_db()
     conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('vision_on_text_miss', '0')")
     conn.commit()
@@ -1095,7 +1094,7 @@ def test_funnel_still_skips_vision_when_cache_has_no_match(
 ):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "vision_cache_skip.db")
+    get_settings().DB_PATH = str(tmp_path / "vision_cache_skip.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
 
@@ -1152,7 +1151,7 @@ def test_expand_signature_aliases():
 def test_load_existing_signatures_includes_author_body_alias(tmp_path):
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "sig_alias.db")
+    get_settings().DB_PATH = str(tmp_path / "sig_alias.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
 
@@ -1186,7 +1185,7 @@ def test_expired_seen_excludes_already_matched_posts(tmp_path):
     import datetime as dt
     from scraper import scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "expired_matched.db")
+    get_settings().DB_PATH = str(tmp_path / "expired_matched.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
     old_seen_at = (dt.datetime.now(dt.UTC) - dt.timedelta(hours=72)).isoformat()
@@ -1228,7 +1227,7 @@ def test_save_posts_no_duplicate_alert_for_signature_alias(mock_send_alert, tmp_
     from scraper.scraper import save_posts
     import scraper.scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "dup_alert.db")
+    get_settings().DB_PATH = str(tmp_path / "dup_alert.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
 
@@ -1254,19 +1253,18 @@ def test_save_posts_no_duplicate_alert_for_signature_alias(mock_send_alert, tmp_
     )
     conn.commit()
 
-    duplicate_post = (
-        "share456|seller|free treadmill pickup today",
-        "share456",
-        "https://www.facebook.com/share/p/share456/",
-        "1 hour ago",
-        "Seller",
-        "Free treadmill pickup today",
-        [],
-        group_url,
-        None,
-        "treadmill",
-        'Keyword match in post text: "treadmill"',
-        [],
+    duplicate_post = ScrapedMatch(
+        signature="share456|seller|free treadmill pickup today",
+        fb_post_id="share456",
+        url="https://www.facebook.com/share/p/share456/",
+        fb_post_time="1 hour ago",
+        author="Seller",
+        body="Free treadmill pickup today",
+        image_urls=[],
+        group_url=group_url,
+        screenshot_b64=None,
+        matched_keyword="treadmill",
+        match_rationale='Keyword match in post text: "treadmill"',
     )
 
     inserted = save_posts(conn, [duplicate_post], ["treadmill"], "Test Group")
@@ -1283,23 +1281,22 @@ def test_save_posts_records_seen_post_on_match(mock_send_alert, tmp_path):
     from scraper.scraper import save_posts
     import scraper.scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "seen_on_match.db")
+    get_settings().DB_PATH = str(tmp_path / "seen_on_match.db")
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
 
-    post = (
-        "123|seller|free treadmill",
-        "123",
-        "https://www.facebook.com/groups/test/permalink/123/",
-        "1 hour ago",
-        "Seller",
-        "Free treadmill",
-        [],
-        group_url,
-        None,
-        "treadmill",
-        'Keyword match in post text: "treadmill"',
-        [],
+    post = ScrapedMatch(
+        signature="123|seller|free treadmill",
+        fb_post_id="123",
+        url="https://www.facebook.com/groups/test/permalink/123/",
+        fb_post_time="1 hour ago",
+        author="Seller",
+        body="Free treadmill",
+        image_urls=[],
+        group_url=group_url,
+        screenshot_b64=None,
+        matched_keyword="treadmill",
+        match_rationale='Keyword match in post text: "treadmill"',
     )
 
     inserted = save_posts(conn, [post], ["treadmill"], "Test Group")
@@ -1551,22 +1548,21 @@ def test_save_posts_calls_dispatch_after_insert(mock_dispatch, tmp_path):
     from scraper.scraper import save_posts
     import scraper.scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "outbox_order.db")
+    get_settings().DB_PATH = str(tmp_path / "outbox_order.db")
     conn = scr.init_db()
 
-    post = (
-        "123|seller|free treadmill",
-        "123",
-        "https://www.facebook.com/groups/test/permalink/123/",
-        "1 hour ago",
-        "Seller",
-        "Free treadmill",
-        [],
-        "https://m.facebook.com/groups/test",
-        None,
-        "treadmill",
-        'Keyword match in post text: "treadmill"',
-        [],
+    post = ScrapedMatch(
+        signature="123|seller|free treadmill",
+        fb_post_id="123",
+        url="https://www.facebook.com/groups/test/permalink/123/",
+        fb_post_time="1 hour ago",
+        author="Seller",
+        body="Free treadmill",
+        image_urls=[],
+        group_url="https://m.facebook.com/groups/test",
+        screenshot_b64=None,
+        matched_keyword="treadmill",
+        match_rationale='Keyword match in post text: "treadmill"',
     )
 
     save_posts(conn, [post], ["treadmill"], "Test Group")
@@ -1583,7 +1579,7 @@ def test_dispatch_pending_alerts_only_sends_unsent(mock_send_alert, tmp_path):
     from scraper.notifications import dispatch_pending_alerts
     import scraper.scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "dispatch_unsent.db")
+    get_settings().DB_PATH = str(tmp_path / "dispatch_unsent.db")
     conn = scr.init_db()
     cur = conn.cursor()
     cur.execute(
@@ -1623,7 +1619,7 @@ def test_dispatch_pending_alerts_skips_already_sent(mock_send_alert, tmp_path):
     from scraper.notifications import dispatch_pending_alerts
     import scraper.scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "dispatch_sent.db")
+    get_settings().DB_PATH = str(tmp_path / "dispatch_sent.db")
     conn = scr.init_db()
     cur = conn.cursor()
     cur.execute(
@@ -1656,12 +1652,124 @@ def test_dispatch_pending_alerts_skips_already_sent(mock_send_alert, tmp_path):
     conn.close()
 
 
+def _seed_pending_matched_post(conn):
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent, screenshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free chair",
+            "https://www.facebook.com/groups/test/permalink/1/",
+            "[]",
+            "1",
+            "1 hour ago",
+            "1|seller|free chair",
+            "https://m.facebook.com/groups/test",
+            "chair",
+            0,
+            None,
+        ),
+    )
+    conn.commit()
+
+
+def test_dispatch_pending_alerts_does_not_mark_sent_when_provider_none(tmp_path):
+    """A real (unmocked) send_alert() with provider='none' must not flip alert_sent."""
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "dispatch_provider_none.db")
+    conn = scr.init_db()
+    scr.set_setting(conn, "notification_provider", "none")
+    _seed_pending_matched_post(conn)
+
+    count = dispatch_pending_alerts(conn)
+    assert count == 0
+
+    cur = conn.cursor()
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 0
+    conn.close()
+
+
+def test_dispatch_pending_alerts_does_not_mark_sent_when_pushover_misconfigured(tmp_path):
+    """Provider set to pushover but missing credentials must not mark alert_sent."""
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "dispatch_pushover_misconfigured.db")
+    conn = scr.init_db()
+    scr.set_setting(conn, "notification_provider", "pushover")
+    scr.set_setting(conn, "pushover_user_key", "")
+    scr.set_setting(conn, "pushover_app_key", "")
+    _seed_pending_matched_post(conn)
+
+    count = dispatch_pending_alerts(conn)
+    assert count == 0
+
+    cur = conn.cursor()
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 0
+    conn.close()
+
+
+@patch("scraper.pushover.send_pushover_message", return_value=(False, "Invalid token"))
+def test_dispatch_pending_alerts_does_not_mark_sent_when_pushover_fails(mock_push, tmp_path):
+    """A configured but failing Pushover dispatch must not mark alert_sent."""
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "dispatch_pushover_fails.db")
+    conn = scr.init_db()
+    scr.set_setting(conn, "notification_provider", "pushover")
+    scr.set_setting(conn, "pushover_user_key", "usr123")
+    scr.set_setting(conn, "pushover_app_key", "app123")
+    _seed_pending_matched_post(conn)
+
+    count = dispatch_pending_alerts(conn)
+    assert count == 0
+    mock_push.assert_called_once()
+
+    cur = conn.cursor()
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 0
+    conn.close()
+
+
+@patch("scraper.pushover.send_pushover_message", return_value=(True, "Success"))
+def test_dispatch_pending_alerts_marks_sent_when_pushover_succeeds(mock_push, tmp_path):
+    """Sanity check: a real successful send does still mark alert_sent=1."""
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "dispatch_pushover_succeeds.db")
+    conn = scr.init_db()
+    scr.set_setting(conn, "notification_provider", "pushover")
+    scr.set_setting(conn, "pushover_user_key", "usr123")
+    scr.set_setting(conn, "pushover_app_key", "app123")
+    _seed_pending_matched_post(conn)
+
+    count = dispatch_pending_alerts(conn)
+    assert count == 1
+
+    cur = conn.cursor()
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
 @patch("scraper.notifications.send_alert")
 def test_crash_recovery_replays_pending_alert(mock_send_alert, tmp_path):
     from scraper.notifications import dispatch_pending_alerts
     import scraper.scraper as scr
 
-    scr.DB_PATH = str(tmp_path / "crash_recovery.db")
+    get_settings().DB_PATH = str(tmp_path / "crash_recovery.db")
     conn = scr.init_db()
     cur = conn.cursor()
     cur.execute(

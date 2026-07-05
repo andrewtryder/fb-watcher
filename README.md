@@ -30,21 +30,25 @@ The scraper uses a **match-first funnel** to minimize slow Copy link navigation 
 
 Unmatched posts are **not** inserted into `posts`; they go to the lightweight `seen_posts` table for dedup.
 
+Internally, `run_match_funnel()` (`scraper/scrape_phases.py`) delegates each stage to a small, independently testable function rather than inlining everything: `extract_candidate()` (identity/expand/refresh/extract into a typed `ScrapedCandidate`), `check_duplicate_signature()` / `is_duplicate_fb_post_id()` (dedup), and `evaluate_text_match()` (keyword + freecycle classification into a `TextMatchResult`). Matches are collected as typed `ScrapedMatch` records (`scraper/scrape_types.py`) rather than positional tuples, and `save_posts()` (`scraper/jobs.py`) consumes them directly by field name.
+
 ### Configuration Model
 
-We partition application configuration into three layers:
+We partition application configuration into three layers. The first is modeled by `BootstrapSettings` (`scraper/config.py`) and the third by `RuntimeSettings` (`scraper/settings.py`) — both plain Pydantic models, loaded explicitly via `get_settings()` / `RuntimeSettings.load_from_db(conn)` rather than scattered module-level globals.
 
-1. **Environment / Fly Config (Infrastructure & Bootstrap Paths)**
-   Keep these in `.env` / Fly `[env]` config because the app needs them before it can read SQLite, or because they are infrastructure/platform settings:
+1. **Environment / Fly Config (Infrastructure & Bootstrap Paths) — `BootstrapSettings`**
+   Read once from the environment (and local `.env`) at process startup into a `BootstrapSettings` singleton (`scraper.config.get_settings()`). Keep these in `.env` / Fly `[env]` config because the app needs them before it can read SQLite, or because they are infrastructure/platform settings:
    - `DB_PATH` — Path to SQLite database (e.g., `/data/posts.db`)
    - `CHROME_PROFILE_PATH` — Path to Chrome profile directory
    - `COOKIES_JSON_PATH` — Path to Facebook cookies file
    - `LOGIN_DEBUG_DIR` — Path to store debugging screenshots
    - `HEADLESS` — Set to `1` to run Chrome headlessly
+   - `RUN_WORKER_IN_WEB_PROCESS` — Default `1`/`true`. Set to `0`/`false` when the scraper loop runs as its own OS process (`worker.py`) instead of an in-web-process thread — see "Process split" below.
 
 2. **Fly Secrets / Environment Secrets (Sensitive Data - Never Committed)**
    Set these using `fly secrets set` or in your secure local `.env`:
-   - `WEB_PASSWORD` — Dashboard auth password
+   - `WEB_PASSWORD` — Dashboard auth password. **Required in production** (no insecure default is allowed once `FLY_APP_NAME`/`ENVIRONMENT=production` is set — the app refuses to start without it).
+   - `SESSION_SECRET` — Key used to sign the session cookie (independent of `WEB_PASSWORD`). Also **required in production**; generate with `python -c "import secrets; print(secrets.token_hex(32))"`.
    - `FB_EMAIL` / `FB_PASSWORD` — Facebook email and password credentials
    - `SMTP_PASSWORD` — Password/App Password for SMTP email notifications
    - `AZURE_VISION_API_KEY` / `AZURE_VISION_API_KEY_SECONDARY` — Azure Vision credentials
@@ -55,6 +59,7 @@ We partition application configuration into three layers:
    ```bash
    fly secrets set \
      WEB_PASSWORD="your-dashboard-password" \
+     SESSION_SECRET="$(python -c 'import secrets; print(secrets.token_hex(32))')" \
      FB_EMAIL="your-facebook-email" \
      FB_PASSWORD="your-facebook-password" \
      SMTP_PASSWORD="your-smtp-app-password" \
@@ -62,8 +67,12 @@ We partition application configuration into three layers:
      HONEYBADGER_API_KEY="your-honeybadger-key"
    ```
 
-3. **SQLite Settings (Dynamic Application Settings)**
-   These mutable application settings are stored in SQLite and can be modified directly on the **Settings** tab in the dashboard without redeploying:
+   The dashboard's `/login` endpoint is also rate-limited per client IP (in-memory; resets on restart) to slow down brute-force password guessing, and the session cookie is marked `secure` automatically in production.
+
+   All mutating API requests (POST/PUT/DELETE) additionally require a CSRF token: on login the server sets a non-httponly `csrf_token` cookie, and the frontend echoes it back as an `X-CSRF-Token` header (double-submit pattern). Requests missing or mismatching this header are rejected with 403, on top of the `SameSite=Lax` cookie protection.
+
+3. **SQLite Settings (Dynamic Application Settings) — `RuntimeSettings`**
+   Loaded fresh on every scrape cycle / request via `RuntimeSettings.load_from_db(conn)` (`scraper/settings.py`). Resolution order per field is: value in the `settings` DB table → matching environment variable (read live) → current `BootstrapSettings` value → hardcoded default. These mutable application settings are stored in SQLite and can be modified directly on the **Settings** tab in the dashboard without redeploying:
    - `smtp_server` / `smtp_port` / `smtp_user` / `alert_recipient` (Note: The `SMTP_PASSWORD` is *never* stored in SQLite. It must be set as an environment variable/Fly secret.)
    - `min_interval_seconds` / `max_interval_seconds`
    - `max_new_posts_per_cycle` / `unmatched_recheck_hours`
@@ -74,6 +83,11 @@ We partition application configuration into three layers:
 > [!NOTE]
 > **Deprecated Bootstrap Fallbacks:** The environment variables `TARGET_URL`, `TARGET_URLS`, and `KEYWORDS` are legacy bootstrap-only values. They are only loaded on the first boot if the database is empty to seed the initial groups and keywords tables. Thereafter, all groups and keywords are managed via the dashboard.
 
+### Database Schema Migrations
+
+Schema changes (new tables/columns/indexes) live as versioned `.sql` files under `scraper/migrations/`, named `NNNN_description.sql`. `init_db()` applies any not-yet-applied migrations (tracked in a `schema_migrations` table) on every startup, via `scraper/db_migrations.py`.
+
+To add a schema change: drop a new `000N_description.sql` file into `scraper/migrations/` with the relevant `CREATE TABLE`/`CREATE INDEX`/etc. statements (prefer `IF NOT EXISTS` where practical) — it will be picked up and applied automatically on the next process start. One-time *data* fixups for older rows (as opposed to schema changes) still live inline in `init_db()` in `scraper/db.py`.
 
 ---
 
@@ -267,6 +281,26 @@ This starts the container in background mode, exposing the FastAPI dashboard at 
 ```bash
 make docker-stop
 ```
+
+---
+
+## Process split (web + worker)
+
+In production (Fly), the web dashboard and the scraper loop run as two separate, supervised OS processes inside the same container/Machine, instead of the scraper running as a background thread of the web process:
+
+- **`main.py`** — the FastAPI/uvicorn web process (dashboard + API).
+- **`worker.py`** — a standalone entrypoint that runs `scraper.jobs.main_loop()` directly, with `SIGTERM`/`SIGINT` triggering the same cooperative, cycle-boundary-aware shutdown the in-thread runner has always used.
+- **`supervisor.py`** — a small, dependency-free process supervisor (stdlib only) that `entrypoint.sh` execs. It starts both processes, forwards shutdown signals to both, restarts the worker process if it exits (the scrape loop already has its own internal per-cycle error handling/backoff, so a worker *process* exit indicates something more fundamental, e.g. an uncaught startup error or an OOM kill), and exits with the web process's status code if the web process itself dies.
+
+This is a deliberate alternative to Fly's native "process groups" feature: process groups provision a *separate Machine* per group, which would double compute billing and doesn't work here anyway, since the Fly volume holding the SQLite DB and Chrome profile can only be attached to one Machine at a time. Two OS processes supervised from one entrypoint keeps everything on the single Machine/volume this app already uses, at no extra infrastructure cost.
+
+The `RUN_WORKER_IN_WEB_PROCESS` bootstrap setting (default `true`) controls which mode `main.py` runs in:
+- **`true`** (local dev default) — `python main.py` alone starts the web server *and* the scraper loop as a background thread (`scraper.runner.ScraperRunner`), exactly like before this split existed. Nothing changes for local development.
+- **`false`** (set in `fly.toml`'s `[env]`) — the web process only serves the dashboard/API; `worker.py` is expected to be running the scrape loop as its own process. Leaving this `true` while also running `worker.py` would run the scrape loop twice.
+
+**Cross-process state:** `scraper.state.health_state` and `scraper.runtime_state.runtime_state` are in-memory, per-process singletons (used by `/api/health`, `/api/status`, and the dashboard's live log tail/session banner). Splitting into two processes means the web process's own copies are never mutated directly anymore. Rather than adding new infrastructure to bridge that gap, the worker process publishes small, best-effort JSON/log files onto the same data volume the SQLite DB already lives on (`scraper/worker_status.py`); the web process reads from those files, falling back to its own in-memory state if nothing has been published yet (e.g. right at boot, or when running as a single process). Both `health_state` and `runtime_state` write through to these files on every update, so this works transparently whether the app is split into two processes, run as one (local dev), or under test.
+
+**Migration safety:** both processes call `init_db()` (and therefore `run_migrations()`) independently at startup. Since all migrations are idempotent `CREATE ... IF NOT EXISTS` DDL, the only real risk is both processes racing to record the same migration as applied; `run_migrations()` treats the resulting `schema_migrations` primary-key conflict as a benign "already applied by the other process" case rather than a hard failure.
 
 ---
 

@@ -7,6 +7,7 @@ import sqlite3
 import json
 
 from scraper.logging import log, log_event
+from scraper.config import get_settings
 from scraper.state import health_state
 from scraper.resilience import session_breaker, get_group_breaker, get_next_sleep_seconds
 from scraper.error_reporting import notify_exception
@@ -31,6 +32,8 @@ from scraper.facebook_parser import (
 )
 from scraper.runtime_state import runtime_state
 from scraper.notifications import dispatch_pending_alerts
+from scraper.blob_store import save_post_screenshot
+from scraper.scrape_types import ScrapedMatch
 
 
 def capture_element_screenshot_base64(driver, element) -> str | None:
@@ -106,7 +109,7 @@ def capture_element_screenshot_base64(driver, element) -> str | None:
         log(f"[screenshot] Failed to capture element screenshot: {e}")
     return None
 
-def save_posts(conn, posts, db_keywords, group_name: str) -> int:
+def save_posts(conn, posts: list[ScrapedMatch], db_keywords, group_name: str) -> int:
     if not posts:
         log("[db] No posts to save")
         return 0
@@ -134,38 +137,18 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
     seen_signatures_this_batch = set()
     matched_seen_records: list[tuple[str, str, str | None]] = []
 
-    for post_tuple in posts:
-        match_rationale = None
-        alert_images_b64 = []
-        if len(post_tuple) >= 12:
-            (
-                signature,
-                fb_post_id,
-                url,
-                fb_post_time,
-                author,
-                body,
-                image_urls,
-                group_url,
-                screenshot_b64,
-                matched_keyword,
-                match_rationale,
-                alert_images_b64,
-            ) = post_tuple[:12]
-        elif len(post_tuple) == 10:
-            signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64, matched_keyword = post_tuple
-        elif len(post_tuple) == 9:
-            signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url, screenshot_b64 = post_tuple
-            matched_keyword = None
-        elif len(post_tuple) == 8:
-            signature, fb_post_id, url, fb_post_time, author, body, image_urls, group_url = post_tuple
-            screenshot_b64 = None
-            matched_keyword = None
-        else:
-            signature, fb_post_id, url, fb_post_time, author, body, image_urls = post_tuple
-            group_url = None
-            screenshot_b64 = None
-            matched_keyword = None
+    for match in posts:
+        signature = match.signature
+        fb_post_id = match.fb_post_id
+        url = match.url
+        fb_post_time = match.fb_post_time
+        author = match.author
+        body = match.body
+        image_urls = match.image_urls
+        group_url = match.group_url
+        screenshot_b64 = match.screenshot_b64
+        matched_keyword = match.matched_keyword
+        match_rationale = match.match_rationale
 
         canon_url = canonicalize_url(url) if url else url
         sig_for_log = signature or ""
@@ -200,6 +183,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
             matched_keyword = find_matching_keyword(body, db_keywords)
 
         image_json = json.dumps(image_urls or [])
+        screenshot_path = save_post_screenshot(screenshot_b64)
 
         try:
             cur.execute(
@@ -216,7 +200,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
                     group_url,
                     matched_keyword,
                     alert_sent,
-                    screenshot
+                    screenshot_path
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
@@ -231,7 +215,7 @@ def save_posts(conn, posts, db_keywords, group_name: str) -> int:
                     group_url,
                     matched_keyword,
                     0,
-                    screenshot_b64,
+                    screenshot_path,
                 ),
             )
             inserted += 1
@@ -297,14 +281,23 @@ def scrape_once(driver, conn, group_id: int, group_name: str, group_url: str, se
     finalize_scrape(conn, ctx, posts_to_save, state.db_keywords)
 
 
-def main_loop():
+def main_loop(stop_event=None):
+    """Run the scrape cycle loop until `stop_event` is set (if provided).
+
+    `stop_event` is a `threading.Event` used for cooperative, graceful
+    shutdown: it is checked at the top of every cycle and used in place of a
+    plain `time.sleep()` between cycles so a shutdown request interrupts the
+    inter-cycle wait immediately instead of blocking for up to
+    `max_interval_seconds`. When `stop_event` is None (the default, and what
+    all existing tests exercise), behavior is unchanged from before.
+    """
     conn = init_db()
     driver = None
 
-    import scraper.scraper as scr
+    settings = get_settings()
     log_event("INFO", "scraper", "scraper_startup", "Starting background scraper thread", {
-        "db_path": os.path.abspath(scr.DB_PATH),
-        "headless": scr.HEADLESS
+        "db_path": os.path.abspath(settings.DB_PATH),
+        "headless": settings.HEADLESS
     })
 
     health_state.update(
@@ -312,7 +305,7 @@ def main_loop():
         scraper_loop_alive=True
     )
 
-    while True:
+    while stop_event is None or not stop_event.is_set():
         # 1. Load runtime settings
         settings = RuntimeSettings.load_from_db(conn)
 
@@ -454,6 +447,12 @@ def main_loop():
         consec_failures = health_state.get_snapshot()["consecutive_cycle_failures"]
         wait_s = get_next_sleep_seconds(consec_failures, settings.min_interval_seconds, settings.max_interval_seconds)
         health_state.update(current_backoff_seconds=wait_s)
-        
+
         log(f"[main] Sleeping for {int(wait_s)} seconds...")
-        time.sleep(wait_s)
+        if stop_event is not None:
+            stop_event.wait(timeout=wait_s)
+        else:
+            time.sleep(wait_s)
+
+    health_state.update(scraper_loop_alive=False)
+    log("[main] Scraper loop stopped (shutdown requested)")

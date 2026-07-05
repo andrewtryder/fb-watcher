@@ -14,8 +14,8 @@ def healthz():
 @router.get("/readyz")
 def readyz():
     try:
-        import scraper.config as config
-        db_path = getattr(config, "DB_PATH", "data/posts.db")
+        from scraper.config import get_settings
+        db_path = get_settings().DB_PATH
         conn = sqlite3.connect(db_path)
         conn.execute("SELECT 1")
         conn.close()

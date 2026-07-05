@@ -21,9 +21,10 @@ def reset_group_breakers():
 @pytest.fixture
 def temp_db_conn(tmp_path, monkeypatch):
     import scraper.scraper as scr
+    from scraper.config import get_settings
 
     db_path = str(tmp_path / "main_loop.db")
-    monkeypatch.setattr(scr, "DB_PATH", db_path)
+    monkeypatch.setattr(get_settings(), "DB_PATH", db_path)
     conn = scr.init_db()
     cur = conn.cursor()
     cur.execute(
