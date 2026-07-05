@@ -7,6 +7,7 @@ import hashlib
 import json
 from scraper.logging import log
 from scraper.error_reporting import notify_exception
+from scraper.db_migrations import run_migrations
 
 PARSED_POSTS_TOTAL_KEY = "parsed_posts_total"
 IMAGES_PROCESSED_TOTAL_KEY = "images_processed_total"
@@ -17,24 +18,28 @@ VISION_USAGE_KEYS = {
 }
 
 def get_db_path() -> str:
-    import scraper.config as config
-    return getattr(config, "DB_PATH", "data/posts.db")
+    from scraper.config import get_settings
+    return get_settings().DB_PATH
 
 def get_target_urls() -> list:
-    import scraper.config as config
-    return getattr(config, "TARGET_URLS", [])
+    from scraper.config import get_settings
+    return get_settings().TARGET_URLS
 
 def get_keywords() -> list:
-    import scraper.config as config
-    return getattr(config, "KEYWORDS", [])
+    from scraper.config import get_settings
+    return get_settings().KEYWORDS
 
 def get_vision_max_images_per_post() -> int:
-    import scraper.config as config
-    return getattr(config, "VISION_MAX_IMAGES_PER_POST", 2)
+    from scraper.config import get_settings
+    return get_settings().VISION_MAX_IMAGES_PER_POST
 
 def configure_sqlite_connection(conn: sqlite3.Connection) -> None:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
+    # Have SQLite retry internally for up to 5s instead of raising "database is
+    # locked" immediately when the web process and scraper thread contend for
+    # the same file.
+    conn.execute("PRAGMA busy_timeout = 5000")
 
 def init_db():
     db_path = get_db_path()
@@ -43,53 +48,38 @@ def init_db():
     configure_sqlite_connection(conn)
     cur = conn.cursor()
 
-    # Base schema
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS posts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            created_at   TEXT NOT NULL,
-            author       TEXT,
-            body         TEXT,
-            url          TEXT,
-            image_urls   TEXT,
-            fb_post_id   TEXT,
-            fb_post_time TEXT,
-            signature    TEXT,
-            group_url    TEXT,
-            matched_keyword TEXT,
-            alert_sent   INTEGER DEFAULT 0
-        )
-        """
-    )
-    conn.commit()
+    # Schema (tables + indexes) is defined by versioned files under
+    # scraper/migrations/ and applied here. See scraper/db_migrations.py for
+    # details; in short, it's safe to run against a brand new database, a
+    # fully up to date one, or one created by the pre-migration-system
+    # init_db() code.
+    run_migrations(conn)
 
-    # Groups schema
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS groups (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            name TEXT NOT NULL,
-            url TEXT UNIQUE NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
+    # Safety net: CREATE TABLE IF NOT EXISTS (used by the migrations above)
+    # cannot retroactively add columns to a posts table that already exists
+    # but predates them. These columns were originally introduced via ad hoc
+    # ALTER TABLE statements before the migration system existed, so keep
+    # backfilling them defensively for any database still missing them.
+    for col_name, col_type in [
+        ("group_url", "TEXT"),
+        ("matched_keyword", "TEXT"),
+        ("alert_sent", "INTEGER DEFAULT 0"),
+        ("screenshot", "TEXT"),
+        ("link_valid", "INTEGER"),
+    ]:
+        try:
+            cur.execute(f"ALTER TABLE posts ADD COLUMN {col_name} {col_type}")
+            conn.commit()
+            log(f"[db] Added {col_name} column to existing database")
+        except sqlite3.OperationalError:
+            pass
 
-    # Keywords schema
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS keywords (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            word TEXT UNIQUE NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
+    # The steps below are one-time *data* fixups for older databases (as
+    # opposed to schema changes, which now live in scraper/migrations/).
+    # They're idempotent/defensive so it's cheap to keep re-checking them on
+    # every startup.
 
-    # Migration check: keywords table
+    # Data fixup: keywords table
     try:
         cur.execute("PRAGMA table_info(keywords)")
         columns = [row[1] for row in cur.fetchall()]
@@ -117,18 +107,7 @@ def init_db():
     except sqlite3.Error as migration_err:
         log(f"[db] Failed during keywords table migration: {migration_err}")
 
-    # Settings schema
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS settings (
-            key TEXT PRIMARY KEY,
-            value TEXT
-        )
-        """
-    )
-    conn.commit()
-
-    # Migration step: Delete any stored smtp_password to prevent plaintext SQLite storage
+    # Data fixup: delete any stored smtp_password to prevent plaintext SQLite storage
     try:
         cur.execute("DELETE FROM settings WHERE key = 'smtp_password'")
         conn.commit()
@@ -163,46 +142,7 @@ def init_db():
     except sqlite3.Error as migration_err:
         log(f"[db] Failed during group table seeding: {migration_err}")
 
-    # Migrations for posts table
-    for col_def in [
-        ("group_url", "TEXT"),
-        ("matched_keyword", "TEXT"),
-        ("alert_sent", "INTEGER DEFAULT 0"),
-        ("screenshot", "TEXT"),
-        ("link_valid", "INTEGER")
-    ]:
-        col_name, col_type = col_def
-        try:
-            cur.execute(f"ALTER TABLE posts ADD COLUMN {col_name} {col_type}")
-            conn.commit()
-            log(f"[db] Added {col_name} column to existing database")
-        except sqlite3.OperationalError:
-            pass
-
-    # Unique index composite
-    try:
-        cur.execute("DROP INDEX IF EXISTS idx_posts_url")
-        conn.commit()
-    except sqlite3.Error:
-        pass
-
-    try:
-        cur.execute("CREATE UNIQUE INDEX idx_posts_url_group ON posts(url, group_url)")
-        conn.commit()
-    except sqlite3.Error:
-        pass
-
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_posts_matched_keyword ON posts(matched_keyword)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_posts_matched_created ON posts(matched_keyword, created_at DESC)")
-    cur.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_posts_matched_only_created
-        ON posts(created_at DESC) WHERE matched_keyword IS NOT NULL
-        """
-    )
-    conn.commit()
-
-    # Migrate signatures
+    # Data fixup: migrate signatures
     try:
         cur.execute("SELECT id, signature FROM posts WHERE signature IS NOT NULL")
         rows = cur.fetchall()
@@ -218,101 +158,6 @@ def init_db():
             log(f"[db] Migrated {len(updates)} post signatures to new time-agnostic format")
     except sqlite3.Error as e:
         log(f"[db] Failed to migrate post signatures: {e}")
-
-    # Vision cache & seen_posts
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS vision_image_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            processed_at TEXT NOT NULL,
-            image_url_hash TEXT NOT NULL,
-            image_url TEXT,
-            cache_hit INTEGER DEFAULT 0
-        )
-        """
-    )
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_vision_events_processed_at ON vision_image_events(processed_at)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_vision_events_url_hash ON vision_image_events(image_url_hash)")
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS vision_image_cache (
-            image_url_hash TEXT PRIMARY KEY,
-            image_url TEXT,
-            matched_keyword TEXT,
-            match_rationale TEXT,
-            image_b64 TEXT,
-            processed_at TEXT NOT NULL
-        )
-        """
-    )
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS seen_posts (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            signature TEXT NOT NULL,
-            fb_post_id TEXT,
-            group_url TEXT NOT NULL,
-            seen_at TEXT NOT NULL,
-            UNIQUE(signature, group_url)
-        )
-        """
-    )
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_seen_posts_fb_post_id ON seen_posts(fb_post_id, group_url)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_seen_posts_group_seen ON seen_posts(group_url, seen_at)")
-    conn.commit()
-
-    # Post processing decisions log schema
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS post_processing_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            run_id TEXT NOT NULL,
-            scraped_at TEXT NOT NULL,
-            group_url TEXT NOT NULL,
-            author TEXT,
-            post_time TEXT,
-            body TEXT,
-            image_urls TEXT,
-            fb_post_id TEXT,
-            signature TEXT,
-            matched INTEGER NOT NULL,
-            matched_keyword TEXT,
-            skip_reason TEXT,
-            process_log TEXT,
-            vision_run INTEGER NOT NULL DEFAULT 0,
-            vision_results TEXT
-        )
-        """
-    )
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_post_proc_logs_run ON post_processing_logs(run_id)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_post_proc_logs_scraped ON post_processing_logs(scraped_at DESC)")
-    conn.commit()
-
-    # Login debug bundles schema
-    cur.execute(
-        """
-        CREATE TABLE IF NOT EXISTS login_debug_bundles (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            attempt_id TEXT NOT NULL UNIQUE,
-            created_at TEXT NOT NULL,
-            updated_at TEXT,
-            status TEXT NOT NULL DEFAULT 'in_progress',
-            trigger TEXT,
-            failure_stage TEXT,
-            login_classification TEXT,
-            session_status_reason TEXT,
-            target_group_url TEXT,
-            current_url TEXT,
-            manifest_json TEXT,
-            zip_blob BLOB,
-            zip_size_bytes INTEGER,
-            zip_sha256 TEXT,
-            expires_at TEXT
-        )
-        """
-    )
-    conn.commit()
-
 
     # Seed default keywords
     keywords = get_keywords()
@@ -601,17 +446,18 @@ def increment_vision_usage(conn, provider: str, count: int = 1) -> None:
         log(f"[db] Error incrementing {count_key}: {e}")
 
 def get_vision_usage_stats(conn) -> dict:
-    import scraper.config as config
+    from scraper.config import get_settings
+    settings = get_settings()
     current_month = _current_vision_month()
     return {
         "azure": {
             "count": get_vision_usage(conn, "azure"),
-            "limit": getattr(config, "AZURE_VISION_MONTHLY_LIMIT", 5000),
+            "limit": settings.AZURE_VISION_MONTHLY_LIMIT,
             "month": current_month,
         },
         "google": {
             "count": get_vision_usage(conn, "google"),
-            "limit": getattr(config, "GOOGLE_VISION_MONTHLY_LIMIT", 1000),
+            "limit": settings.GOOGLE_VISION_MONTHLY_LIMIT,
             "month": current_month,
         },
     }
@@ -918,15 +764,33 @@ def load_expired_seen_signatures(conn, group_url: str, unmatched_recheck_hours: 
     return eligible
 
 def prune_old_posts(conn):
+    from scraper.blob_store import delete_post_screenshot_file
+
     cur = conn.cursor()
     try:
         three_days_ago = (dt.datetime.now(dt.UTC) - dt.timedelta(days=3)).isoformat()
+        # Unmatched posts never have a screenshot in practice (it's only
+        # captured on a keyword match), but fetch+clean up any paths
+        # defensively so a future change can't silently orphan files.
+        try:
+            cur.execute(
+                "SELECT screenshot_path FROM posts WHERE created_at < ? AND matched_keyword IS NULL",
+                (three_days_ago,),
+            )
+            screenshot_paths = [row[0] for row in cur.fetchall() if row[0]]
+        except sqlite3.OperationalError:
+            # Older/ad-hoc posts tables (e.g. in tests) may not have this
+            # column; there's nothing on disk to clean up in that case.
+            screenshot_paths = []
+
         cur.execute(
             "DELETE FROM posts WHERE created_at < ? AND matched_keyword IS NULL",
             (three_days_ago,),
         )
         deleted = cur.rowcount
         conn.commit()
+        for path in screenshot_paths:
+            delete_post_screenshot_file(path)
 
         if deleted > 0:
             log(f"[db] Pruned {deleted} unmatched posts older than 3 days")

@@ -9,25 +9,26 @@ description = "FastAPI + Selenium + SQLite Facebook group watcher"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "selenium>=4.25.0",
-    "undetected-chromedriver>=3.5.5",
-    "fastapi",
-    "uvicorn[standard]",
-    "jinja2",
-    "python-multipart",
-    "Pillow",
-    "google-cloud-vision",
-    "requests",
-    "honeybadger",
-    "setuptools",
-    "beautifulsoup4",
+    "selenium>=4.25.0,<5.0.0",
+    "undetected-chromedriver>=3.5.5,<4.0.0",
+    "fastapi>=0.139.0,<0.140.0",
+    "pydantic>=2.13.0,<3.0.0",
+    "uvicorn[standard]>=0.50.0,<0.51.0",
+    "jinja2>=3.1.6,<4.0.0",
+    "python-multipart>=0.0.32,<0.0.33",
+    "Pillow>=12.3.0,<13.0.0",
+    "google-cloud-vision>=3.15.0,<4.0.0",
+    "requests>=2.34.2,<3.0.0",
+    "honeybadger>=1.2.3,<2.0.0",
+    "setuptools>=83.0.0",
+    "beautifulsoup4>=4.15.0,<5.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest",
-    "httpx",
-    "ruff",
+    "pytest>=9.1.1,<10.0.0",
+    "httpx>=0.28.1,<0.29.0",
+    "ruff>=0.15.20,<0.16.0",
 ]
 
 [tool.pytest.ini_options]
@@ -60,3 +61,6 @@ exclude = [
 
 [tool.setuptools]
 packages = ["app", "scraper"]
+
+[tool.setuptools.package-data]
+scraper = ["migrations/*.sql"]

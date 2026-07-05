@@ -3,6 +3,7 @@ import os
 import base64
 import smtplib
 import datetime as dt
+from dataclasses import dataclass
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from email.mime.image import MIMEImage
@@ -12,18 +13,32 @@ from scraper.logging import log, log_event
 from scraper.db import get_setting, set_setting
 from scraper.resilience import smtp_breaker
 from scraper.state import health_state
+from scraper.blob_store import load_post_screenshot_base64
+
+
+@dataclass(frozen=True)
+class NotificationResult:
+    """Outcome of a single send_alert() dispatch attempt.
+
+    `sent` is the only field callers should use to decide whether it is safe
+    to mark a post/alert as delivered — never infer success from the absence
+    of an exception.
+    """
+    sent: bool
+    provider: str
+    reason: str | None = None
 
 def get_smtp_server() -> str:
-    import scraper.config as config
-    return getattr(config, "SMTP_SERVER", "smtp.gmail.com")
+    from scraper.config import get_settings
+    return get_settings().SMTP_SERVER
 
 def get_smtp_port() -> int:
-    import scraper.config as config
-    return getattr(config, "SMTP_PORT", 587)
+    from scraper.config import get_settings
+    return get_settings().SMTP_PORT
 
 def get_smtp_user() -> str:
-    import scraper.config as config
-    return getattr(config, "SMTP_USER", "")
+    from scraper.config import get_settings
+    return get_settings().SMTP_USER
 
 def get_smtp_password() -> str:
     # Deprecated default, fallback to get_smtp_password_from_env
@@ -33,8 +48,8 @@ def get_smtp_password_from_env() -> str:
     return os.getenv("SMTP_PASSWORD", "").strip("'\"").strip()
 
 def get_alert_recipient() -> str:
-    import scraper.config as config
-    return getattr(config, "ALERT_RECIPIENT", "")
+    from scraper.config import get_settings
+    return get_settings().ALERT_RECIPIENT
 
 def send_alert(
     conn,
@@ -49,7 +64,7 @@ def send_alert(
     post_text: str = None,
     match_rationale: str = None,
     images_base64: list[str] = None,
-):
+) -> NotificationResult:
     log(f"🔔 [ALERT] [{alert_type.upper()}] {message}")
 
     from scraper.settings import RuntimeSettings
@@ -58,7 +73,7 @@ def send_alert(
     provider = settings.notification_provider
     if provider == "none":
         log("[alert] Notification provider is set to 'none'. Skipping alert dispatch.")
-        return
+        return NotificationResult(sent=False, provider="none", reason="Notification provider is disabled")
 
     if provider == "pushover":
         from scraper.pushover import send_pushover_message
@@ -66,7 +81,9 @@ def send_alert(
         app_key = settings.pushover_app_key
         if not user_key or not app_key:
             log("[alert] Pushover credentials not configured, skipping Pushover dispatch.")
-            return
+            return NotificationResult(
+                sent=False, provider="pushover", reason="Pushover credentials not configured"
+            )
 
         title = f"[{subject_prefix or 'FB Watcher'}] Match: \"{keyword}\" — by {author}" if (keyword and author) else (f"[{subject_prefix}] ALERT: {alert_type.upper()}" if subject_prefix else f"ALERT: {alert_type.upper()}")
         resolved_screenshot = screenshot_base64
@@ -85,9 +102,10 @@ def send_alert(
             now_iso = dt.datetime.now(dt.UTC).isoformat()
             health_state.update(last_alert_sent_at=now_iso)
             set_setting(conn, "last_alert_sent_at", now_iso)
+            return NotificationResult(sent=True, provider="pushover")
         else:
             log(f"[alert] Failed to send Pushover alert: {err_msg}")
-        return
+            return NotificationResult(sent=False, provider="pushover", reason=err_msg)
 
     # Fallback/Default to Email (if provider is 'email')
     smtp_server = get_setting(conn, "smtp_server", get_smtp_server())
@@ -101,12 +119,14 @@ def send_alert(
 
     if not smtp_user or not smtp_password:
         log("[alert] SMTP credentials (user/password) not configured, skipping email dispatch.")
-        return
+        return NotificationResult(
+            sent=False, provider="email", reason="SMTP credentials (user/password) not configured"
+        )
 
     # Check if SMTP circuit breaker is open
     if not smtp_breaker.allow_execution():
         log_event("WARNING", "smtp", "smtp_breaker_active", "SMTP circuit breaker is OPEN. Skipping email alert dispatch.")
-        return
+        return NotificationResult(sent=False, provider="email", reason="SMTP circuit breaker is open")
 
     try:
         if keyword and author:
@@ -257,6 +277,7 @@ def send_alert(
         now_iso = dt.datetime.now(dt.UTC).isoformat()
         health_state.update(last_alert_sent_at=now_iso)
         set_setting(conn, "last_alert_sent_at", now_iso)
+        return NotificationResult(sent=True, provider="email")
 
     except Exception as e:
         log_event("ERROR", "smtp", "smtp_send_failure", f"Failed to send email alert: {e}")
@@ -267,6 +288,7 @@ def send_alert(
             last_error_message=str(e),
             last_error_at=dt.datetime.now(dt.UTC).isoformat()
         )
+        return NotificationResult(sent=False, provider="email", reason=str(e))
 
 
 def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
@@ -275,7 +297,7 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
     if group_name:
         cur.execute(
             """
-            SELECT id, author, body, url, matched_keyword, screenshot, group_url
+            SELECT id, author, body, url, matched_keyword, screenshot, screenshot_path, group_url
             FROM posts
             WHERE matched_keyword IS NOT NULL AND alert_sent = 0
               AND group_url IN (
@@ -288,7 +310,7 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
     else:
         cur.execute(
             """
-            SELECT id, author, body, url, matched_keyword, screenshot, group_url
+            SELECT id, author, body, url, matched_keyword, screenshot, screenshot_path, group_url
             FROM posts
             WHERE matched_keyword IS NOT NULL AND alert_sent = 0
             ORDER BY id
@@ -300,7 +322,8 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
         return 0
 
     dispatched = 0
-    for row_id, author, body, url, matched_keyword, screenshot_b64, row_group_url in rows:
+    for row_id, author, body, url, matched_keyword, legacy_screenshot_b64, screenshot_path, row_group_url in rows:
+        screenshot_b64 = load_post_screenshot_base64(screenshot_path, legacy_screenshot_b64)
         subject_group = group_name
         if not subject_group and row_group_url:
             cur.execute("SELECT name FROM groups WHERE url = ? LIMIT 1", (row_group_url,))
@@ -311,7 +334,7 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
         alert_images_b64 = [screenshot_b64] if screenshot_b64 else []
 
         try:
-            send_alert(
+            result = send_alert(
                 conn,
                 "keyword_match",
                 f"Keyword '{matched_keyword}' matched in post by {author} in group '{subject_group}' — {url}",
@@ -324,10 +347,18 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
                 match_rationale=match_rationale,
                 images_base64=alert_images_b64,
             )
-            cur.execute("UPDATE posts SET alert_sent = 1 WHERE id = ?", (row_id,))
-            dispatched += 1
         except Exception as e:
             log(f"[alert] Failed to dispatch pending alert for post id={row_id}: {e}")
+            continue
+
+        if result.sent:
+            cur.execute("UPDATE posts SET alert_sent = 1 WHERE id = ?", (row_id,))
+            dispatched += 1
+        else:
+            log(
+                f"[alert] Alert not delivered for post id={row_id} "
+                f"(provider={result.provider}, reason={result.reason}); leaving alert_sent=0 for retry."
+            )
 
     if dispatched:
         conn.commit()

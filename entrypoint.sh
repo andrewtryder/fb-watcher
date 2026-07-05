@@ -13,6 +13,7 @@ else
     echo "WARNING: Failed to allocate swapfile. Continuing without swap."
 fi
 
-# Start the main application
+# Start the web and worker processes under the supervisor (see
+# supervisor.py for why this isn't Fly's native process-groups feature).
 echo "Starting application..."
-exec python main.py
+exec python supervisor.py

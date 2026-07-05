@@ -66,9 +66,9 @@ def test_backoff_calculation():
 
 def test_log_redaction():
     # Secrets should be redacted in logging
-    import scraper.scraper as scr
-    scr.FB_PASSWORD = "SuperSecretPassword123"
-    scr.FB_EMAIL = "email@example.com"
+    from scraper.config import get_settings
+    get_settings().FB_PASSWORD = "SuperSecretPassword123"
+    get_settings().FB_EMAIL = "email@example.com"
     
     # Clear log buffer first
     LOG_BUFFER.clear()

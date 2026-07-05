@@ -27,13 +27,12 @@ RUN wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd6
 
 WORKDIR /app
 
-COPY pyproject.toml README.md ./
-COPY scraper/ scraper/
-COPY app/ app/
-RUN pip install --no-cache-dir .
-
-# Copy everything from the project root (including main.py and templates)
+# Copy the full build context once, then install. This app's package build
+# (setuptools packages=["app", "scraper"]) needs the whole source tree
+# present anyway, so a single COPY + install afterwards is simpler than
+# copying dependency-relevant files twice.
 COPY . .
+RUN pip install --no-cache-dir .
 
 # Make entrypoint script executable
 RUN chmod +x entrypoint.sh

@@ -15,6 +15,11 @@ primary_region = 'ewr'
   LOGIN_DEBUG_DIR = '/data/debug/login'
   DB_PATH = '/data/posts.db'
   HEADLESS = '1'
+  # entrypoint.sh runs supervisor.py, which starts the web (main.py) and
+  # worker (worker.py) processes separately; the web process must not also
+  # start its own in-thread scraper loop or the loop would run twice. See
+  # README's "Process split" section.
+  RUN_WORKER_IN_WEB_PROCESS = 'false'
 
 [[mounts]]
   source = 'watcher_data'

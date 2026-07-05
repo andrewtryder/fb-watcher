@@ -20,8 +20,13 @@ from main import app, canonicalize_group_url
 def client():
     # Force DB initialization for testing
     import scraper.scraper as scr
-    scr.TARGET_URLS = []
-    scr.DB_PATH = TEMP_DB_PATH
+    from scraper.config import get_settings
+    get_settings().TARGET_URLS = []
+    get_settings().DB_PATH = TEMP_DB_PATH
+    # This module exercises the dashboard API against a real DB it mutates
+    # directly; a real background scraper loop running concurrently serves
+    # no purpose here and only risks flakiness/slower tests.
+    get_settings().RUN_WORKER_IN_WEB_PROCESS = False
     scr.init_db()
     
     # Clean up any seeded groups/keywords to start fresh
@@ -60,6 +65,15 @@ def test_canonicalize_group_url():
         canonicalize_group_url("https://google.com")
     with pytest.raises(ValueError):
         canonicalize_group_url("https://www.facebook.com/somepage")
+
+    # Lookalike hosts that merely contain "facebook.com" as a substring must
+    # be rejected, not just hosts that don't contain it at all.
+    with pytest.raises(ValueError):
+        canonicalize_group_url("https://facebook.com.evil.com/groups/123456/")
+    with pytest.raises(ValueError):
+        canonicalize_group_url("https://evilfacebook.com/groups/123456/")
+    with pytest.raises(ValueError):
+        canonicalize_group_url("https://notfacebook.com/groups/123456/")
 
 def test_unauthenticated_api(client):
     # API endpoints should fail without authorization
@@ -334,6 +348,21 @@ def test_bulk_delete_empty_ids(client, auth_cookie):
     assert resp.json()["deleted"] == 0
 
 
+def test_bulk_delete_rejects_oversized_ids_list(client, auth_cookie):
+    from app.models import MAX_BULK_DELETE_IDS
+
+    cookies = {"session_token": auth_cookie}
+    too_many_ids = list(range(1, MAX_BULK_DELETE_IDS + 2))
+    resp = client.post("/api/posts/bulk-delete", json={"ids": too_many_ids}, cookies=cookies)
+    assert resp.status_code == 422
+
+    # The maximum allowed count should still be accepted (validation only,
+    # no posts need to actually exist for this to pass request validation).
+    exactly_max_ids = list(range(1, MAX_BULK_DELETE_IDS + 1))
+    resp_ok = client.post("/api/posts/bulk-delete", json={"ids": exactly_max_ids}, cookies=cookies)
+    assert resp_ok.status_code == 200
+
+
 def test_status_parse_stats(client, auth_cookie):
     import sqlite3
     from datetime import datetime, UTC, timedelta
@@ -468,13 +497,13 @@ def test_status_vision_usage(client, auth_cookie):
 
 
 def test_login_debug_api(client, auth_cookie, tmp_path, monkeypatch):
-    import scraper.scraper as scr
+    from scraper.config import get_settings
 
     debug_dir = tmp_path / "login-debug"
     debug_dir.mkdir()
     (debug_dir / "20260624T120000_pre_login.png").write_bytes(b"png")
     (debug_dir / "20260624T120000_pre_login.html").write_text("<html></html>", encoding="utf-8")
-    monkeypatch.setattr(scr, "LOGIN_DEBUG_DIR", str(debug_dir))
+    monkeypatch.setattr(get_settings(), "LOGIN_DEBUG_DIR", str(debug_dir))
 
     cookies = {"session_token": auth_cookie}
     resp = client.get("/api/debug/login", cookies=cookies)
@@ -555,10 +584,11 @@ def test_list_keywords_groups_hits(client, auth_cookie):
 
 def test_init_db_creates_post_indexes(monkeypatch):
     import scraper.scraper as scr
+    from scraper.config import get_settings
 
     db_path = tempfile.NamedTemporaryFile(suffix=".db", delete=False).name
     try:
-        monkeypatch.setattr(scr, "DB_PATH", db_path)
+        monkeypatch.setattr(get_settings(), "DB_PATH", db_path)
         conn = scr.init_db()
         cur = conn.cursor()
         cur.execute(

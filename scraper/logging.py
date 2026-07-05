@@ -47,10 +47,11 @@ def redact_dict(data: dict) -> dict:
     return redacted
 
 def redact_message(message: str) -> str:
-    from scraper.config import FB_PASSWORD, FB_EMAIL, SMTP_PASSWORD
-    password = FB_PASSWORD
-    email = FB_EMAIL
-    smtp_pass = SMTP_PASSWORD
+    from scraper.config import get_settings
+    settings = get_settings()
+    password = settings.FB_PASSWORD
+    email = settings.FB_EMAIL
+    smtp_pass = settings.SMTP_PASSWORD
     
     redacted = message
     if password and len(password) > 3:

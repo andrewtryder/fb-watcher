@@ -20,8 +20,13 @@ from main import app
 def client():
     # Force DB initialization for testing
     import scraper.scraper as scr
-    scr.TARGET_URLS = []
-    scr.DB_PATH = TEMP_DB_PATH
+    from scraper.config import get_settings
+    get_settings().TARGET_URLS = []
+    get_settings().DB_PATH = TEMP_DB_PATH
+    # These tests assert exact health_state values they set themselves;
+    # a real background scraper loop racing to update the same state would
+    # make that flaky, and isn't needed to test the health endpoints.
+    get_settings().RUN_WORKER_IN_WEB_PROCESS = False
     scr.init_db()
     
     with TestClient(app) as c:

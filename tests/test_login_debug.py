@@ -9,6 +9,7 @@ import datetime as dt
 from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
+from scraper.config import override_settings
 from scraper.db import init_db
 from scraper.login_debug import (
     redact_url,
@@ -122,7 +123,7 @@ def test_build_login_debug_zip_contains_manifest(tmp_path):
         manifest_data = json.loads(z.read("manifest.json").decode())
         assert manifest_data["attempt_id"] == "test-123"
 
-def test_finalize_login_debug_bundle_stores_zip_blob(temp_db, tmp_path, monkeypatch):
+def test_finalize_login_debug_bundle_stores_zip_on_disk(temp_db, tmp_path, monkeypatch):
     monkeypatch.setattr("scraper.login_debug.get_login_debug_dir", lambda: str(tmp_path.parent))
     
     # Start attempt
@@ -145,14 +146,19 @@ def test_finalize_login_debug_bundle_stores_zip_blob(temp_db, tmp_path, monkeypa
     
     # Verify DB update
     cur = temp_db.cursor()
-    cur.execute("SELECT status, failure_stage, login_classification, zip_blob, zip_size_bytes FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,))
+    cur.execute("SELECT status, failure_stage, login_classification, zip_blob, zip_path, zip_size_bytes FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,))
     row = cur.fetchone()
     assert row is not None
     assert row[0] == "failed"
     assert row[1] == "mobile_post_submit"
     assert row[2] == "login_form"
-    assert len(row[3]) > 0
-    assert row[4] > 0
+    # Zip bytes are written to disk (see scraper/blob_store.py) rather than
+    # stored inline; the legacy zip_blob column stays empty going forward.
+    assert row[3] is None
+    assert row[4]
+    assert os.path.exists(row[4])
+    assert os.path.getsize(row[4]) > 0
+    assert row[5] > 0
     
     # Verify temp dir was cleaned up
     assert not os.path.exists(attempt_dir)
@@ -382,7 +388,7 @@ def test_repair_session_checkpoint_saves_db_bundle_and_alert_screenshot(temp_db,
     with patch("scraper.scrape_phases.scr.ensure_on_group_feed"), \
          patch("scraper.scrape_phases.scr.check_session_status", return_value=(False, "checkpoint URL")), \
          patch("scraper.scrape_phases.scr.dismiss_continue_as_dialog", return_value=False), \
-         patch("scraper.scrape_phases.scr.COOKIES_JSON_PATH", "/nonexistent/cookies.json"), \
+         override_settings(COOKIES_JSON_PATH="/nonexistent/cookies.json"), \
          patch("scraper.scrape_phases.scr.detect_risk_checkpoint", return_value="SMS_CHECKPOINT: checkpoint URL"), \
          patch("scraper.scrape_phases.capture_scrape_debug_bundle"), \
          patch("scraper.scrape_phases.scr.send_alert", side_effect=capture_alert):
@@ -394,12 +400,58 @@ def test_repair_session_checkpoint_saves_db_bundle_and_alert_screenshot(temp_db,
     assert alert_calls[0]["kwargs"].get("screenshot_base64") == "fakeScreenshotBase64"
 
     cur.execute(
-        "SELECT status, trigger, zip_blob, zip_size_bytes FROM login_debug_bundles WHERE trigger = ?",
+        "SELECT status, trigger, zip_path, zip_size_bytes FROM login_debug_bundles WHERE trigger = ?",
         ("checkpoint_detected",),
     )
     row = cur.fetchone()
     assert row is not None
     assert row[0] == "checkpoint"
     assert row[1] == "checkpoint_detected"
-    assert row[2] is not None and len(row[2]) > 0
+    assert row[2] is not None and os.path.exists(row[2])
     assert row[3] > 0
+
+
+def test_repair_session_returns_true_after_successful_relogin(temp_db, monkeypatch):
+    """A credential re-login that restores a healthy session must let the scrape continue.
+
+    Regression test: repair_session_if_needed() previously always returned False
+    after calling attempt_auto_login(), even when the post-relogin session check
+    (is_ok2) came back healthy.
+    """
+    from scraper.scrape_phases import build_scrape_context, repair_session_if_needed
+
+    cur = temp_db.cursor()
+    group_url = "https://m.facebook.com/groups/123456789"
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", group_url, dt.datetime.now(dt.UTC).isoformat()),
+    )
+    temp_db.commit()
+
+    driver = MagicMock()
+    ctx = build_scrape_context(temp_db, group_id=1, group_name="Test Group", group_url=group_url)
+
+    debug_bundle_calls = []
+
+    with patch("scraper.scrape_phases.scr.ensure_on_group_feed"), \
+         patch(
+             "scraper.scrape_phases.scr.check_session_status",
+             side_effect=[(False, "logged_out"), (True, "OK")],
+         ), \
+         patch("scraper.scrape_phases.scr.dismiss_continue_as_dialog", return_value=False), \
+         override_settings(
+             COOKIES_JSON_PATH="/nonexistent/cookies.json",
+             FB_EMAIL="user@example.com",
+             FB_PASSWORD="hunter2",
+         ), \
+         patch("scraper.scrape_phases.scr.detect_risk_checkpoint", return_value=None), \
+         patch("scraper.scrape_phases.scr.attempt_auto_login", return_value=True), \
+         patch(
+             "scraper.scrape_phases.capture_scrape_debug_bundle",
+             side_effect=lambda *a, **k: debug_bundle_calls.append(k.get("reason")),
+         ):
+        result = repair_session_if_needed(driver, temp_db, ctx)
+
+    assert result is True
+    # No failure debug bundle should be captured on the successful path.
+    assert debug_bundle_calls == []
