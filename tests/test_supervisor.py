@@ -31,7 +31,7 @@ SIGTERM_AWARE_SCRIPT = (
 @pytest.fixture(autouse=True)
 def fast_polling(monkeypatch):
     monkeypatch.setattr(supervisor, "POLL_INTERVAL_SECONDS", 0.05)
-    monkeypatch.setattr(supervisor, "WORKER_RESTART_BACKOFF_SECONDS", 0.1)
+    monkeypatch.setattr(supervisor, "RESTART_BACKOFF_SECONDS", 0.1)
     monkeypatch.setattr(supervisor, "CHILD_SHUTDOWN_TIMEOUT_SECONDS", 5)
     yield
     supervisor._shutting_down = False
@@ -57,11 +57,16 @@ def test_handle_shutdown_signal_sets_shutting_down_flag():
     supervisor._shutting_down = False
 
 
-def test_web_process_exit_stops_supervisor_with_its_exit_code():
-    thread, result = _run_supervise_in_thread(IMMEDIATE_EXIT_SCRIPT, LONG_LIVED_SCRIPT)
+def test_web_process_crash_is_restarted():
+    # Web exits immediately every time it starts; supervisor should keep
+    # restarting it (and thus never exit on its own) until we signal it.
+    thread, _result = _run_supervise_in_thread(IMMEDIATE_EXIT_SCRIPT, LONG_LIVED_SCRIPT)
+    time.sleep(0.5)  # let a couple of restart cycles happen
+    assert thread.is_alive(), "supervisor should still be running (worker process is alive)"
+
+    supervisor._shutting_down = True
     thread.join(timeout=10)
     assert not thread.is_alive()
-    assert result["exit_code"] == 7
 
 
 def test_worker_process_crash_is_restarted():
