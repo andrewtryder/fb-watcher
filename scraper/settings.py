@@ -127,7 +127,7 @@ class RuntimeSettings(BaseModel):
             settings_dict,
             "scan_target_candidates",
             "SCAN_TARGET_CANDIDATES",
-            max_new_posts_per_cycle,
+            bootstrap.SCAN_TARGET_CANDIDATES,
         )
         if scan_target_candidates <= 0:
             scan_target_candidates = max_new_posts_per_cycle
@@ -136,7 +136,7 @@ class RuntimeSettings(BaseModel):
             settings_dict,
             "max_matches_per_cycle",
             "MAX_MATCHES_PER_CYCLE",
-            max_new_posts_per_cycle,
+            bootstrap.MAX_MATCHES_PER_CYCLE,
         )
         if max_matches_per_cycle <= 0:
             max_matches_per_cycle = max_new_posts_per_cycle
@@ -147,9 +147,14 @@ class RuntimeSettings(BaseModel):
         if vision_max_images_per_post < 0:
             vision_max_images_per_post = 2
 
-        unmatched_recheck_hours = _int(settings_dict, "unmatched_recheck_hours", "UNMATCHED_RECHECK_HOURS", 0)
+        unmatched_recheck_hours = _int(
+            settings_dict,
+            "unmatched_recheck_hours",
+            "UNMATCHED_RECHECK_HOURS",
+            bootstrap.UNMATCHED_RECHECK_HOURS,
+        )
         if unmatched_recheck_hours < 0:
-            unmatched_recheck_hours = 0
+            unmatched_recheck_hours = bootstrap.UNMATCHED_RECHECK_HOURS
 
         vision_on_text_miss = _bool(
             settings_dict, "vision_on_text_miss", "VISION_ON_TEXT_MISS", bootstrap.VISION_ON_TEXT_MISS

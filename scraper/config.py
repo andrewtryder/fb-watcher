@@ -60,7 +60,8 @@ class BootstrapSettings(BaseModel):
     HEADLESS: bool = False
     MAX_NEW_POSTS_PER_CYCLE: int = 25
     SCAN_TARGET_CANDIDATES: int = 25
-    MAX_MATCHES_PER_CYCLE: int = 25
+    MAX_MATCHES_PER_CYCLE: int = 5
+    UNMATCHED_RECHECK_HOURS: int = 48
     FB_EMAIL: str = ""
     FB_PASSWORD: str = ""
     SMTP_SERVER: str = "smtp.gmail.com"
@@ -127,7 +128,8 @@ class BootstrapSettings(BaseModel):
             HEADLESS=os.getenv("HEADLESS", "0") == "1" or os.getenv("FIREFOX_HEADLESS", "0") == "1",
             MAX_NEW_POSTS_PER_CYCLE=int(os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25")),
             SCAN_TARGET_CANDIDATES=int(os.getenv("SCAN_TARGET_CANDIDATES", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25"))),
-            MAX_MATCHES_PER_CYCLE=int(os.getenv("MAX_MATCHES_PER_CYCLE", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25"))),
+            MAX_MATCHES_PER_CYCLE=int(os.getenv("MAX_MATCHES_PER_CYCLE", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"))),
+            UNMATCHED_RECHECK_HOURS=int(os.getenv("UNMATCHED_RECHECK_HOURS", "48")),
             FB_EMAIL=os.getenv("FB_EMAIL", "").strip("'\""),
             FB_PASSWORD=os.getenv("FB_PASSWORD", "").strip("'\""),
             SMTP_SERVER=os.getenv("SMTP_SERVER", "smtp.gmail.com").strip("'\""),

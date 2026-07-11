@@ -30,7 +30,7 @@ The scraper uses a **match-first funnel** to minimize slow Copy link navigation 
 
 Unmatched posts are **not** inserted into `posts`; they go to the lightweight `seen_posts` table for dedup.
 
-Diagnostic defaults are temporarily tuned for missed-match investigation: `max_new_posts_per_cycle`, `scan_target_candidates`, and `max_matches_per_cycle` default to `25`, while `unmatched_recheck_hours` defaults to `0`. A zero unmatched recheck interval intentionally disables unmatched TTL suppression in `seen_posts` for diagnosis; restore it to `48` after validation.
+Production defaults keep a deeper feed scan while limiting alert volume: `scan_target_candidates=25`, `max_matches_per_cycle=5`, and `unmatched_recheck_hours=48`. `max_new_posts_per_cycle=25` remains as a deprecated fallback for older runtime settings, but active scraping uses `scan_target_candidates` for feed depth and `max_matches_per_cycle` only for how many matches may be saved and notified during one group scrape.
 
 Internally, `run_match_funnel()` (`scraper/scrape_phases.py`) delegates each stage to a small, independently testable function rather than inlining everything: `extract_candidate()` (identity/expand/refresh/extract into a typed `ScrapedCandidate`), `check_duplicate_signature()` / `is_duplicate_fb_post_id()` (dedup), and `evaluate_text_match()` (keyword + freecycle classification into a `TextMatchResult`). Matches are collected as typed `ScrapedMatch` records (`scraper/scrape_types.py`) rather than positional tuples, and `save_posts()` (`scraper/jobs.py`) consumes them directly by field name.
 
@@ -77,9 +77,10 @@ We partition application configuration into three layers. The first is modeled b
    Loaded fresh on every scrape cycle / request via `RuntimeSettings.load_from_db(conn)` (`scraper/settings.py`). Resolution order per field is: value in the `settings` DB table → matching environment variable (read live) → current `BootstrapSettings` value → hardcoded default. These mutable application settings are stored in SQLite and can be modified directly on the **Settings** tab in the dashboard without redeploying:
    - `smtp_server` / `smtp_port` / `smtp_user` / `alert_recipient` (Note: The `SMTP_PASSWORD` is *never* stored in SQLite. It must be set as an environment variable/Fly secret.)
    - `min_interval_seconds` / `max_interval_seconds`
-   - `max_new_posts_per_cycle` (legacy/backward-compatible default for scan and match limits)
-   - `scan_target_candidates` / `max_matches_per_cycle`
-   - `unmatched_recheck_hours` (`0` disables unmatched TTL suppression for diagnostics; normally restore to `48`)
+   - `max_new_posts_per_cycle` (deprecated backward-compatible fallback; keep at `25`)
+   - `scan_target_candidates` (`25` by default; controls feed depth)
+   - `max_matches_per_cycle` (`5` by default; controls saved/notified matches per group cycle)
+   - `unmatched_recheck_hours` (`48` by default; `0` disables unmatched TTL suppression for diagnostics)
    - `vision_on_text_miss` / `vision_max_images_per_post`
    - `google_vision_enabled` / `azure_vision_endpoint` / `azure_vision_api_version`
    - `azure_vision_monthly_limit` / `google_vision_monthly_limit`
@@ -94,6 +95,54 @@ Schema changes (new tables/columns/indexes) live as versioned `.sql` files under
 Recent matching diagnostics add `rules_fingerprint` to `seen_posts` and `vision_image_cache`, plus `rules_fingerprint`, `keywords`, and `structured_fields` to `post_processing_logs`, so cached misses and unmatched deduplication are invalidated when matching rules change.
 
 To add a schema change: drop a new `000N_description.sql` file into `scraper/migrations/` with the relevant `CREATE TABLE`/`CREATE INDEX`/etc. statements (prefer `IF NOT EXISTS` where practical) — it will be picked up and applied automatically on the next process start. One-time *data* fixups for older rows (as opposed to schema changes) still live inline in `init_db()` in `scraper/db.py`.
+
+---
+
+## Restoring Production Runtime Settings
+
+Code defaults only apply when a setting is absent from SQLite. Existing deployments that were tuned for diagnosis should update the persisted runtime settings after deploying this version:
+
+```text
+scan_target_candidates = 25
+max_matches_per_cycle = 5
+unmatched_recheck_hours = 48
+max_new_posts_per_cycle = 25
+```
+
+Preferred path: open the dashboard **Settings** tab, set those four values, and save. The same values can also be posted through `/api/settings` by authenticated operators.
+
+Environment variables override code defaults when no SQLite value exists. Before deployment, check for and update any configured values for `SCAN_TARGET_CANDIDATES`, `MAX_MATCHES_PER_CYCLE`, `UNMATCHED_RECHECK_HOURS`, and `MAX_NEW_POSTS_PER_CYCLE`.
+
+If the UI/API is unavailable, operators can update SQLite directly:
+
+```sql
+INSERT OR REPLACE INTO settings (key, value)
+VALUES ('scan_target_candidates', '25');
+
+INSERT OR REPLACE INTO settings (key, value)
+VALUES ('max_matches_per_cycle', '5');
+
+INSERT OR REPLACE INTO settings (key, value)
+VALUES ('unmatched_recheck_hours', '48');
+
+INSERT OR REPLACE INTO settings (key, value)
+VALUES ('max_new_posts_per_cycle', '25');
+```
+
+Before deployment, report the pending keyword-match alert backlog:
+
+```sql
+SELECT COUNT(*)
+FROM posts
+WHERE matched_keyword IS NOT NULL
+  AND alert_sent = 0;
+```
+
+Matched posts, `seen_posts`, vision-cache rows, and pending alerts created during diagnosis are preserved. Existing diagnostic matches remain visible. Operators should explicitly choose either to allow pending alerts to dispatch normally after deployment, or to manually suppress a known diagnostic backlog after reviewing it.
+
+Pushover keyword-match notifications include the post link in both Pushover's native `url`/`url_title` fields and the message text. When a permalink is available, `url` is the canonical Facebook post permalink and `url_title` is `Open Post in Facebook`. If permalink extraction fails, the notification still sends: `url` falls back to the watched group URL, `url_title` is `Open Facebook group`, and the message states that the post permalink was unavailable.
+
+Rollback is configuration-only for steady-state tuning: restore the previous runtime values through the Settings UI/API or SQLite if needed, then redeploy the previous app version. Do not delete diagnostic matches, `seen_posts`, vision-cache records, or pending alerts unless an operator has reviewed and intentionally chosen that cleanup.
 
 ---
 

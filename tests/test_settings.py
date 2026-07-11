@@ -4,6 +4,7 @@ import tempfile
 import pytest
 from unittest.mock import patch
 from scraper.settings import RuntimeSettings
+from scraper.config import BootstrapSettings
 
 @pytest.fixture
 def temp_db():
@@ -121,15 +122,25 @@ def test_bool_and_int_parsing(temp_db):
         assert settings.google_vision_enabled is True
 
 
-def test_diagnostic_defaults(temp_db):
+def test_steady_state_defaults(temp_db):
     conn, _ = temp_db
     with patch.dict(os.environ, {}, clear=True):
         settings = RuntimeSettings.load_from_db(conn)
 
     assert settings.max_new_posts_per_cycle == 25
     assert settings.scan_target_candidates == 25
-    assert settings.max_matches_per_cycle == 25
-    assert settings.unmatched_recheck_hours == 0
+    assert settings.max_matches_per_cycle == 5
+    assert settings.unmatched_recheck_hours == 48
+
+
+def test_max_new_posts_only_legacy_fallback_for_missing_split_limits(temp_db):
+    conn, _ = temp_db
+    with patch.dict(os.environ, {"MAX_NEW_POSTS_PER_CYCLE": "11"}, clear=True):
+        settings = RuntimeSettings.load_from_db(conn, bootstrap=BootstrapSettings.load_from_env())
+
+    assert settings.max_new_posts_per_cycle == 11
+    assert settings.scan_target_candidates == 11
+    assert settings.max_matches_per_cycle == 11
 
 
 def test_send_alert_reads_password_from_env_only(temp_db):

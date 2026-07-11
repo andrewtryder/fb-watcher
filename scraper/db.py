@@ -189,11 +189,9 @@ def seed_default_settings(conn):
         "max_interval_seconds": os.getenv("MAX_INTERVAL_SECONDS", os.getenv("CYCLE_MAX_SECONDS", "600")),
         "max_new_posts_per_cycle": os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25"),
         "scan_target_candidates": os.getenv("SCAN_TARGET_CANDIDATES", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25")),
-        "max_matches_per_cycle": os.getenv("MAX_MATCHES_PER_CYCLE", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25")),
+        "max_matches_per_cycle": os.getenv("MAX_MATCHES_PER_CYCLE", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5")),
         "vision_max_images_per_post": os.getenv("VISION_MAX_IMAGES_PER_POST", "2"),
-        # Diagnostic default: 0 disables unmatched seen_posts TTL suppression.
-        # Restore to 48 after validating the missed-match investigation.
-        "unmatched_recheck_hours": os.getenv("UNMATCHED_RECHECK_HOURS", "0"),
+        "unmatched_recheck_hours": os.getenv("UNMATCHED_RECHECK_HOURS", "48"),
         "vision_on_text_miss": os.getenv("VISION_ON_TEXT_MISS", "1"),
         "google_vision_enabled": os.getenv("GOOGLE_VISION_ENABLED", "1"),
         "azure_vision_enabled": os.getenv("AZURE_VISION_ENABLED", "1"),
