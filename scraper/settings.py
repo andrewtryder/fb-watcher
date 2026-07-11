@@ -62,6 +62,8 @@ class RuntimeSettings(BaseModel):
     min_interval_seconds: int
     max_interval_seconds: int
     max_new_posts_per_cycle: int
+    scan_target_candidates: int
+    max_matches_per_cycle: int
     vision_max_images_per_post: int
     unmatched_recheck_hours: int
     vision_on_text_miss: bool
@@ -119,7 +121,25 @@ class RuntimeSettings(BaseModel):
             settings_dict, "max_new_posts_per_cycle", "MAX_NEW_POSTS_PER_CYCLE", bootstrap.MAX_NEW_POSTS_PER_CYCLE
         )
         if max_new_posts_per_cycle <= 0:
-            max_new_posts_per_cycle = 5
+            max_new_posts_per_cycle = 25
+
+        scan_target_candidates = _int(
+            settings_dict,
+            "scan_target_candidates",
+            "SCAN_TARGET_CANDIDATES",
+            max_new_posts_per_cycle,
+        )
+        if scan_target_candidates <= 0:
+            scan_target_candidates = max_new_posts_per_cycle
+
+        max_matches_per_cycle = _int(
+            settings_dict,
+            "max_matches_per_cycle",
+            "MAX_MATCHES_PER_CYCLE",
+            max_new_posts_per_cycle,
+        )
+        if max_matches_per_cycle <= 0:
+            max_matches_per_cycle = max_new_posts_per_cycle
 
         vision_max_images_per_post = _int(
             settings_dict, "vision_max_images_per_post", "VISION_MAX_IMAGES_PER_POST", bootstrap.VISION_MAX_IMAGES_PER_POST
@@ -127,9 +147,9 @@ class RuntimeSettings(BaseModel):
         if vision_max_images_per_post < 0:
             vision_max_images_per_post = 2
 
-        unmatched_recheck_hours = _int(settings_dict, "unmatched_recheck_hours", "UNMATCHED_RECHECK_HOURS", 48)
+        unmatched_recheck_hours = _int(settings_dict, "unmatched_recheck_hours", "UNMATCHED_RECHECK_HOURS", 0)
         if unmatched_recheck_hours < 0:
-            unmatched_recheck_hours = 48
+            unmatched_recheck_hours = 0
 
         vision_on_text_miss = _bool(
             settings_dict, "vision_on_text_miss", "VISION_ON_TEXT_MISS", bootstrap.VISION_ON_TEXT_MISS
@@ -169,6 +189,8 @@ class RuntimeSettings(BaseModel):
             min_interval_seconds=min_interval_seconds,
             max_interval_seconds=max_interval_seconds,
             max_new_posts_per_cycle=max_new_posts_per_cycle,
+            scan_target_candidates=scan_target_candidates,
+            max_matches_per_cycle=max_matches_per_cycle,
             vision_max_images_per_post=vision_max_images_per_post,
             unmatched_recheck_hours=unmatched_recheck_hours,
             vision_on_text_miss=vision_on_text_miss,

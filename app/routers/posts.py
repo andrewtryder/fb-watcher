@@ -36,7 +36,7 @@ def list_post_processing_logs(
     query = """
         SELECT id, run_id, scraped_at, group_url, author, post_time, body, image_urls,
                fb_post_id, signature, matched, matched_keyword, skip_reason, process_log,
-               vision_run, vision_results
+               vision_run, vision_results, rules_fingerprint, keywords, structured_fields
         FROM post_processing_logs
     """
     conditions = []
@@ -51,9 +51,13 @@ def list_post_processing_logs(
         params.append(group_url)
 
     if search:
-        conditions.append("(body LIKE ? OR author LIKE ? OR matched_keyword LIKE ? OR skip_reason LIKE ?)")
+        conditions.append(
+            "(body LIKE ? OR author LIKE ? OR fb_post_id LIKE ? OR signature LIKE ? "
+            "OR matched_keyword LIKE ? OR skip_reason LIKE ? OR process_log LIKE ? "
+            "OR rules_fingerprint LIKE ? OR keywords LIKE ? OR structured_fields LIKE ?)"
+        )
         search_val = f"%{search}%"
-        params.extend([search_val, search_val, search_val, search_val])
+        params.extend([search_val] * 10)
 
     if conditions:
         query += " WHERE " + " AND ".join(conditions)

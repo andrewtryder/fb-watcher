@@ -3,6 +3,7 @@
 extraction, dedup checks, and text-match evaluation."""
 from unittest.mock import MagicMock, patch
 
+import pytest
 from selenium.common.exceptions import StaleElementReferenceException
 
 from scraper.scrape_phases import (
@@ -11,6 +12,7 @@ from scraper.scrape_phases import (
     evaluate_text_match,
     extract_candidate,
     is_duplicate_fb_post_id,
+    scroll_and_prepare_feed,
 )
 from scraper.scrape_types import ScrapedCandidate
 
@@ -28,6 +30,20 @@ def _make_state(**overrides) -> FunnelState:
     )
     defaults.update(overrides)
     return FunnelState(**defaults)
+
+
+def test_scroll_uses_scan_target_candidates():
+    ctx = MagicMock()
+    ctx.group_name = "Test Group"
+    ctx.group_url = "https://m.facebook.com/groups/test"
+    ctx.settings.scan_target_candidates = 25
+    ctx.settings.max_new_posts_per_cycle = 5
+
+    with patch("scraper.scrape_phases.scr.scroll_feed", return_value={"final_candidate_count": 25}) as mock_scroll, \
+         patch("scraper.scrape_phases.scr.install_copy_link_hook"):
+        scroll_and_prepare_feed(MagicMock(), ctx)
+
+    assert mock_scroll.call_args.kwargs["target_candidates"] == 25
 
 
 # --- is_duplicate_fb_post_id -------------------------------------------------
@@ -87,6 +103,36 @@ def test_evaluate_text_match_matched_keyword():
     result = evaluate_text_match("free treadmill available", ["treadmill"], [], [])
     assert result.matched_keyword == "treadmill"
     assert result.skip_reason is None
+
+
+@pytest.mark.parametrize(
+    ("body", "keywords", "expected"),
+    [
+        ("Free table", ["table", "tables"], "table"),
+        ("Two tables available", ["table", "tables"], "tables"),
+        ("Free: table!", ["table"], "table"),
+        ("FREE TABLE", ["table"], "table"),
+        ("ta\u200bble available", ["table"], "table"),
+        ("tabletop game", ["table"], None),
+        ("chairs only", ["table", "tables"], None),
+    ],
+)
+def test_evaluate_text_match_normalizes_exact_keywords(body, keywords, expected):
+    result = evaluate_text_match(body, keywords, [], [])
+    assert result.matched_keyword == expected
+
+
+def test_matching_rules_fingerprint_changes_for_filters():
+    from scraper.matching_rules import matching_rules_fingerprint
+
+    base = matching_rules_fingerprint(["table"], [], [], vision_on_text_miss=True)
+    with_exclude = matching_rules_fingerprint(["table"], ["sold"], [], vision_on_text_miss=True)
+    with_required = matching_rules_fingerprint(["table"], [], ["free"], vision_on_text_miss=True)
+    same_sorted = matching_rules_fingerprint([" table "], [], [], vision_on_text_miss=True)
+
+    assert base == same_sorted
+    assert base != with_exclude
+    assert base != with_required
 
 
 def test_evaluate_text_match_excluded_keyword():

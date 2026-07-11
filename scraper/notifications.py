@@ -58,6 +58,7 @@ def send_alert(
     subject_prefix: str = "",
     screenshot_base64: str = None,
     post_url: str = None,
+    post_url_label: str = "Open Post in Facebook",
     author: str = None,
     keyword: str = None,
     body_snippet: str = None,
@@ -96,6 +97,7 @@ def send_alert(
             message=message,
             title=title,
             url=post_url,
+            url_title=post_url_label,
             screenshot_base64=resolved_screenshot,
         )
         if success:
@@ -144,6 +146,7 @@ def send_alert(
         # Build the HTML body
         open_btn_html = ""
         if post_url:
+            escaped_label = html_module.escape(post_url_label)
             open_btn_html = f"""
             <div style="text-align:center; margin: 24px 0;">
               <a href="{post_url}" style="
@@ -157,7 +160,7 @@ def send_alert(
                 padding: 14px 32px;
                 border-radius: 8px;
                 letter-spacing: 0.02em;
-              ">&#128279; Open Post in Facebook</a>
+              ">&#128279; {escaped_label}</a>
             </div>"""
 
         meta_parts = []
@@ -332,15 +335,19 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
 
         match_rationale = f'Keyword match in post text: "{matched_keyword}"'
         alert_images_b64 = [screenshot_b64] if screenshot_b64 else []
+        navigation_url = url or row_group_url
+        navigation_label = "Open Post in Facebook" if url else "Open Facebook group"
+        navigation_target = url or "post permalink unavailable; using group link"
 
         try:
             result = send_alert(
                 conn,
                 "keyword_match",
-                f"Keyword '{matched_keyword}' matched in post by {author} in group '{subject_group}' — {url}",
+                f"Keyword '{matched_keyword}' matched in post by {author} in group '{subject_group}' — {navigation_target}",
                 subject_prefix=subject_group,
                 screenshot_base64=screenshot_b64,
-                post_url=url,
+                post_url=navigation_url,
+                post_url_label=navigation_label,
                 author=author,
                 keyword=matched_keyword,
                 post_text=body,

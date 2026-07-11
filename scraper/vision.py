@@ -217,6 +217,7 @@ def analyze_post_images_with_vision(
     image_urls: list[str],
     keywords: list[str],
     settings=None,
+    rules_fingerprint: str | None = None,
 ) -> tuple[str | None, list[str], str | None]:
     if not keywords or not image_urls:
         return None, [], None
@@ -258,7 +259,7 @@ def analyze_post_images_with_vision(
 
     for idx, img_url in enumerate(image_urls[:max_images]):
         url_hash = hash_image_url(img_url)
-        cached = get_vision_image_cache(conn, url_hash)
+        cached = get_vision_image_cache(conn, url_hash, rules_fingerprint=rules_fingerprint)
         if cached:
             cache_hit_count += 1
             log(f"[vision] SKIP: image already processed (hash={url_hash[:8]}...)")
@@ -380,6 +381,7 @@ def analyze_post_images_with_vision(
                 image_matched_kw,
                 image_match_rationale,
                 img_b64,
+                rules_fingerprint=rules_fingerprint,
             )
             
             if matched_kw:

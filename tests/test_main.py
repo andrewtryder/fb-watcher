@@ -668,11 +668,49 @@ def test_post_processing_logs_api(client, auth_cookie):
     assert len(data) == 1
     assert data[0]["author"] == "Alice"
 
+
+def test_api_posts_includes_match_without_permalink(client, auth_cookie):
+    import sqlite3
+
+    cookies = {"session_token": auth_cookie}
+    conn = sqlite3.connect(os.environ["DB_PATH"])
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free table",
+            None,
+            "[]",
+            "post-1",
+            "1 hour ago",
+            "seller|free table",
+            "https://m.facebook.com/groups/test",
+            "table",
+            0,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/api/posts", cookies=cookies)
+    assert resp.status_code == 200
+    data = resp.json()
+    row = next(post for post in data if post["fb_post_id"] == "post-1")
+    assert row["url"] is None
+    assert row["matched_keyword"] == "table"
+    assert row["alert_sent"] == 0
+
     # Test searching
     resp = client.get("/api/post-processing-logs?search=stroller", cookies=cookies)
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) == 1
     assert data[0]["author"] == "Alice"
-
 

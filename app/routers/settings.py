@@ -26,6 +26,8 @@ def get_settings(db: sqlite3.Connection = Depends(get_db)):
         "min_interval_seconds": settings.min_interval_seconds,
         "max_interval_seconds": settings.max_interval_seconds,
         "max_new_posts_per_cycle": settings.max_new_posts_per_cycle,
+        "scan_target_candidates": settings.scan_target_candidates,
+        "max_matches_per_cycle": settings.max_matches_per_cycle,
         "unmatched_recheck_hours": settings.unmatched_recheck_hours,
 
         "vision_max_images_per_post": settings.vision_max_images_per_post,
@@ -52,8 +54,10 @@ def save_settings(
     smtp_password: str = Form(None),
     min_interval_seconds: int = Form(240),
     max_interval_seconds: int = Form(600),
-    max_new_posts_per_cycle: int = Form(5),
-    unmatched_recheck_hours: int = Form(48),
+    max_new_posts_per_cycle: int = Form(25),
+    scan_target_candidates: int = Form(25),
+    max_matches_per_cycle: int = Form(25),
+    unmatched_recheck_hours: int = Form(0),
     vision_max_images_per_post: int = Form(2),
     vision_on_text_miss: bool = Form(True),
     google_vision_enabled: bool = Form(True),
@@ -75,6 +79,10 @@ def save_settings(
         raise HTTPException(status_code=400, detail="Invalid SMTP port")
     if max_new_posts_per_cycle <= 0:
         raise HTTPException(status_code=400, detail="Max new posts per cycle must be greater than 0")
+    if scan_target_candidates <= 0:
+        raise HTTPException(status_code=400, detail="Scan target candidates must be greater than 0")
+    if max_matches_per_cycle <= 0:
+        raise HTTPException(status_code=400, detail="Max matches per cycle must be greater than 0")
     if vision_max_images_per_post < 0:
         raise HTTPException(status_code=400, detail="Vision max images per post cannot be negative")
     if unmatched_recheck_hours < 0:
@@ -101,6 +109,8 @@ def save_settings(
         "min_interval_seconds": str(min_interval_seconds),
         "max_interval_seconds": str(max_interval_seconds),
         "max_new_posts_per_cycle": str(max_new_posts_per_cycle),
+        "scan_target_candidates": str(scan_target_candidates),
+        "max_matches_per_cycle": str(max_matches_per_cycle),
         "unmatched_recheck_hours": str(unmatched_recheck_hours),
         "vision_max_images_per_post": str(vision_max_images_per_post),
         "vision_on_text_miss": "1" if vision_on_text_miss else "0",

@@ -23,12 +23,14 @@ A lightweight, automated Facebook group scraper and keyword matching dashboard b
 
 The scraper uses a **match-first funnel** to minimize slow Copy link navigation and vision API usage:
 
-1. **Dedup** — Skip posts already in `posts`, `seen_posts`, or seen earlier in the same cycle (by signature or `fb_post_id`).
-2. **Text keyword** — If the post body matches a keyword, capture screenshot/images, Copy link once, save to `posts`, and send an alert.
-3. **Cached images** — If every feed image was analyzed before with no keyword hit, record `seen_posts` only (no Copy link, no vision call).
+1. **Dedup** — Skip posts already in `posts`, `seen_posts`, or seen earlier in the same cycle (by signature or `fb_post_id`). Unmatched `seen_posts` rows are keyed by the active matching-rules fingerprint, so changing include/exclude/required keywords immediately re-evaluates old misses.
+2. **Text keyword** — If the post body matches a keyword, capture screenshot/images, try to resolve a permalink, save to `posts`, and send an alert. A match is still saved and alerted if permalink extraction fails; the post URL stays null and notifications fall back to the watched group URL.
+3. **Cached images** — If every feed image was analyzed before with no keyword hit under the same matching-rules fingerprint, record `seen_posts` only (no Copy link, no vision call).
 4. **Vision** — Otherwise run Azure Vision on up to `VISION_MAX_IMAGES_PER_POST` images (default `2`). On match, Copy link and alert; on no match, `seen_posts` only.
 
 Unmatched posts are **not** inserted into `posts`; they go to the lightweight `seen_posts` table for dedup.
+
+Diagnostic defaults are temporarily tuned for missed-match investigation: `max_new_posts_per_cycle`, `scan_target_candidates`, and `max_matches_per_cycle` default to `25`, while `unmatched_recheck_hours` defaults to `0`. A zero unmatched recheck interval intentionally disables unmatched TTL suppression in `seen_posts` for diagnosis; restore it to `48` after validation.
 
 Internally, `run_match_funnel()` (`scraper/scrape_phases.py`) delegates each stage to a small, independently testable function rather than inlining everything: `extract_candidate()` (identity/expand/refresh/extract into a typed `ScrapedCandidate`), `check_duplicate_signature()` / `is_duplicate_fb_post_id()` (dedup), and `evaluate_text_match()` (keyword + freecycle classification into a `TextMatchResult`). Matches are collected as typed `ScrapedMatch` records (`scraper/scrape_types.py`) rather than positional tuples, and `save_posts()` (`scraper/jobs.py`) consumes them directly by field name.
 
@@ -75,7 +77,9 @@ We partition application configuration into three layers. The first is modeled b
    Loaded fresh on every scrape cycle / request via `RuntimeSettings.load_from_db(conn)` (`scraper/settings.py`). Resolution order per field is: value in the `settings` DB table → matching environment variable (read live) → current `BootstrapSettings` value → hardcoded default. These mutable application settings are stored in SQLite and can be modified directly on the **Settings** tab in the dashboard without redeploying:
    - `smtp_server` / `smtp_port` / `smtp_user` / `alert_recipient` (Note: The `SMTP_PASSWORD` is *never* stored in SQLite. It must be set as an environment variable/Fly secret.)
    - `min_interval_seconds` / `max_interval_seconds`
-   - `max_new_posts_per_cycle` / `unmatched_recheck_hours`
+   - `max_new_posts_per_cycle` (legacy/backward-compatible default for scan and match limits)
+   - `scan_target_candidates` / `max_matches_per_cycle`
+   - `unmatched_recheck_hours` (`0` disables unmatched TTL suppression for diagnostics; normally restore to `48`)
    - `vision_on_text_miss` / `vision_max_images_per_post`
    - `google_vision_enabled` / `azure_vision_endpoint` / `azure_vision_api_version`
    - `azure_vision_monthly_limit` / `google_vision_monthly_limit`
@@ -86,6 +90,8 @@ We partition application configuration into three layers. The first is modeled b
 ### Database Schema Migrations
 
 Schema changes (new tables/columns/indexes) live as versioned `.sql` files under `scraper/migrations/`, named `NNNN_description.sql`. `init_db()` applies any not-yet-applied migrations (tracked in a `schema_migrations` table) on every startup, via `scraper/db_migrations.py`.
+
+Recent matching diagnostics add `rules_fingerprint` to `seen_posts` and `vision_image_cache`, plus `rules_fingerprint`, `keywords`, and `structured_fields` to `post_processing_logs`, so cached misses and unmatched deduplication are invalidated when matching rules change.
 
 To add a schema change: drop a new `000N_description.sql` file into `scraper/migrations/` with the relevant `CREATE TABLE`/`CREATE INDEX`/etc. statements (prefer `IF NOT EXISTS` where practical) — it will be picked up and applied automatically on the next process start. One-time *data* fixups for older rows (as opposed to schema changes) still live inline in `init_db()` in `scraper/db.py`.
 

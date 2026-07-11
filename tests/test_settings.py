@@ -121,6 +121,17 @@ def test_bool_and_int_parsing(temp_db):
         assert settings.google_vision_enabled is True
 
 
+def test_diagnostic_defaults(temp_db):
+    conn, _ = temp_db
+    with patch.dict(os.environ, {}, clear=True):
+        settings = RuntimeSettings.load_from_db(conn)
+
+    assert settings.max_new_posts_per_cycle == 25
+    assert settings.scan_target_candidates == 25
+    assert settings.max_matches_per_cycle == 25
+    assert settings.unmatched_recheck_hours == 0
+
+
 def test_send_alert_reads_password_from_env_only(temp_db):
     conn, _ = temp_db
     
