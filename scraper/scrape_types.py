@@ -44,7 +44,7 @@ class ScrapedMatch:
 
     signature: str
     fb_post_id: Optional[str]
-    url: str
+    url: Optional[str]
     fb_post_time: Optional[str]
     author: Optional[str]
     body: Optional[str]

@@ -922,6 +922,116 @@ def test_expired_seen_signatures_eligible_for_recheck(tmp_path):
     conn.close()
 
 
+def test_unmatched_recheck_zero_disables_seen_suppression(tmp_path):
+    import datetime as dt
+    from scraper import scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "seen_zero.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+    now = dt.datetime.now(dt.UTC).isoformat()
+    fp = "rules-a"
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at, rules_fingerprint)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        ("seller|free table", "post-1", group_url, now, fp),
+    )
+    conn.commit()
+
+    assert "seller|free table" not in scr.load_existing_signatures(
+        conn, group_url, unmatched_recheck_hours=0, rules_fingerprint=fp
+    )
+    assert "post-1" not in scr.load_existing_fb_post_ids(
+        conn, group_url, unmatched_recheck_hours=0, rules_fingerprint=fp
+    )
+    conn.close()
+
+
+def test_seen_posts_are_rule_fingerprint_sensitive(tmp_path):
+    import datetime as dt
+    from scraper import scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "seen_rules.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+    now = dt.datetime.now(dt.UTC).isoformat()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at, rules_fingerprint)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        ("seller|free table", "post-1", group_url, now, "old-rules"),
+    )
+    conn.commit()
+
+    assert "seller|free table" not in scr.load_existing_signatures(
+        conn, group_url, unmatched_recheck_hours=48, rules_fingerprint="new-rules"
+    )
+    assert "post-1" not in scr.load_existing_fb_post_ids(
+        conn, group_url, unmatched_recheck_hours=48, rules_fingerprint="new-rules"
+    )
+    assert "seller|free table" in scr.load_existing_signatures(
+        conn, group_url, unmatched_recheck_hours=48, rules_fingerprint="old-rules"
+    )
+    assert "post-1" in scr.load_existing_fb_post_ids(
+        conn, group_url, unmatched_recheck_hours=48, rules_fingerprint="old-rules"
+    )
+    conn.close()
+
+
+def test_matched_posts_still_dedupe_when_unmatched_recheck_zero(tmp_path):
+    from scraper import scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "matched_zero.db")
+    conn = scr.init_db()
+    group_url = "https://m.facebook.com/groups/test"
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, fb_post_id, signature, group_url,
+            matched_keyword, alert_sent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free table",
+            "https://www.facebook.com/groups/test/permalink/1/",
+            "post-1",
+            "post-1|seller|free table",
+            group_url,
+            "table",
+            1,
+        ),
+    )
+    conn.commit()
+
+    assert "post-1" in scr.load_existing_fb_post_ids(conn, group_url, unmatched_recheck_hours=0)
+    assert "seller|free table" in scr.load_existing_signatures(conn, group_url, unmatched_recheck_hours=0)
+    conn.close()
+
+
+def test_vision_cache_rules_invalidate_no_match(tmp_path):
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "vision_rules.db")
+    conn = scr.init_db()
+    img_url = "http://cdn.example.com/table.jpg"
+    url_hash = scr.hash_image_url(img_url)
+
+    scr.upsert_vision_image_cache(conn, url_hash, img_url, None, None, None, rules_fingerprint="old")
+
+    assert scr.get_vision_image_cache(conn, url_hash, rules_fingerprint="new") is None
+    assert not scr.all_images_cached_with_no_match(conn, [img_url], rules_fingerprint="new")
+    assert scr.all_images_cached_with_no_match(conn, [img_url], rules_fingerprint="old")
+    conn.close()
+
+
 @patch("scraper.scraper.ensure_on_group_feed")
 @patch("scraper.scraper.check_session_status")
 @patch("scraper.scraper.scroll_feed")
@@ -1098,10 +1208,6 @@ def test_funnel_still_skips_vision_when_cache_has_no_match(
     conn = scr.init_db()
     group_url = "https://m.facebook.com/groups/test"
 
-    img_url = "http://cdn.example.com/chair.jpg"
-    url_hash = scr.hash_image_url(img_url)
-    scr.upsert_vision_image_cache(conn, url_hash, img_url, None, None, None)
-
     cur = conn.cursor()
     cur.execute(
         "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
@@ -1113,6 +1219,16 @@ def test_funnel_still_skips_vision_when_cache_has_no_match(
         ("treadmill", "2026-06-20T00:00:00Z"),
     )
     conn.commit()
+
+    from scraper.matching_rules import matching_rules_fingerprint
+    img_url = "http://cdn.example.com/chair.jpg"
+    url_hash = scr.hash_image_url(img_url)
+    rules_fingerprint = matching_rules_fingerprint(
+        ["treadmill"], [], [], vision_on_text_miss=True
+    )
+    scr.upsert_vision_image_cache(
+        conn, url_hash, img_url, None, None, None, rules_fingerprint=rules_fingerprint
+    )
 
     mock_check_session.return_value = (True, "OK")
     mock_container = MagicMock()
@@ -1574,6 +1690,94 @@ def test_save_posts_calls_dispatch_after_insert(mock_dispatch, tmp_path):
     conn.close()
 
 
+@patch("scraper.jobs.dispatch_pending_alerts")
+def test_save_posts_persists_text_match_without_permalink(mock_dispatch, tmp_path):
+    from scraper.scraper import save_posts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "no_permalink_save.db")
+    conn = scr.init_db()
+
+    post = ScrapedMatch(
+        signature="seller|free table",
+        fb_post_id="post-1",
+        url=None,
+        fb_post_time="1 hour ago",
+        author="Seller",
+        body="Free table",
+        image_urls=["https://cdn.example.com/table.jpg"],
+        group_url="https://m.facebook.com/groups/test",
+        screenshot_b64=None,
+        matched_keyword="table",
+        match_rationale='Keyword match in post text: "table"',
+    )
+
+    save_posts(conn, [post], ["table"], "Test Group")
+
+    mock_dispatch.assert_called_once_with(conn)
+    cur = conn.cursor()
+    cur.execute("SELECT url, matched_keyword, alert_sent, group_url, fb_post_id FROM posts")
+    row = cur.fetchone()
+    assert row[0] is None
+    assert row[1] == "table"
+    assert row[2] == 0
+    assert row[3] == "https://m.facebook.com/groups/test"
+    assert row[4] == "post-1"
+    conn.close()
+
+
+@patch("scraper.pushover.send_pushover_message", return_value=(True, "Success"))
+def test_dispatch_pending_alert_without_permalink_uses_group_link(mock_push, tmp_path):
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "dispatch_no_permalink.db")
+    conn = scr.init_db()
+    scr.set_setting(conn, "notification_provider", "pushover")
+    scr.set_setting(conn, "pushover_user_key", "usr123")
+    scr.set_setting(conn, "pushover_app_key", "app123")
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO groups (name, url, created_at)
+        VALUES (?, ?, ?)
+        """,
+        ("Test Group", "https://m.facebook.com/groups/test", "2026-07-04T00:00:00Z"),
+    )
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent, screenshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free table",
+            None,
+            "[]",
+            "post-1",
+            "1 hour ago",
+            "seller|free table",
+            "https://m.facebook.com/groups/test",
+            "table",
+            0,
+            None,
+        ),
+    )
+    conn.commit()
+
+    count = dispatch_pending_alerts(conn)
+
+    assert count == 1
+    assert mock_push.call_args.kwargs["url"] == "https://m.facebook.com/groups/test"
+    assert mock_push.call_args.kwargs["url_title"] == "Open Facebook group"
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
 @patch("scraper.notifications.send_alert")
 def test_dispatch_pending_alerts_only_sends_unsent(mock_send_alert, tmp_path):
     from scraper.notifications import dispatch_pending_alerts
@@ -1870,4 +2074,3 @@ def test_get_activity_timeseries_buckets_new_posts_and_hits():
     finally:
         if os.path.exists(db_path):
             os.remove(db_path)
-

@@ -943,7 +943,8 @@ def check_keyword_filters(
     - If keyword matches but required absent: (None, "required not found")
     - If keyword matches and passes all filters: (matched_keyword, None)
     """
-    matched = find_matching_keyword(body, keywords)
+    normalized_body = normalize_fb_ui_text(body)
+    matched = find_matching_keyword(normalized_body, keywords)
     if not matched:
         return None, None
 
@@ -954,7 +955,7 @@ def check_keyword_filters(
             if not excl_clean:
                 continue
             pattern = r"\b" + re.escape(excl_clean) + r"\b"
-            if re.search(pattern, body.lower()):
+            if re.search(pattern, normalized_body):
                 return None, f"excluded: '{excl_clean}'"
 
     # Check required keywords
@@ -965,7 +966,7 @@ def check_keyword_filters(
             if not req_clean:
                 continue
             pattern = r"\b" + re.escape(req_clean) + r"\b"
-            if re.search(pattern, body.lower()):
+            if re.search(pattern, normalized_body):
                 found_required = True
                 break
         if not found_required:
@@ -1535,7 +1536,7 @@ def click_into_post(driver, card_element, author: str, *, timeout: int = 10):
 def find_matching_keyword(text: str, keywords: list[str]) -> str | None:
     if not text or not keywords:
         return None
-    lower_text = text.lower()
+    lower_text = normalize_fb_ui_text(text)
     for word in keywords:
         w_clean = word.strip().lower()
         if not w_clean:

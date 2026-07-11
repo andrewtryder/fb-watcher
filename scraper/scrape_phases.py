@@ -23,6 +23,7 @@ from scraper.settings import RuntimeSettings
 from scraper.db import get_exclude_keywords, get_required_keywords
 from scraper.facebook_parser import check_keyword_filters
 from scraper.freecycle import classify_freecycle_post
+from scraper.matching_rules import matching_rules_fingerprint
 from scraper.scrape_types import ScrapedCandidate, ScrapedMatch, TextMatchResult
 
 
@@ -119,6 +120,7 @@ class FunnelState:
     db_keywords: list
     exclude_keywords: list
     required_keywords: list
+    rules_fingerprint: str = ""
 
 
 def build_scrape_context(conn, group_id, group_name, group_url, settings=None, run_id=None) -> ScrapeContext:
@@ -135,6 +137,15 @@ def build_scrape_context(conn, group_id, group_name, group_url, settings=None, r
         settings=settings,
         run_id=run_id,
     )
+
+
+def _positive_int_setting(settings, name: str, fallback_name: str, default: int = 25) -> int:
+    value = getattr(settings, name, None)
+    if not isinstance(value, int):
+        value = getattr(settings, fallback_name, None)
+    if not isinstance(value, int) or value <= 0:
+        return default
+    return value
 
 
 def repair_session_if_needed(driver, conn, ctx: ScrapeContext) -> bool:
@@ -287,11 +298,12 @@ def scroll_and_prepare_feed(driver, ctx: ScrapeContext) -> dict:
     group_name = ctx.group_name
     group_url = ctx.group_url
     settings = ctx.settings
+    scan_target = _positive_int_setting(settings, "scan_target_candidates", "max_new_posts_per_cycle")
     scroll_stats = scr.scroll_feed(
         driver,
         count=15,
         delay=2.5,
-        target_candidates=settings.max_new_posts_per_cycle,
+        target_candidates=scan_target,
         no_growth_limit=3,
         collector=scr.collect_post_containers
     )
@@ -316,16 +328,35 @@ def load_funnel_state(conn, ctx: ScrapeContext) -> FunnelState:
         load_existing_fb_post_ids,
         load_expired_seen_signatures,
     )
-    existing_signatures = load_existing_signatures(conn, group_url, unmatched_recheck_hours=settings.unmatched_recheck_hours)
-    existing_fb_post_ids = load_existing_fb_post_ids(conn, group_url, unmatched_recheck_hours=settings.unmatched_recheck_hours)
+    db_keywords = scr.load_db_keywords(conn, group_id)
+    exclude_keywords = get_exclude_keywords(conn)
+    required_keywords = get_required_keywords(conn)
+    rules_fingerprint = matching_rules_fingerprint(
+        db_keywords,
+        exclude_keywords,
+        required_keywords,
+        vision_on_text_miss=settings.vision_on_text_miss,
+    )
+    existing_signatures = load_existing_signatures(
+        conn,
+        group_url,
+        unmatched_recheck_hours=settings.unmatched_recheck_hours,
+        rules_fingerprint=rules_fingerprint,
+    )
+    existing_fb_post_ids = load_existing_fb_post_ids(
+        conn,
+        group_url,
+        unmatched_recheck_hours=settings.unmatched_recheck_hours,
+        rules_fingerprint=rules_fingerprint,
+    )
     expired_seen_signatures = load_expired_seen_signatures(conn, group_url, unmatched_recheck_hours=settings.unmatched_recheck_hours)
     seen_signatures_this_cycle = set()
     seen_fb_post_ids_this_cycle = set()
 
-    db_keywords = scr.load_db_keywords(conn, group_id)
-    exclude_keywords = get_exclude_keywords(conn)
-    required_keywords = get_required_keywords(conn)
     log(f"[scrape] Active matching keywords for '{group_name}': {db_keywords}")
+    log(f"[scrape] Active matching rules fingerprint: {rules_fingerprint}")
+    if settings.unmatched_recheck_hours == 0:
+        log("[scrape] Unmatched seen_posts TTL suppression is disabled for diagnostics (unmatched_recheck_hours=0)")
     if exclude_keywords:
         log(f"[scrape] Exclude keywords: {exclude_keywords}")
     if required_keywords:
@@ -339,6 +370,7 @@ def load_funnel_state(conn, ctx: ScrapeContext) -> FunnelState:
         db_keywords=db_keywords,
         exclude_keywords=exclude_keywords,
         required_keywords=required_keywords,
+        rules_fingerprint=rules_fingerprint,
     )
 
 
@@ -505,6 +537,7 @@ def _log_decision(
     process_steps: list,
     vision_run: bool = False,
     vision_results: str | None = None,
+    structured_fields: dict | None = None,
 ) -> None:
     """Thin wrapper around `insert_post_processing_log` that joins
     `process_steps` for callers, avoiding a repeated local import + join at
@@ -515,6 +548,9 @@ def _log_decision(
         fb_post_id, signature, matched, matched_keyword, skip_reason,
         "\n".join(process_steps),
         vision_run=vision_run, vision_results=vision_results,
+        rules_fingerprint=structured_fields.get("rules_fingerprint") if structured_fields else None,
+        keywords=structured_fields.get("keywords") if structured_fields else None,
+        structured_fields=structured_fields,
     )
 
 
@@ -531,17 +567,45 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
     db_keywords = state.db_keywords
     exclude_keywords = state.exclude_keywords
     required_keywords = state.required_keywords
+    rules_fingerprint = state.rules_fingerprint
     posts_to_save: list[ScrapedMatch] = []
+    max_matches = _positive_int_setting(settings, "max_matches_per_cycle", "max_new_posts_per_cycle")
 
     def _mark_seen(sig: str, post_id: str | None) -> None:
-        scr.record_seen_post(conn, sig, group_url, post_id)
+        scr.record_seen_post(conn, sig, group_url, post_id, rules_fingerprint=rules_fingerprint)
         seen_signatures_this_cycle.add(sig)
         existing_signatures.add(sig)
         if post_id:
             seen_fb_post_ids_this_cycle.add(post_id)
             existing_fb_post_ids.add(post_id)
 
-    for _ in range(settings.max_new_posts_per_cycle):
+    def _decision_fields(
+        *,
+        skipped_seen: bool = False,
+        text_matching_ran: bool = False,
+        filter_block_reason: str | None = None,
+        vision_ran: bool = False,
+        vision_cache_used: bool = False,
+        permalink_outcome: str | None = None,
+        persisted: bool = False,
+        notification_status: str | None = None,
+    ) -> dict:
+        return {
+            "rules_fingerprint": rules_fingerprint,
+            "keywords": db_keywords,
+            "exclude_keywords": exclude_keywords,
+            "required_keywords": required_keywords,
+            "skipped_seen": skipped_seen,
+            "text_matching_ran": text_matching_ran,
+            "filter_block_reason": filter_block_reason,
+            "vision_ran": vision_ran,
+            "vision_cache_used": vision_cache_used,
+            "permalink_outcome": permalink_outcome,
+            "persisted": persisted,
+            "notification_status": notification_status,
+        }
+
+    for _ in range(max_matches):
         containers = scr.collect_post_containers(driver)
         if not containers:
             log(f"[scrape] No post containers found for group {group_url}; stopping this cycle")
@@ -579,6 +643,8 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
 
                 process_steps.append("Extracted candidate post container.")
                 process_steps.append(f"Post details: author='{author}', post_time='{fb_post_time}', body_length={len(body) if body else 0}, image_count={len(image_urls)}")
+                process_steps.append(f"Rules fingerprint: {rules_fingerprint}")
+                process_steps.append(f"Active keywords: {db_keywords}")
 
                 if is_duplicate_fb_post_id(fb_post_id_from_card, state):
                     log("[scrape]   SKIP: fb_post_id from card already known")
@@ -586,6 +652,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         fb_post_id_from_card, None, False, None, "Duplicate Post ID", process_steps,
+                        structured_fields=_decision_fields(skipped_seen=True),
                     )
                     continue
 
@@ -601,6 +668,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         fb_post_id_from_card, preliminary_sig, False, None, dup_skip_reason, process_steps,
+                        structured_fields=_decision_fields(skipped_seen=True),
                     )
                     continue
 
@@ -636,6 +704,10 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         fb_post_id_from_card, preliminary_sig, False, None,
                         f"Keyword Filter Blocked: {skip_reason}", process_steps,
+                        structured_fields=_decision_fields(
+                            text_matching_ran=True,
+                            filter_block_reason=skip_reason,
+                        ),
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -666,15 +738,12 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     fb_post_id = fb_post_id_from_card
                     if not url:
                         url, fb_post_id = scr.click_into_post(driver, refreshed_container, author)
+                    permalink_outcome = "ok"
                     log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                     if not url:
-                        log("[scrape]   SKIP: text match but could not get permalink")
-                        process_steps.append("SKIP: text match but could not retrieve permalink URL.")
-                        _log_decision(
-                            conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                            fb_post_id_from_card, preliminary_sig, False, None, "No Permalink URL", process_steps,
-                        )
-                        continue
+                        permalink_outcome = "failed; saved with group URL fallback for notification"
+                        log("[scrape]   WARNING: text match persisted without permalink")
+                        process_steps.append("WARNING: text match could not retrieve permalink URL; saving match with null post URL.")
 
                     effective_fb_post_id = fb_post_id or fb_post_id_from_card
                     signature = scr.make_post_signature(
@@ -703,19 +772,31 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
                     processed_this_round = True
 
-                    process_steps.append(f"Decision: HIT. Matched keyword '{matched_keyword}'. Navigation succeeded: url='{url}', final_sig='{signature}'")
+                    process_steps.append(f"Decision: HIT. Matched keyword '{matched_keyword}'. permalink_outcome='{permalink_outcome}', url='{url}', final_sig='{signature}'")
                     _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         effective_fb_post_id, signature, True, matched_keyword, None, process_steps,
+                        structured_fields=_decision_fields(
+                            text_matching_ran=True,
+                            permalink_outcome=permalink_outcome,
+                            persisted=True,
+                            notification_status="pending_outbox",
+                        ),
                     )
                     break
 
-                if image_urls and settings.vision_on_text_miss and scr.all_images_cached_with_no_match(conn, image_urls):
+                if image_urls and settings.vision_on_text_miss and scr.all_images_cached_with_no_match(
+                    conn, image_urls, rules_fingerprint=rules_fingerprint
+                ):
                     log("[scrape]   SKIP vision: all images cached with no prior keyword match")
                     process_steps.append("SKIP: all images already cached with no prior keyword match.")
                     _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         fb_post_id_from_card, preliminary_sig, False, None, "Vision Cached Miss", process_steps,
+                        structured_fields=_decision_fields(
+                            text_matching_ran=True,
+                            vision_cache_used=True,
+                        ),
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -727,6 +808,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     _log_decision(
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         fb_post_id_from_card, preliminary_sig, False, None, "Vision Disabled", process_steps,
+                        structured_fields=_decision_fields(text_matching_ran=True),
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -737,7 +819,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     log(f"[scrape] No text match. Running vision analysis on {len(image_urls)} images...")
                     process_steps.append(f"Running vision analysis on {len(image_urls)} image(s)...")
                     vision_keyword, alert_images_b64, match_rationale = scr.analyze_post_images_with_vision(
-                        conn, image_urls, db_keywords, settings=settings
+                        conn, image_urls, db_keywords, settings=settings, rules_fingerprint=rules_fingerprint
                     )
                     vision_results = match_rationale or "No match"
                     process_steps.append(f"Vision analysis completed. Results: {vision_results}")
@@ -748,16 +830,12 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         screenshot_b64 = alert_images_b64[0] if alert_images_b64 else None
 
                         url, fb_post_id = scr.click_into_post(driver, refreshed_container, author)
+                        permalink_outcome = "ok"
                         log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                         if not url:
-                            log("[scrape]   SKIP: vision match but could not get permalink")
-                            process_steps.append("SKIP: vision match but could not retrieve permalink URL.")
-                            _log_decision(
-                                conn, run_id, group_url, author, fb_post_time, body, image_urls,
-                                fb_post_id_from_card, preliminary_sig, False, None, "No Permalink URL (Vision)",
-                                process_steps, vision_run=True, vision_results=vision_results,
-                            )
-                            continue
+                            permalink_outcome = "failed; saved with group URL fallback for notification"
+                            log("[scrape]   WARNING: vision match persisted without permalink")
+                            process_steps.append("WARNING: vision match could not retrieve permalink URL; saving match with null post URL.")
 
                         effective_fb_post_id = fb_post_id or fb_post_id_from_card
                         signature = scr.make_post_signature(
@@ -786,11 +864,18 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                             seen_fb_post_ids_this_cycle.add(effective_fb_post_id)
                         processed_this_round = True
 
-                        process_steps.append(f"Decision: HIT (Vision). Matched keyword '{matched_keyword}'. Navigation succeeded: url='{url}', final_sig='{signature}'")
+                        process_steps.append(f"Decision: HIT (Vision). Matched keyword '{matched_keyword}'. permalink_outcome='{permalink_outcome}', url='{url}', final_sig='{signature}'")
                         _log_decision(
                             conn, run_id, group_url, author, fb_post_time, body, image_urls,
                             effective_fb_post_id, signature, True, matched_keyword, None,
                             process_steps, vision_run=True, vision_results=vision_results,
+                            structured_fields=_decision_fields(
+                                text_matching_ran=True,
+                                vision_ran=True,
+                                permalink_outcome=permalink_outcome,
+                                persisted=True,
+                                notification_status="pending_outbox",
+                            ),
                         )
                         break
 
@@ -800,6 +885,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         conn, run_id, group_url, author, fb_post_time, body, image_urls,
                         fb_post_id_from_card, preliminary_sig, False, None, "Vision Miss",
                         process_steps, vision_run=True, vision_results=vision_results,
+                        structured_fields=_decision_fields(text_matching_ran=True, vision_ran=True),
                     )
                     _mark_seen(preliminary_sig, fb_post_id_from_card)
                     processed_this_round = True
@@ -810,6 +896,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 _log_decision(
                     conn, run_id, group_url, author, fb_post_time, body, image_urls,
                     fb_post_id_from_card, preliminary_sig, False, None, "No match", process_steps,
+                    structured_fields=_decision_fields(text_matching_ran=True),
                 )
                 _mark_seen(preliminary_sig, fb_post_id_from_card)
                 processed_this_round = True
@@ -821,6 +908,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 _log_decision(
                     conn, run_id, group_url, author, fb_post_time, body, image_urls,
                     fb_post_id_from_card, preliminary_sig, False, None, f"Stale Element Error: {e}", process_steps,
+                    structured_fields=_decision_fields(),
                 )
             except Exception as e:
                 log(f"[scrape] Error processing candidate #{idx}: {e}")
@@ -828,6 +916,7 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 _log_decision(
                     conn, run_id, group_url, author, fb_post_time, body, image_urls,
                     fb_post_id_from_card, preliminary_sig, False, None, f"Exception: {e}", process_steps,
+                    structured_fields=_decision_fields(),
                 )
 
         if not processed_this_round:

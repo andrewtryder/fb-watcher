@@ -187,9 +187,13 @@ def seed_default_settings(conn):
         "alert_recipient": os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")),
         "min_interval_seconds": os.getenv("MIN_INTERVAL_SECONDS", os.getenv("CYCLE_MIN_SECONDS", "240")),
         "max_interval_seconds": os.getenv("MAX_INTERVAL_SECONDS", os.getenv("CYCLE_MAX_SECONDS", "600")),
-        "max_new_posts_per_cycle": os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"),
+        "max_new_posts_per_cycle": os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25"),
+        "scan_target_candidates": os.getenv("SCAN_TARGET_CANDIDATES", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25")),
+        "max_matches_per_cycle": os.getenv("MAX_MATCHES_PER_CYCLE", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25")),
         "vision_max_images_per_post": os.getenv("VISION_MAX_IMAGES_PER_POST", "2"),
-        "unmatched_recheck_hours": os.getenv("UNMATCHED_RECHECK_HOURS", "48"),
+        # Diagnostic default: 0 disables unmatched seen_posts TTL suppression.
+        # Restore to 48 after validating the missed-match investigation.
+        "unmatched_recheck_hours": os.getenv("UNMATCHED_RECHECK_HOURS", "0"),
         "vision_on_text_miss": os.getenv("VISION_ON_TEXT_MISS", "1"),
         "google_vision_enabled": os.getenv("GOOGLE_VISION_ENABLED", "1"),
         "azure_vision_enabled": os.getenv("AZURE_VISION_ENABLED", "1"),
@@ -563,12 +567,12 @@ def hash_image_url(url: str) -> str:
         stable = url.split("?", 1)[0]
     return hashlib.md5(stable.encode("utf-8", errors="ignore")).hexdigest()
 
-def get_vision_image_cache(conn, image_url_hash: str) -> dict | None:
+def get_vision_image_cache(conn, image_url_hash: str, rules_fingerprint: str | None = None) -> dict | None:
     cur = conn.cursor()
     try:
         cur.execute(
             """
-            SELECT matched_keyword, match_rationale, image_b64
+            SELECT matched_keyword, match_rationale, image_b64, rules_fingerprint
             FROM vision_image_cache
             WHERE image_url_hash = ?
             """,
@@ -577,10 +581,18 @@ def get_vision_image_cache(conn, image_url_hash: str) -> dict | None:
         row = cur.fetchone()
         if not row:
             return None
+        cached_rules_fingerprint = row[3] if len(row) > 3 else None
+        if rules_fingerprint is not None and cached_rules_fingerprint != rules_fingerprint:
+            log(
+                "[vision] Cache entry rules fingerprint mismatch "
+                f"(cached={cached_rules_fingerprint}, current={rules_fingerprint}); reprocessing"
+            )
+            return None
         return {
             "matched_keyword": row[0],
             "match_rationale": row[1],
             "image_b64": row[2],
+            "rules_fingerprint": cached_rules_fingerprint,
         }
     except sqlite3.Error as e:
         log(f"[db] Error reading vision image cache: {e}")
@@ -593,6 +605,7 @@ def upsert_vision_image_cache(
     matched_keyword: str | None,
     match_rationale: str | None,
     image_b64: str | None,
+    rules_fingerprint: str | None = None,
 ) -> None:
     now = dt.datetime.now(dt.UTC).isoformat()
     cur = conn.cursor()
@@ -600,21 +613,21 @@ def upsert_vision_image_cache(
         cur.execute(
             """
             INSERT OR REPLACE INTO vision_image_cache
-            (image_url_hash, image_url, matched_keyword, match_rationale, image_b64, processed_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            (image_url_hash, image_url, matched_keyword, match_rationale, image_b64, processed_at, rules_fingerprint)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (image_url_hash, image_url, matched_keyword, match_rationale, image_b64, now),
+            (image_url_hash, image_url, matched_keyword, match_rationale, image_b64, now, rules_fingerprint),
         )
         conn.commit()
     except sqlite3.Error as e:
         log(f"[db] Error upserting vision image cache: {e}")
 
-def all_images_cached_with_no_match(conn, image_urls: list[str]) -> bool:
+def all_images_cached_with_no_match(conn, image_urls: list[str], rules_fingerprint: str | None = None) -> bool:
     if not image_urls:
         return False
     max_images = min(len(image_urls), get_vision_max_images_per_post())
     for img_url in image_urls[:max_images]:
-        cached = get_vision_image_cache(conn, hash_image_url(img_url))
+        cached = get_vision_image_cache(conn, hash_image_url(img_url), rules_fingerprint=rules_fingerprint)
         if not cached or cached.get("matched_keyword"):
             return False
     return True
@@ -624,6 +637,7 @@ def record_seen_post(
     signature: str,
     group_url: str,
     fb_post_id: str | None = None,
+    rules_fingerprint: str | None = None,
 ) -> None:
     if not signature or not group_url:
         return
@@ -632,19 +646,25 @@ def record_seen_post(
     try:
         cur.execute(
             """
-            INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO seen_posts (signature, fb_post_id, group_url, seen_at, rules_fingerprint)
+            VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(signature, group_url) DO UPDATE SET
                 seen_at = excluded.seen_at,
-                fb_post_id = COALESCE(excluded.fb_post_id, seen_posts.fb_post_id)
+                fb_post_id = COALESCE(excluded.fb_post_id, seen_posts.fb_post_id),
+                rules_fingerprint = excluded.rules_fingerprint
             """,
-            (signature, fb_post_id, group_url, now),
+            (signature, fb_post_id, group_url, now, rules_fingerprint),
         )
         conn.commit()
     except sqlite3.Error as e:
         log(f"[db] Error recording seen post: {e}")
 
-def load_existing_fb_post_ids(conn, group_url: str, unmatched_recheck_hours: int = 48) -> set[str]:
+def load_existing_fb_post_ids(
+    conn,
+    group_url: str,
+    unmatched_recheck_hours: int = 48,
+    rules_fingerprint: str | None = None,
+) -> set[str]:
     cur = conn.cursor()
     ids: set[str] = set()
     try:
@@ -658,20 +678,35 @@ def load_existing_fb_post_ids(conn, group_url: str, unmatched_recheck_hours: int
     cutoff = _unmatched_seen_cutoff_iso(unmatched_recheck_hours)
     if cutoff is not None:
         try:
-            cur.execute(
-                """
-                SELECT fb_post_id FROM seen_posts
-                WHERE fb_post_id IS NOT NULL AND group_url = ? AND seen_at >= ?
-                """,
-                (group_url, cutoff),
-            )
+            if rules_fingerprint is None:
+                cur.execute(
+                    """
+                    SELECT fb_post_id FROM seen_posts
+                    WHERE fb_post_id IS NOT NULL AND group_url = ? AND seen_at >= ?
+                    """,
+                    (group_url, cutoff),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT fb_post_id FROM seen_posts
+                    WHERE fb_post_id IS NOT NULL AND group_url = ? AND seen_at >= ?
+                      AND rules_fingerprint = ?
+                    """,
+                    (group_url, cutoff, rules_fingerprint),
+                )
             ids.update(row[0] for row in cur.fetchall() if row[0])
         except sqlite3.OperationalError as e:
             log(f"[scrape] Could not load fb_post_ids from seen_posts: {e}")
     log(f"[scrape] Loaded {len(ids)} existing fb_post_ids from DB for group {group_url}")
     return ids
 
-def load_existing_signatures(conn, group_url: str, unmatched_recheck_hours: int = 48) -> set[str]:
+def load_existing_signatures(
+    conn,
+    group_url: str,
+    unmatched_recheck_hours: int = 48,
+    rules_fingerprint: str | None = None,
+) -> set[str]:
     cur = conn.cursor()
     sigs: set[str] = set()
     try:
@@ -691,13 +726,23 @@ def load_existing_signatures(conn, group_url: str, unmatched_recheck_hours: int 
     cutoff = _unmatched_seen_cutoff_iso(unmatched_recheck_hours)
     if cutoff is not None:
         try:
-            cur.execute(
-                """
-                SELECT signature FROM seen_posts
-                WHERE signature IS NOT NULL AND group_url = ? AND seen_at >= ?
-                """,
-                (group_url, cutoff),
-            )
+            if rules_fingerprint is None:
+                cur.execute(
+                    """
+                    SELECT signature FROM seen_posts
+                    WHERE signature IS NOT NULL AND group_url = ? AND seen_at >= ?
+                    """,
+                    (group_url, cutoff),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT signature FROM seen_posts
+                    WHERE signature IS NOT NULL AND group_url = ? AND seen_at >= ?
+                      AND rules_fingerprint = ?
+                    """,
+                    (group_url, cutoff, rules_fingerprint),
+                )
             sigs.update(row[0] for row in cur.fetchall() if row[0])
         except sqlite3.OperationalError as e:
             log(f"[scrape] Could not load signatures from seen_posts: {e}")
@@ -861,19 +906,24 @@ def insert_post_processing_log(
     skip_reason: str | None,
     process_log: str,
     vision_run: bool = False,
-    vision_results: str | None = None
+    vision_results: str | None = None,
+    rules_fingerprint: str | None = None,
+    keywords: list[str] | None = None,
+    structured_fields: dict | None = None,
 ) -> None:
     cur = conn.cursor()
     scraped_at = dt.datetime.now(dt.UTC).isoformat()
     image_urls_str = json.dumps(image_urls) if image_urls else "[]"
+    keywords_str = json.dumps(keywords or [])
+    structured_str = json.dumps(structured_fields or {}, sort_keys=True)
     try:
         cur.execute(
             """
             INSERT INTO post_processing_logs (
                 run_id, scraped_at, group_url, author, post_time, body, image_urls,
                 fb_post_id, signature, matched, matched_keyword, skip_reason, process_log,
-                vision_run, vision_results
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                vision_run, vision_results, rules_fingerprint, keywords, structured_fields
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_id,
@@ -890,10 +940,12 @@ def insert_post_processing_log(
                 skip_reason,
                 process_log,
                 1 if vision_run else 0,
-                vision_results
+                vision_results,
+                rules_fingerprint,
+                keywords_str,
+                structured_str,
             )
         )
         conn.commit()
     except sqlite3.Error as e:
         log(f"[db] Error inserting post processing log: {e}")
-
