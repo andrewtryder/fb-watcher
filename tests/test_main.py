@@ -671,6 +671,7 @@ def test_post_processing_logs_api(client, auth_cookie):
 
 def test_api_posts_includes_match_without_permalink(client, auth_cookie):
     import sqlite3
+    from scraper.db import insert_post_processing_log
 
     cookies = {"session_token": auth_cookie}
     conn = sqlite3.connect(os.environ["DB_PATH"])
@@ -696,6 +697,21 @@ def test_api_posts_includes_match_without_permalink(client, auth_cookie):
             0,
         ),
     )
+    insert_post_processing_log(
+        conn,
+        "run-search",
+        "https://m.facebook.com/groups/test",
+        "Alice",
+        "1 hour ago",
+        "Free stroller unique-open-url-search",
+        [],
+        "post-search",
+        "alice|free stroller",
+        matched=True,
+        matched_keyword="stroller",
+        skip_reason=None,
+        process_log="Matched stroller unique-open-url-search",
+    )
     conn.commit()
     conn.close()
 
@@ -704,13 +720,13 @@ def test_api_posts_includes_match_without_permalink(client, auth_cookie):
     data = resp.json()
     row = next(post for post in data if post["fb_post_id"] == "post-1")
     assert row["url"] is None
+    assert row["open_url"] == "https://www.facebook.com/groups/test/posts/post-1/"
     assert row["matched_keyword"] == "table"
     assert row["alert_sent"] == 0
 
     # Test searching
-    resp = client.get("/api/post-processing-logs?search=stroller", cookies=cookies)
+    resp = client.get("/api/post-processing-logs?search=unique-open-url-search", cookies=cookies)
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) == 1
     assert data[0]["author"] == "Alice"
-

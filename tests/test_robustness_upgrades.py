@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 from selenium.common.exceptions import StaleElementReferenceException
 
 from scraper.facebook_parser import (
+    clean_time,
     normalize_fb_ui_text,
     looks_like_timestamp_only,
     is_valid_post_body_candidate,
@@ -19,6 +20,18 @@ def test_normalize_fb_ui_text():
     assert normalize_fb_ui_text("Jane Doe \u00b7 21m") == "jane doe 21m"
     assert normalize_fb_ui_text("Jane Doe \u2022 1h") == "jane doe 1h"
     assert normalize_fb_ui_text("   Hello   World   ") == "hello world"
+
+
+def test_clean_time_removes_facebook_icon_glyphs():
+    assert clean_time("\u200e\u200e6d\u200e\U000f0c8b\U000f166b") == "6d"
+    assert clean_time("\u200e\u200e3h\u200e\U000f0c8b\U000f166b") == "3h"
+
+
+def test_clean_time_preserves_useful_timestamp_formats():
+    assert clean_time("5h ago") == "5h ago"
+    assert clean_time("21 mins ago") == "21 mins ago"
+    assert clean_time("Yesterday at 4:30 PM") == "Yesterday at 4:30 PM"
+    assert clean_time("Monday, June 29, 2026 at 10:00 AM") == "Monday, June 29, 2026 at 10:00 AM"
 
 
 def test_looks_like_timestamp_only():

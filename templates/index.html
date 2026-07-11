@@ -1233,13 +1233,16 @@
                 ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/12 text-primary border border-primary/20 text-xs font-bold">${escapeHtml(p.matched_keyword)}</span>`
                 : '<span class="text-on-surface-variant/50 text-xs">—</span>';
 
+            const postOpenUrl = p.open_url || p.url;
             const linkBtn = p.link_valid === 0
                 ? `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-error/70" title="Post deleted" aria-label="Post deleted"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`
-                : `<a href="${escapeHtml(p.url || '#')}" target="_blank" rel="noopener"
+                : postOpenUrl
+                ? `<a href="${escapeHtml(postOpenUrl)}" target="_blank" rel="noopener"
                       class="inline-flex items-center justify-center w-8 h-8 rounded text-primary hover:bg-primary/10 transition-colors"
                       title="Open in Facebook" aria-label="Open post in Facebook">
                       <span class="material-symbols-outlined text-[18px]">open_in_new</span>
-                   </a>`;
+                   </a>`
+                : `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant/45" title="Post link unavailable" aria-label="Post link unavailable"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`;
 
             const deleteBtn = `
                 <button type="button" onclick="deletePost(${p.id})"

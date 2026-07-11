@@ -2,6 +2,7 @@
 """Matched-post CRUD, screenshots, post-processing decision logs, and activity stats."""
 import base64
 import sqlite3
+import urllib.parse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
@@ -12,6 +13,37 @@ from app.models import BulkDeleteRequest
 from scraper.blob_store import delete_post_screenshot_file, load_post_screenshot_bytes
 
 router = APIRouter(dependencies=[Depends(verify_api_auth), Depends(verify_csrf)])
+
+
+def _derive_group_post_url(group_url: str | None, fb_post_id: str | None) -> str | None:
+    if not group_url or not fb_post_id:
+        return None
+
+    try:
+        parsed = urllib.parse.urlparse(group_url)
+    except ValueError:
+        return None
+
+    host = parsed.netloc.lower()
+    if host not in {"facebook.com", "www.facebook.com", "m.facebook.com"}:
+        return None
+
+    path_parts = [part for part in parsed.path.split("/") if part]
+    if len(path_parts) < 2 or path_parts[0] != "groups":
+        return None
+
+    group_slug = urllib.parse.quote(urllib.parse.unquote(path_parts[1]), safe="")
+    post_id = urllib.parse.quote(str(fb_post_id), safe="")
+    return f"https://www.facebook.com/groups/{group_slug}/posts/{post_id}/"
+
+
+def _post_row_to_dict(row: sqlite3.Row) -> dict:
+    post = dict(row)
+    post["open_url"] = post.get("url") or _derive_group_post_url(
+        post.get("group_url"),
+        post.get("fb_post_id"),
+    )
+    return post
 
 
 @router.get("/api/stats/timeseries")
@@ -103,7 +135,7 @@ def list_posts(
             """
         )
     rows = cursor.fetchall()
-    return [dict(row) for row in rows]
+    return [_post_row_to_dict(row) for row in rows]
 
 
 @router.get("/api/posts/{post_id}/screenshot")

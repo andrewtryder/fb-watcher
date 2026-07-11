@@ -152,8 +152,60 @@ def expand_signature_aliases(signature: str) -> set[str]:
 def clean_time(text: str | None) -> str:
     if not text:
         return ""
-    cleaned = text.strip()
+    cleaned = "".join(
+        "" if _is_ignorable_time_char(ch) else ch
+        for ch in text
+    )
+    cleaned = re.sub(r"[\u00b7\u2022\u2027\u25aa\u25cf\u2009]", " ", cleaned)
+    cleaned = " ".join(cleaned.split())
+    if not cleaned:
+        return ""
+
+    compact_ago = re.search(r"\b(\d+)\s*([smhdw])\s+ago\b", cleaned, re.IGNORECASE)
+    if compact_ago:
+        return f"{compact_ago.group(1)}{compact_ago.group(2).lower()} ago"
+
+    compact = re.search(r"\b(\d+)\s*([smhdw])\b", cleaned, re.IGNORECASE)
+    if compact:
+        return f"{compact.group(1)}{compact.group(2).lower()}"
+
+    relative = re.search(
+        r"\b\d+\s+(?:sec|secs|second|seconds|min|mins|minute|minutes|hr|hrs|hour|hours|day|days|wk|wks|week|weeks)\s+ago\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if relative:
+        return relative.group(0)
+
+    named_time = re.search(
+        r"\b(?:just now|today\s+at\s+.+|yesterday\s+at\s+.+|"
+        r"(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)[a-z]*(?:,\s+.+)?\s+at\s+.+|"
+        r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d+(?:,\s+\d+)?\s+at\s+.+)\b",
+        cleaned,
+        re.IGNORECASE,
+    )
+    if named_time:
+        return named_time.group(0).strip()
+
     return cleaned
+
+
+def _is_ignorable_time_char(ch: str) -> bool:
+    codepoint = ord(ch)
+    if codepoint in {
+        0x200B,  # zero-width space
+        0x200C,  # zero-width non-joiner
+        0x200D,  # zero-width joiner
+        0x200E,  # left-to-right mark
+        0x200F,  # right-to-left mark
+        0xFEFF,  # byte-order mark / zero-width no-break space
+    }:
+        return True
+    return (
+        0xE000 <= codepoint <= 0xF8FF
+        or 0xF0000 <= codepoint <= 0xFFFFD
+        or 0x100000 <= codepoint <= 0x10FFFD
+    )
 
 def clean_body(text: str | None) -> str:
     if not text:
