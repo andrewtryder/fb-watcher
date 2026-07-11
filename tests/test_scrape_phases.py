@@ -8,10 +8,12 @@ from selenium.common.exceptions import StaleElementReferenceException
 
 from scraper.scrape_phases import (
     FunnelState,
+    ScrapeContext,
     check_duplicate_signature,
     evaluate_text_match,
     extract_candidate,
     is_duplicate_fb_post_id,
+    run_match_funnel,
     scroll_and_prepare_feed,
 )
 from scraper.scrape_types import ScrapedCandidate
@@ -44,6 +46,42 @@ def test_scroll_uses_scan_target_candidates():
         scroll_and_prepare_feed(MagicMock(), ctx)
 
     assert mock_scroll.call_args.kwargs["target_candidates"] == 25
+
+
+def test_match_limit_does_not_limit_candidate_inspection():
+    conn = MagicMock()
+    ctx = ScrapeContext(
+        conn=conn,
+        group_id=1,
+        group_name="Test Group",
+        group_url="https://m.facebook.com/groups/test",
+        settings=MagicMock(max_matches_per_cycle=5, max_new_posts_per_cycle=25, vision_on_text_miss=False),
+        run_id="run-1",
+    )
+    state = _make_state(db_keywords=["table"], rules_fingerprint="rules-a")
+    containers = [MagicMock(name=f"container_{i}") for i in range(25)]
+
+    with patch("scraper.scrape_phases.scr.collect_post_containers", side_effect=[containers, containers]), \
+         patch("scraper.scrape_phases.extract_candidate") as mock_extract, \
+         patch("scraper.scrape_phases.scr.make_post_signature", side_effect=lambda *args: args[2]), \
+         patch("scraper.scrape_phases.scr.record_seen_post"), \
+         patch("scraper.scrape_phases._log_decision"):
+        mock_extract.side_effect = [
+            ScrapedCandidate(
+                author="Seller",
+                fb_post_time=f"{idx} minutes ago",
+                body=f"no match {idx}",
+                image_urls=[],
+                fb_post_id=f"post-{idx}",
+                element=container,
+            )
+            for idx, container in enumerate(containers)
+        ]
+
+        matches = run_match_funnel(MagicMock(), conn, ctx, state)
+
+    assert matches == []
+    assert mock_extract.call_count == 25
 
 
 # --- is_duplicate_fb_post_id -------------------------------------------------

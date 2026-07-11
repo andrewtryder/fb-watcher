@@ -1773,6 +1773,62 @@ def test_dispatch_pending_alert_without_permalink_uses_group_link(mock_push, tmp
     assert count == 1
     assert mock_push.call_args.kwargs["url"] == "https://m.facebook.com/groups/test"
     assert mock_push.call_args.kwargs["url_title"] == "Open Facebook group"
+    assert "post permalink unavailable" in mock_push.call_args.kwargs["message"]
+    assert "https://m.facebook.com/groups/test" in mock_push.call_args.kwargs["message"]
+    cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
+    assert cur.fetchone()[0] == 1
+    conn.close()
+
+
+@patch("scraper.pushover.send_pushover_message", return_value=(True, "Success"))
+def test_dispatch_pending_alert_with_permalink_uses_exact_post_url(mock_push, tmp_path):
+    from scraper.notifications import dispatch_pending_alerts
+    import scraper.scraper as scr
+
+    get_settings().DB_PATH = str(tmp_path / "dispatch_permalink.db")
+    conn = scr.init_db()
+    scr.set_setting(conn, "notification_provider", "pushover")
+    scr.set_setting(conn, "pushover_user_key", "usr123")
+    scr.set_setting(conn, "pushover_app_key", "app123")
+    post_url = "https://www.facebook.com/groups/test/permalink/1/"
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO groups (name, url, created_at)
+        VALUES (?, ?, ?)
+        """,
+        ("Test Group", "https://m.facebook.com/groups/test", "2026-07-04T00:00:00Z"),
+    )
+    cur.execute(
+        """
+        INSERT INTO posts (
+            created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
+            signature, group_url, matched_keyword, alert_sent, screenshot
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            "2026-07-04T00:00:00Z",
+            "Seller",
+            "Free table",
+            post_url,
+            "[]",
+            "post-1",
+            "1 hour ago",
+            "post-1|seller|free table",
+            "https://m.facebook.com/groups/test",
+            "table",
+            0,
+            None,
+        ),
+    )
+    conn.commit()
+
+    count = dispatch_pending_alerts(conn)
+
+    assert count == 1
+    assert mock_push.call_args.kwargs["url"] == post_url
+    assert mock_push.call_args.kwargs["url_title"] == "Open Post in Facebook"
+    assert post_url in mock_push.call_args.kwargs["message"]
     cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
     assert cur.fetchone()[0] == 1
     conn.close()

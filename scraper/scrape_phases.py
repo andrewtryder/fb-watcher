@@ -605,12 +605,13 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
             "notification_status": notification_status,
         }
 
-    for _ in range(max_matches):
+    while len(posts_to_save) < max_matches:
         containers = scr.collect_post_containers(driver)
         if not containers:
             log(f"[scrape] No post containers found for group {group_url}; stopping this cycle")
             break
 
+        matches_before_round = len(posts_to_save)
         processed_this_round = False
 
         for idx, container in enumerate(containers):
@@ -921,6 +922,9 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
 
         if not processed_this_round:
             log(f"[scrape] No more new posts found on current feed view for group {group_url}")
+            break
+        if len(posts_to_save) == matches_before_round:
+            log(f"[scrape] Inspected available candidates for group {group_url} without a new match")
             break
     return posts_to_save
 

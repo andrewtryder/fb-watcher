@@ -337,7 +337,7 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
         alert_images_b64 = [screenshot_b64] if screenshot_b64 else []
         navigation_url = url or row_group_url
         navigation_label = "Open Post in Facebook" if url else "Open Facebook group"
-        navigation_target = url or "post permalink unavailable; using group link"
+        navigation_target = url or f"post permalink unavailable; using group link: {row_group_url}"
 
         try:
             result = send_alert(
