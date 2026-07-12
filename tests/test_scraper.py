@@ -876,10 +876,12 @@ def test_in_cycle_fb_post_id_dedup(
             "https://m.facebook.com/groups/test",
         )
 
-    mock_click_into.assert_called_once()
+    mock_click_into.assert_not_called()
     mock_send_alert.assert_called_once()
-    cur.execute("SELECT COUNT(*) FROM posts")
-    assert cur.fetchone()[0] == 1
+    cur.execute("SELECT COUNT(*), MAX(link_source) FROM posts")
+    count, link_source = cur.fetchone()
+    assert count == 1
+    assert link_source == "constructed_from_post_id"
     conn.close()
 
 
@@ -1103,10 +1105,12 @@ def test_recheck_after_ttl_matches_new_keyword(
     mock_driver = MagicMock()
     scrape_once(mock_driver, conn, group_id, "Test Group", group_url)
 
-    mock_click_into.assert_called_once()
+    mock_click_into.assert_not_called()
     mock_send_alert.assert_called_once()
-    cur.execute("SELECT COUNT(*) FROM posts")
-    assert cur.fetchone()[0] == 1
+    cur.execute("SELECT COUNT(*), MAX(link_source) FROM posts")
+    count, link_source = cur.fetchone()
+    assert count == 1
+    assert link_source == "constructed_from_post_id"
     conn.close()
 
 

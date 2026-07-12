@@ -1,6 +1,7 @@
 # app/routers/posts.py
 """Matched-post CRUD, screenshots, post-processing decision logs, and activity stats."""
 import base64
+import json
 import sqlite3
 import urllib.parse
 
@@ -11,6 +12,7 @@ from app.auth import verify_api_auth, verify_csrf
 from app.db import get_db
 from app.models import BulkDeleteRequest
 from scraper.blob_store import delete_post_screenshot_file, load_post_screenshot_bytes
+from scraper.facebook_parser import filter_display_media_urls
 
 router = APIRouter(dependencies=[Depends(verify_api_auth), Depends(verify_csrf)])
 
@@ -39,10 +41,19 @@ def _derive_group_post_url(group_url: str | None, fb_post_id: str | None) -> str
 
 def _post_row_to_dict(row: sqlite3.Row) -> dict:
     post = dict(row)
-    post["open_url"] = post.get("url") or _derive_group_post_url(
-        post.get("group_url"),
-        post.get("fb_post_id"),
-    )
+    media_urls = filter_display_media_urls(post.get("image_urls"), author=post.get("author"))
+    has_screenshot = bool(post.pop("has_screenshot", False))
+    post["media_image_urls"] = media_urls
+    post["media_count"] = len(media_urls)
+    post["image_urls"] = json.dumps(media_urls)
+    post["screenshot_available"] = has_screenshot
+    post["screenshot_url"] = f"/api/posts/{post['id']}/screenshot" if has_screenshot else None
+    post["link_status"] = post.get("link_status") or ("valid" if post.get("url") else "unavailable")
+    post["link_source"] = post.get("link_source") or ("html_anchor" if post.get("url") else "unavailable")
+    post["link_error"] = post.get("link_error")
+    post["link_valid"] = post.get("link_valid")
+    post["open_url"] = post.get("url")
+    post["group_fallback_url"] = post.get("group_url") if not post.get("url") else None
     return post
 
 
@@ -108,34 +119,55 @@ def list_post_processing_logs(
 @router.get("/api/posts")
 def list_posts(
     db: sqlite3.Connection = Depends(get_db),
-    matched_only: bool = Query(default=True, description="Return only keyword-matched posts")
+    matched_only: bool = Query(default=True, description="Return only keyword-matched posts"),
+    limit: int = Query(default=25, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    matched_keyword: str | None = Query(default=None),
+    search: str | None = Query(default=None),
 ):
+    if limit not in {25, 50, 100}:
+        limit = 25
     cursor = db.cursor()
+    select_sql = """
+        SELECT p.id, p.created_at, p.author, p.body, p.url, p.image_urls, p.fb_post_id,
+               p.fb_post_time, p.signature, p.group_url, g.name AS group_name,
+               p.matched_keyword, p.alert_sent, p.link_valid, p.link_status, p.link_source,
+               p.link_error,
+               CASE WHEN p.screenshot IS NOT NULL OR p.screenshot_path IS NOT NULL THEN 1 ELSE 0 END AS has_screenshot
+        FROM posts p
+        LEFT JOIN groups g ON g.url = p.group_url
+    """
+    conditions = []
+    params: list[object] = []
     if matched_only:
-        cursor.execute(
-            """
-            SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
-                   signature, group_url, matched_keyword, alert_sent, link_valid
-            FROM posts
-            WHERE matched_keyword IS NOT NULL
-            ORDER BY created_at DESC
-            LIMIT 200
-            """
+        conditions.append("p.matched_keyword IS NOT NULL")
+    if matched_keyword:
+        conditions.append("p.matched_keyword = ?")
+        params.append(matched_keyword)
+    if search:
+        search_val = f"%{search}%"
+        conditions.append(
+            "(p.author LIKE ? OR p.body LIKE ? OR p.matched_keyword LIKE ? OR p.fb_post_id LIKE ?)"
         )
-    else:
-        cursor.execute(
-            """
-            SELECT id, created_at, author, body, url, image_urls, fb_post_id, fb_post_time,
-                   signature, group_url, matched_keyword, alert_sent, link_valid
-            FROM posts
-            ORDER BY
-                CASE WHEN matched_keyword IS NOT NULL THEN 0 ELSE 1 END,
-                created_at DESC
-            LIMIT 150
-            """
-        )
+        params.extend([search_val] * 4)
+
+    where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    order_sql = """
+        ORDER BY
+            CASE WHEN p.matched_keyword IS NOT NULL THEN 0 ELSE 1 END,
+            p.created_at DESC
+    """
+
+    cursor.execute(f"SELECT COUNT(*) FROM posts p{where_sql}", params)
+    total = cursor.fetchone()[0]
+    cursor.execute(f"{select_sql}{where_sql}{order_sql} LIMIT ? OFFSET ?", [*params, limit, offset])
     rows = cursor.fetchall()
-    return [_post_row_to_dict(row) for row in rows]
+    return {
+        "items": [_post_row_to_dict(row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/api/posts/{post_id}/screenshot")

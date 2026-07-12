@@ -66,6 +66,9 @@ def init_db():
         ("alert_sent", "INTEGER DEFAULT 0"),
         ("screenshot", "TEXT"),
         ("link_valid", "INTEGER"),
+        ("link_status", "TEXT"),
+        ("link_source", "TEXT"),
+        ("link_error", "TEXT"),
     ]:
         try:
             cur.execute(f"ALTER TABLE posts ADD COLUMN {col_name} {col_type}")

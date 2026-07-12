@@ -605,11 +605,45 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
             "notification_status": notification_status,
         }
 
+    def _resolve_permalink(refreshed_container, author, candidate_url, fb_post_id_from_card):
+        if candidate_url:
+            source = "timestamp_anchor" if "story.php" in candidate_url else "html_anchor"
+            return candidate_url, fb_post_id_from_card, "valid", source, None
+
+        constructed_url = scr.construct_group_post_url(group_url, fb_post_id_from_card)
+        if constructed_url:
+            try:
+                if scr.check_post_link_validity(driver, constructed_url):
+                    return constructed_url, fb_post_id_from_card, "valid", "constructed_from_post_id", None
+                log(f"[scrape]   Constructed permalink failed validation: {constructed_url}")
+                try:
+                    driver.back()
+                    time.sleep(1)
+                except Exception:
+                    pass
+            except Exception as e:
+                log(f"[scrape]   Constructed permalink validation failed: {e}")
+
+        url, fb_post_id = scr.click_into_post(driver, refreshed_container, author)
+        if url:
+            return url, fb_post_id or fb_post_id_from_card, "valid", "copy_link", None
+
+        return None, fb_post_id_from_card, "unavailable", "unavailable", "post permalink unavailable"
+
     while len(posts_to_save) < max_matches:
         containers = scr.collect_post_containers(driver)
         if not containers:
             log(f"[scrape] No post containers found for group {group_url}; stopping this cycle")
             break
+        html_snapshots = []
+        for container in containers:
+            try:
+                html = container.get_attribute("outerHTML")
+                if isinstance(html, str | bytes) and html:
+                    html_snapshots.append(html)
+            except Exception:
+                pass
+        repeated_weak_media_norms = scr.repeated_weak_media_norms_from_html_snapshots(html_snapshots)
 
         matches_before_round = len(posts_to_save)
         processed_this_round = False
@@ -634,7 +668,10 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                 author = candidate.author
                 fb_post_time = candidate.fb_post_time
                 body = candidate.body
-                image_urls = candidate.image_urls
+                image_urls = scr.suppress_repeated_weak_media_urls(
+                    candidate.image_urls,
+                    repeated_weak_media_norms,
+                )
                 fb_post_id_from_card = candidate.fb_post_id
                 candidate_url = candidate.candidate_url
                 refreshed_container = candidate.element
@@ -734,15 +771,12 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                     if not alert_images_b64 and screenshot_b64:
                         alert_images_b64 = [screenshot_b64]
 
-                    # Use candidate_url from snapshot if available
-                    url = candidate_url
-                    fb_post_id = fb_post_id_from_card
-                    if not url:
-                        url, fb_post_id = scr.click_into_post(driver, refreshed_container, author)
-                    permalink_outcome = "ok"
+                    url, fb_post_id, link_status, link_source, link_error = _resolve_permalink(
+                        refreshed_container, author, candidate_url, fb_post_id_from_card
+                    )
+                    permalink_outcome = link_status
                     log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                     if not url:
-                        permalink_outcome = "failed; saved with group URL fallback for notification"
                         log("[scrape]   WARNING: text match persisted without permalink")
                         process_steps.append("WARNING: text match could not retrieve permalink URL; saving match with null post URL.")
 
@@ -766,6 +800,9 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                             matched_keyword=matched_keyword,
                             match_rationale=match_rationale,
                             alert_images_b64=alert_images_b64,
+                            link_status=link_status,
+                            link_source=link_source,
+                            link_error=link_error,
                         )
                     )
                     seen_signatures_this_cycle.add(signature)
@@ -830,11 +867,12 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                         matched_keyword = vision_keyword
                         screenshot_b64 = alert_images_b64[0] if alert_images_b64 else None
 
-                        url, fb_post_id = scr.click_into_post(driver, refreshed_container, author)
-                        permalink_outcome = "ok"
+                        url, fb_post_id, link_status, link_source, link_error = _resolve_permalink(
+                            refreshed_container, author, candidate_url, fb_post_id_from_card
+                        )
+                        permalink_outcome = link_status
                         log(f"[scrape]   Navigation result: url='{url}', fb_post_id={fb_post_id}")
                         if not url:
-                            permalink_outcome = "failed; saved with group URL fallback for notification"
                             log("[scrape]   WARNING: vision match persisted without permalink")
                             process_steps.append("WARNING: vision match could not retrieve permalink URL; saving match with null post URL.")
 
@@ -858,6 +896,9 @@ def run_match_funnel(driver, conn, ctx: ScrapeContext, state: FunnelState) -> li
                                 matched_keyword=matched_keyword,
                                 match_rationale=match_rationale,
                                 alert_images_b64=alert_images_b64,
+                                link_status=link_status,
+                                link_source=link_source,
+                                link_error=link_error,
                             )
                         )
                         seen_signatures_this_cycle.add(signature)
