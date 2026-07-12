@@ -63,8 +63,10 @@ def redact_message(message: str) -> str:
     return redacted
 
 def log_event(level: str, component: str, event: str, message: str, context: dict = None) -> None:
-    now_iso = dt.datetime.now(dt.UTC).isoformat()
-    now_readable = dt.datetime.now(dt.UTC).strftime("%Y-%m-%d %H:%M")
+    now = dt.datetime.now(dt.UTC)
+    # Full ISO for stdout / fly logs (always UTC); same instant for the web buffer so
+    # the dashboard can render in the browser's local timezone.
+    now_iso = now.isoformat().replace("+00:00", "Z")
     
     redacted_message = redact_message(message)
     redacted_context = redact_dict(context) if context else None
@@ -73,11 +75,11 @@ def log_event(level: str, component: str, event: str, message: str, context: dic
     formatted_stdout = f"[{now_iso}] [{component}] {level}: {event} - {redacted_message}{ctx_str}"
     print(formatted_stdout, flush=True)
     
-    # Update in-memory LOG_BUFFER for UI dashboard
+    # Update in-memory LOG_BUFFER for UI dashboard (ISO UTC; UI converts to local)
     truncated = redacted_message
     if len(truncated) > 300:
         truncated = truncated[:300] + "..."
-    formatted_web = f"[{now_readable}] {truncated}"
+    formatted_web = f"[{now_iso}] {truncated}"
     runtime_state.append_log(formatted_web)
 
 # Backward-compatible log wrapper
