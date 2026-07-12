@@ -114,14 +114,15 @@ def test_scrape_once_lifecycle(
     assert mock_send_alert.call_args[1]["screenshot_base64"] == MOCK_SCREENSHOT_BASE64
     assert mock_send_alert.call_args[1]["match_rationale"] == 'Keyword match in post text: "baby clothes"'
 
-    mock_click_into.assert_called_once()
+    mock_click_into.assert_not_called()
 
-    cur.execute("SELECT author, body, matched_keyword, alert_sent, screenshot_path FROM posts ORDER BY id")
+    cur.execute("SELECT author, body, matched_keyword, alert_sent, screenshot_path, link_source FROM posts ORDER BY id")
     rows = cur.fetchall()
     assert len(rows) == 1
     assert rows[0][0] == "Bob"
     assert rows[0][2] == "baby clothes"
     assert rows[0][3] == 1
+    assert rows[0][5] == "constructed_from_post_id"
     # Screenshots are written to disk (see scraper/blob_store.py) rather than
     # stored inline; just confirm a path was recorded and the file exists.
     assert rows[0][4]

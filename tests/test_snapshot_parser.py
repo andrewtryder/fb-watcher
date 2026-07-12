@@ -13,6 +13,9 @@ from scraper.facebook_parser import (
     _extract_post_from_html_snapshot,
     _score_body_text_candidate,
     _is_avatar_image,
+    filter_display_media_urls,
+    repeated_weak_media_norms_from_html_snapshots,
+    suppress_repeated_weak_media_urls,
 )
 from bs4 import BeautifulSoup
 
@@ -175,6 +178,68 @@ class TestSnapshotAvatarFiltering:
         # MediaGridPhoto image should come first
         assert len(image_urls) >= 1
         assert "media_grid.jpg" in image_urls[0]
+
+    def test_profile_link_image_excluded_without_dimensions(self):
+        html = """
+        <div role="article">
+            <h2><strong>Pat</strong></h2>
+            <a href="/profile.php?id=123"><img alt="Pat's profile picture" src="https://cdn.facebook.com/profilepic/pat.jpg"></a>
+            <div data-ad-preview="message">Free lamp</div>
+            <img data-imgperflogname="StoryPhoto" src="https://cdn.facebook.com/photos/lamp.jpg">
+        </div>
+        """
+        _, _, _, image_urls, _, _ = _extract_post_from_html_snapshot(html)
+        assert "https://cdn.facebook.com/profilepic/pat.jpg" not in image_urls
+        assert "https://cdn.facebook.com/photos/lamp.jpg" in image_urls
+
+    def test_emoji_and_ui_assets_rejected(self):
+        html = """
+        <div role="article">
+            <h2><strong>Lee</strong></h2>
+            <div data-ad-preview="message">ISO table</div>
+            <img src="https://www.facebook.com/emoji.php/v9/foo">
+            <img src="https://static.xx.fbcdn.net/rsrc.php/icon.png">
+            <img data-imgperflogname="MediaGridPhoto" src="https://cdn.facebook.com/photos/table.jpg">
+        </div>
+        """
+        _, _, _, image_urls, _, _ = _extract_post_from_html_snapshot(html)
+        assert image_urls == ["https://cdn.facebook.com/photos/table.jpg"]
+
+    def test_multiple_story_photos_retained(self):
+        html = """
+        <div role="article">
+            <h2><strong>Mo</strong></h2>
+            <div data-ad-preview="message">Moving boxes</div>
+            <img data-imgperflogname="MediaGridPhoto" src="https://cdn.facebook.com/photos/box1.jpg">
+            <img data-imgperflogname="StoryPhoto" src="https://cdn.facebook.com/photos/box2.jpg">
+        </div>
+        """
+        _, _, _, image_urls, _, _ = _extract_post_from_html_snapshot(html)
+        assert image_urls == [
+            "https://cdn.facebook.com/photos/box1.jpg",
+            "https://cdn.facebook.com/photos/box2.jpg",
+        ]
+
+    def test_existing_polluted_rows_filtered_for_display(self):
+        urls = [
+            "https://cdn.facebook.com/avatar/p50x50.jpg",
+            "https://static.xx.fbcdn.net/rsrc.php/icon.png",
+            "https://cdn.facebook.com/photos/real.jpg",
+        ]
+        assert filter_display_media_urls(urls, author="Sam") == ["https://cdn.facebook.com/photos/real.jpg"]
+
+    def test_repeated_weak_media_suppressed_across_cards(self):
+        repeated = "https://cdn.facebook.com/images/shared-ui.jpg"
+        html_cards = [
+            f'<div role="article"><img src="{repeated}" width="600" height="400"></div>',
+            f'<div role="article"><img src="{repeated}" width="600" height="400"></div>',
+            '<div role="article"><img data-imgperflogname="StoryPhoto" src="https://cdn.facebook.com/photos/real.jpg"></div>',
+        ]
+        repeated_norms = repeated_weak_media_norms_from_html_snapshots(html_cards)
+        assert suppress_repeated_weak_media_urls(
+            [repeated, "https://cdn.facebook.com/photos/real.jpg"],
+            repeated_norms,
+        ) == ["https://cdn.facebook.com/photos/real.jpg"]
 
 
 class TestSnapshotCandidatePermalink:

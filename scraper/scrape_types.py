@@ -54,3 +54,6 @@ class ScrapedMatch:
     matched_keyword: Optional[str]
     match_rationale: Optional[str] = None
     alert_images_b64: list[str] = field(default_factory=list)
+    link_status: str = "unavailable"
+    link_source: str = "unavailable"
+    link_error: Optional[str] = None

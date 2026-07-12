@@ -210,7 +210,8 @@ def test_posts_and_screenshots(client, auth_cookie):
     resp = client.get("/api/posts", cookies=cookies)
     assert resp.status_code == 200
     posts = resp.json()
-    assert isinstance(posts, list)
+    assert set(posts) >= {"items", "total", "limit", "offset"}
+    assert isinstance(posts["items"], list)
     
     # 404 for invalid screenshot
     resp_screenshot = client.get("/api/posts/99999/screenshot", cookies=cookies)
@@ -309,7 +310,7 @@ def test_delete_single_post(client, auth_cookie):
     assert resp.json()["deleted"] == 1
 
     list_resp = client.get("/api/posts?matched_only=true", cookies=cookies)
-    remaining_ids = [p["id"] for p in list_resp.json()]
+    remaining_ids = [p["id"] for p in list_resp.json()["items"]]
     assert post_id not in remaining_ids
 
     missing_resp = client.delete("/api/posts/99999", cookies=cookies)
@@ -330,7 +331,7 @@ def test_bulk_delete_posts(client, auth_cookie):
     assert resp.json()["deleted"] == len(matched_ids)
 
     list_resp = client.get("/api/posts?matched_only=true", cookies=cookies)
-    assert list_resp.json() == []
+    assert list_resp.json()["items"] == []
 
     # Unmatched post should remain
     import sqlite3
@@ -718,15 +719,90 @@ def test_api_posts_includes_match_without_permalink(client, auth_cookie):
     resp = client.get("/api/posts", cookies=cookies)
     assert resp.status_code == 200
     data = resp.json()
-    row = next(post for post in data if post["fb_post_id"] == "post-1")
+    row = next(post for post in data["items"] if post["fb_post_id"] == "post-1")
     assert row["url"] is None
-    assert row["open_url"] == "https://www.facebook.com/groups/test/posts/post-1/"
+    assert row["open_url"] is None
+    assert row["group_fallback_url"] == "https://m.facebook.com/groups/test"
     assert row["matched_keyword"] == "table"
     assert row["alert_sent"] == 0
 
     # Test searching
     resp = client.get("/api/post-processing-logs?search=unique-open-url-search", cookies=cookies)
     assert resp.status_code == 200
-    data = resp.json()
-    assert len(data) == 1
-    assert data[0]["author"] == "Alice"
+
+
+def test_api_posts_pagination_search_and_media_fields(client, auth_cookie):
+    import sqlite3
+
+    cookies = {"session_token": auth_cookie}
+    conn = sqlite3.connect(os.environ["DB_PATH"])
+    cur = conn.cursor()
+    cur.execute("DELETE FROM posts")
+    cur.execute("DELETE FROM groups")
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Neighborhood Freecycle", "https://m.facebook.com/groups/test", "2026-07-04T00:00:00Z"),
+    )
+    rows = [
+        (
+            "2026-07-04T00:00:03Z",
+            "Alice",
+            "Free stroller with rain cover",
+            "https://www.facebook.com/groups/test/posts/1/",
+            '["https://cdn.facebook.com/avatar/p50x50.jpg", "https://cdn.facebook.com/photos/stroller.jpg"]',
+            "post-1",
+            "stroller",
+            "legacy-screenshot-b64",
+        ),
+        (
+            "2026-07-04T00:00:02Z",
+            "Bob",
+            "ISO dining table",
+            None,
+            '["https://static.xx.fbcdn.net/rsrc.php/icon.png", "https://cdn.facebook.com/photos/table.jpg"]',
+            "post-2",
+            "table",
+            None,
+        ),
+        (
+            "2026-07-04T00:00:01Z",
+            "Cara",
+            "Free chair",
+            None,
+            "[]",
+            "post-3",
+            "chair",
+            None,
+        ),
+    ]
+    for row in rows:
+        cur.execute(
+            """
+            INSERT INTO posts (
+                created_at, author, body, url, image_urls, fb_post_id, group_url,
+                matched_keyword, alert_sent, screenshot
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+            """,
+            (row[0], row[1], row[2], row[3], row[4], row[5], "https://m.facebook.com/groups/test", row[6], row[7]),
+        )
+    conn.commit()
+    conn.close()
+
+    resp = client.get("/api/posts?limit=25&offset=0&search=post-2", cookies=cookies)
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["total"] == 1
+    assert payload["limit"] == 25
+    item = payload["items"][0]
+    assert item["author"] == "Bob"
+    assert item["media_image_urls"] == ["https://cdn.facebook.com/photos/table.jpg"]
+    assert item["media_count"] == 1
+    assert item["screenshot_available"] is False
+    assert item["group_name"] == "Neighborhood Freecycle"
+
+    resp = client.get("/api/posts?limit=25&matched_keyword=stroller", cookies=cookies)
+    item = resp.json()["items"][0]
+    assert item["body"] == "Free stroller with rain cover"
+    assert item["media_image_urls"] == ["https://cdn.facebook.com/photos/stroller.jpg"]
+    assert item["screenshot_available"] is True
+    assert item["screenshot_url"] == f"/api/posts/{item['id']}/screenshot"

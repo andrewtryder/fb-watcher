@@ -29,6 +29,7 @@ from scraper.facebook_parser import (
     find_matching_keyword,
     canonicalize_url,
     expand_signature_aliases,
+    filter_display_media_urls,
 )
 from scraper.runtime_state import runtime_state
 from scraper.notifications import dispatch_pending_alerts
@@ -149,6 +150,9 @@ def save_posts(conn, posts: list[ScrapedMatch], db_keywords, group_name: str) ->
         screenshot_b64 = match.screenshot_b64
         matched_keyword = match.matched_keyword
         match_rationale = match.match_rationale
+        link_status = match.link_status
+        link_source = match.link_source
+        link_error = match.link_error
 
         canon_url = canonicalize_url(url) if url else url
         sig_for_log = signature or ""
@@ -182,7 +186,8 @@ def save_posts(conn, posts: list[ScrapedMatch], db_keywords, group_name: str) ->
         if not matched_keyword:
             matched_keyword = find_matching_keyword(body, db_keywords)
 
-        image_json = json.dumps(image_urls or [])
+        image_urls = filter_display_media_urls(image_urls or [], author=author)
+        image_json = json.dumps(image_urls)
         screenshot_path = save_post_screenshot(screenshot_b64)
 
         try:
@@ -200,8 +205,12 @@ def save_posts(conn, posts: list[ScrapedMatch], db_keywords, group_name: str) ->
                     group_url,
                     matched_keyword,
                     alert_sent,
-                    screenshot_path
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    screenshot_path,
+                    link_status,
+                    link_source,
+                    link_error,
+                    link_valid
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -216,6 +225,10 @@ def save_posts(conn, posts: list[ScrapedMatch], db_keywords, group_name: str) ->
                     matched_keyword,
                     0,
                     screenshot_path,
+                    link_status,
+                    link_source,
+                    link_error,
+                    1 if canon_url else None,
                 ),
             )
             inserted += 1

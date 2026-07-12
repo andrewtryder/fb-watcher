@@ -109,6 +109,8 @@
         .kw-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; background: rgba(210,187,255,0.12); border: 1px solid rgba(210,187,255,0.25); border-radius: 99px; font-size: 12px; color: theme('colors.primary'); font-family: theme('fontFamily.label-md'); }
         .kw-chip button { line-height: 1; opacity: 0.6; transition: opacity 0.15s; cursor: pointer; background: none; border: none; color: inherit; padding: 0; }
         .kw-chip button:hover { opacity: 1; }
+        .post-text-preview { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+        .match-highlight { background: rgba(255,183,132,0.28); color: #ffdcc6; border-radius: 2px; padding: 0 2px; }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
         .post-card { animation: fadeIn 0.25s ease; }
     </style>
@@ -213,6 +215,23 @@
                     <div id="keyword_filter_chips" class="flex flex-wrap gap-2"></div>
                 </div>
 
+                <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-surface-container border border-outline rounded-lg p-3">
+                    <label class="relative flex-1">
+                        <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-on-surface-variant">search</span>
+                        <input id="matches_search" type="search" placeholder="Search matches"
+                               class="w-full pl-10 pr-3 py-2 bg-surface-container-low border border-outline rounded text-sm text-on-surface placeholder:text-on-surface-variant focus:border-primary focus:ring-primary"
+                               oninput="queueMatchesSearch()"/>
+                    </label>
+                    <div class="flex items-center gap-2">
+                        <label class="text-xs text-on-surface-variant" for="matches_page_size">Rows</label>
+                        <select id="matches_page_size" class="bg-surface-container-low border-outline rounded text-sm text-on-surface" onchange="setMatchesPageSize(this.value)">
+                            <option value="25">25</option>
+                            <option value="50">50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </div>
+                </div>
+
                 <div id="matches_bulk_bar" class="hidden flex items-center justify-between gap-4 px-4 py-2.5 bg-primary/10 border border-primary/25 rounded-lg">
                     <span id="matches_bulk_count" class="text-sm text-on-surface font-medium">0 selected</span>
                     <button onclick="deleteSelectedPosts()" class="flex items-center gap-1.5 px-3 py-1.5 bg-error/15 text-error border border-error/30 rounded text-label-md font-label-md hover:bg-error/25 transition-colors cursor-pointer">
@@ -222,13 +241,14 @@
                 </div>
 
                 <div id="matches_table_wrap" class="overflow-x-hidden md:overflow-x-auto rounded-xl border border-outline bg-surface-container">
-                    <table class="w-full min-w-0 md:min-w-[720px] text-left border-collapse">
+                    <table class="w-full min-w-0 md:min-w-[980px] text-left border-collapse">
                         <thead>
                             <tr class="border-b border-outline bg-surface-container-high text-label-md font-label-md text-on-surface-variant uppercase tracking-wider text-[10px]">
                                 <th class="px-2 md:px-3 py-3 w-10">
                                     <input type="checkbox" id="matches_select_all" class="rounded border-outline bg-surface-container-low text-primary focus:ring-primary cursor-pointer" onchange="toggleSelectAll(this.checked)" title="Select all visible"/>
                                 </th>
                                 <th class="px-2 md:px-3 py-3 font-semibold">Name</th>
+                                <th class="px-2 md:px-3 py-3 font-semibold">Post text</th>
                                 <th class="hidden md:table-cell px-3 py-3 font-semibold">Keyword</th>
                                 <th class="hidden md:table-cell px-3 py-3 font-semibold">Found</th>
                                 <th class="px-2 md:px-3 py-3 font-semibold">Photos</th>
@@ -247,6 +267,18 @@
                     <span class="material-symbols-outlined text-5xl opacity-40">notifications_off</span>
                     <p class="text-body-lg">No keyword matches yet.</p>
                     <p class="text-sm opacity-60">Add keywords in the <button onclick="switchTab('groups')" class="text-primary underline cursor-pointer bg-transparent border-none">Groups</button> tab to start monitoring.</p>
+                </div>
+
+                <div id="matches_pagination" class="hidden flex flex-col md:flex-row md:items-center md:justify-between gap-3 text-sm text-on-surface-variant">
+                    <span id="matches_page_summary"></span>
+                    <div class="flex items-center gap-2">
+                        <button type="button" id="matches_prev_btn" onclick="changeMatchesPage(-1)" class="inline-flex items-center justify-center w-9 h-9 rounded border border-outline hover:bg-surface-variant disabled:opacity-40 disabled:cursor-not-allowed" aria-label="Previous page">
+                            <span class="material-symbols-outlined text-[18px]">chevron_left</span>
+                        </button>
+                        <button type="button" id="matches_next_btn" onclick="changeMatchesPage(1)" class="inline-flex items-center justify-center w-9 h-9 rounded border border-outline hover:bg-surface-variant disabled:opacity-40 disabled:cursor-not-allowed" aria-label="Next page">
+                            <span class="material-symbols-outlined text-[18px]">chevron_right</span>
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -675,6 +707,30 @@
     </div>
 </main>
 
+<div id="match_detail_overlay" class="hidden fixed inset-0 z-[80] bg-black/60" aria-hidden="true">
+    <aside id="match_detail_drawer" class="absolute right-0 top-0 h-full w-full max-w-3xl bg-surface border-l border-outline shadow-2xl flex flex-col"
+           role="dialog" aria-modal="true" aria-labelledby="match_detail_title" tabindex="-1">
+        <div class="flex items-center justify-between gap-3 px-5 py-4 border-b border-outline bg-surface-container">
+            <div class="min-w-0">
+                <h3 id="match_detail_title" class="text-headline-sm font-headline-sm text-on-surface truncate">Match details</h3>
+                <p id="match_detail_subtitle" class="text-xs text-on-surface-variant truncate"></p>
+            </div>
+            <div class="flex items-center gap-1">
+                <button type="button" onclick="navigateMatchDetail(-1)" class="inline-flex items-center justify-center w-9 h-9 rounded hover:bg-surface-variant text-on-surface-variant" aria-label="Previous match">
+                    <span class="material-symbols-outlined text-[20px]">chevron_left</span>
+                </button>
+                <button type="button" onclick="navigateMatchDetail(1)" class="inline-flex items-center justify-center w-9 h-9 rounded hover:bg-surface-variant text-on-surface-variant" aria-label="Next match">
+                    <span class="material-symbols-outlined text-[20px]">chevron_right</span>
+                </button>
+                <button type="button" onclick="closeMatchDetail()" class="inline-flex items-center justify-center w-9 h-9 rounded hover:bg-surface-variant text-on-surface-variant" aria-label="Close match details">
+                    <span class="material-symbols-outlined text-[20px]">close</span>
+                </button>
+            </div>
+        </div>
+        <div id="match_detail_content" class="flex-1 overflow-y-auto p-5 space-y-5"></div>
+    </aside>
+</div>
+
 <!-- Mobile Bottom Navigation -->
 <div class="md:hidden fixed bottom-0 left-0 w-full bg-surface border-t border-outline flex justify-around items-center h-16 z-50 px-2">
     <button id="tab_matches" class="flex flex-col items-center gap-1 p-2 text-primary active:opacity-80 transition-opacity bg-transparent border-none cursor-pointer relative" onclick="switchTab('matches')">
@@ -977,7 +1033,14 @@
     // MATCHES
     // ─────────────────────────────────────────────────────────────────────────
     let allMatches = [];
+    let matchesTotal = 0;
+    let matchesLimit = 25;
+    let matchesOffset = 0;
+    let matchesSearch = '';
+    let matchesSearchTimer = null;
     let activeKeywordFilter = null;
+    let activeDetailId = null;
+    let lastFocusedBeforeDetail = null;
     const selectedMatchIds = new Set();
     let imagePreviewListenersBound = false;
 
@@ -1001,10 +1064,7 @@
     }
 
     function getFilteredMatches() {
-        const filtered = activeKeywordFilter
-            ? allMatches.filter(p => p.matched_keyword === activeKeywordFilter)
-            : allMatches;
-        return sortByFoundDesc(filtered);
+        return sortByFoundDesc(allMatches);
     }
 
     function updateMatchBadges(count) {
@@ -1051,20 +1111,10 @@
 
     function renderPhotoThumbs(post, options = {}) {
         const maxThumbs = options.maxThumbs ?? (isMobileViewport() ? 3 : 5);
-        const urls = parseImageUrls(post.image_urls);
+        const urls = post.media_image_urls || parseImageUrls(post.image_urls);
         const thumbs = [];
-        const screenshotUrl = `/api/posts/${post.id}/screenshot`;
         const seen = new Set();
         const thumbClass = 'match-thumb w-9 h-9 rounded object-cover border border-outline/60 cursor-pointer hover:border-primary/50 transition-colors';
-
-        thumbs.push(`
-            <img src="${screenshotUrl}"
-                 alt="Screenshot"
-                 class="${thumbClass}"
-                 data-preview-src="${screenshotUrl}"
-                 onclick="window.open('${screenshotUrl}','_blank')"
-                 onerror="this.style.display='none'"/>`);
-        seen.add(screenshotUrl);
 
         for (const url of urls) {
             if (thumbs.length >= maxThumbs || !url || seen.has(url)) continue;
@@ -1187,8 +1237,49 @@
 
     function setKeywordFilter(keyword) {
         activeKeywordFilter = keyword;
-        renderKeywordFilters(allMatches);
-        renderMatchesTable();
+        matchesOffset = 0;
+        loadMatches();
+    }
+
+    function highlightKeywordSafe(text, keyword) {
+        const raw = text || '';
+        const safe = escapeHtml(raw);
+        if (!keyword) return safe;
+        const escapedKw = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (!escapedKw) return safe;
+        return safe.replace(new RegExp(`(${escapedKw})`, 'ig'), '<mark class="match-highlight">$1</mark>');
+    }
+
+    function postTextPreview(post) {
+        const body = post.body || '';
+        if (!body.trim()) return '<span class="text-on-surface-variant/60 italic">(No text captured)</span>';
+        return highlightKeywordSafe(body, post.matched_keyword);
+    }
+
+    function linkStatusLabel(post) {
+        if (post.url && post.link_valid !== 0) return 'Valid exact post link';
+        if (post.group_fallback_url || post.group_url) return 'Exact post link unavailable; group fallback available';
+        return 'No navigation target available';
+    }
+
+    function renderLinkButton(post) {
+        const title = escapeHtml(linkStatusLabel(post));
+        if (post.url && post.link_valid !== 0) {
+            return `<a href="${escapeHtml(post.url)}" target="_blank" rel="noopener"
+                      class="inline-flex items-center justify-center w-8 h-8 rounded text-primary hover:bg-primary/10 transition-colors"
+                      title="${title}" aria-label="${title}" onclick="event.stopPropagation()">
+                      <span class="material-symbols-outlined text-[18px]">open_in_new</span>
+                   </a>`;
+        }
+        const fallback = post.group_fallback_url || post.group_url;
+        if (fallback) {
+            return `<a href="${escapeHtml(fallback)}" target="_blank" rel="noopener"
+                      class="inline-flex items-center justify-center w-8 h-8 rounded text-tertiary hover:bg-tertiary/10 transition-colors"
+                      title="${title}" aria-label="${title}" onclick="event.stopPropagation()">
+                      <span class="material-symbols-outlined text-[18px]">travel_explore</span>
+                   </a>`;
+        }
+        return `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant/45" title="${title}" aria-label="${title}"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`;
     }
 
     function renderMatchesTable() {
@@ -1214,7 +1305,7 @@
         if (posts.length === 0) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="8" class="px-4 py-10 text-center text-on-surface-variant text-sm">
+                    <td colspan="9" class="px-4 py-10 text-center text-on-surface-variant text-sm">
                         No matches for this keyword filter.
                     </td>
                 </tr>`;
@@ -1225,27 +1316,36 @@
 
         posts.forEach(p => {
             const row = document.createElement('tr');
-            row.className = 'border-b border-outline/50 hover:bg-surface-container-high/60 transition-colors';
+            row.className = 'border-b border-outline/50 hover:bg-surface-container-high/60 transition-colors cursor-pointer';
             row.dataset.postId = p.id;
+            row.tabIndex = 0;
+            row.setAttribute('aria-label', `View match from ${p.author || 'Anonymous'}`);
+            row.addEventListener('click', (event) => {
+                if (event.target.closest('a,button,input,img')) return;
+                openMatchDetail(p.id);
+            });
+            row.addEventListener('keydown', (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    openMatchDetail(p.id);
+                }
+            });
 
             const isSelected = selectedMatchIds.has(p.id);
             const kwPill = p.matched_keyword
                 ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-primary/12 text-primary border border-primary/20 text-xs font-bold">${escapeHtml(p.matched_keyword)}</span>`
                 : '<span class="text-on-surface-variant/50 text-xs">—</span>';
 
-            const postOpenUrl = p.open_url || p.url;
-            const linkBtn = p.link_valid === 0
-                ? `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-error/70" title="Post deleted" aria-label="Post deleted"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`
-                : postOpenUrl
-                ? `<a href="${escapeHtml(postOpenUrl)}" target="_blank" rel="noopener"
-                      class="inline-flex items-center justify-center w-8 h-8 rounded text-primary hover:bg-primary/10 transition-colors"
-                      title="Open in Facebook" aria-label="Open post in Facebook">
-                      <span class="material-symbols-outlined text-[18px]">open_in_new</span>
-                   </a>`
-                : `<span class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant/45" title="Post link unavailable" aria-label="Post link unavailable"><span class="material-symbols-outlined text-[18px]">link_off</span></span>`;
+            const linkBtn = renderLinkButton(p);
+            const viewBtn = `
+                <button type="button" onclick="event.stopPropagation(); openMatchDetail(${p.id})"
+                        class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer"
+                        title="View match details" aria-label="View match details">
+                    <span class="material-symbols-outlined text-[18px]">visibility</span>
+                </button>`;
 
             const deleteBtn = `
-                <button type="button" onclick="deletePost(${p.id})"
+                <button type="button" onclick="event.stopPropagation(); deletePost(${p.id})"
                         class="inline-flex items-center justify-center w-8 h-8 rounded text-on-surface-variant hover:text-error hover:bg-error/10 transition-colors cursor-pointer"
                         title="Delete match" aria-label="Delete match">
                     <span class="material-symbols-outlined text-[18px]">delete</span>
@@ -1262,14 +1362,18 @@
                     <div class="text-sm text-on-surface font-medium truncate" title="${escapeHtml(p.author || 'Anonymous')}">${escapeHtml(p.author || 'Anonymous')}</div>
                     <div class="md:hidden flex flex-col gap-1 mt-1">
                         ${kwPill}
+                        <div class="post-text-preview text-xs text-on-surface-variant">${postTextPreview(p)}</div>
                         <span class="text-xs text-on-surface-variant">${foundText}</span>
                     </div>
+                </td>
+                <td class="px-2 md:px-3 py-3 align-middle min-w-[220px] max-w-[380px]">
+                    <div class="post-text-preview text-sm text-on-surface-variant">${postTextPreview(p)}</div>
                 </td>
                 <td class="hidden md:table-cell px-3 py-3 align-middle">${kwPill}</td>
                 <td class="hidden md:table-cell px-3 py-3 align-middle text-xs text-on-surface-variant whitespace-nowrap">${foundText}</td>
                 <td class="px-2 md:px-3 py-3 align-middle">${renderPhotoThumbs(p)}</td>
                 <td class="md:hidden px-2 py-3 align-middle text-center">
-                    <div class="flex items-center justify-center gap-0.5">${linkBtn}${deleteBtn}</div>
+                    <div class="flex items-center justify-center gap-0.5">${viewBtn}${linkBtn}${deleteBtn}</div>
                 </td>
                 <td class="hidden md:table-cell px-3 py-3 align-middle text-center">${linkBtn}</td>
                 <td class="hidden md:table-cell px-3 py-3 align-middle text-center">${deleteBtn}</td>`;
@@ -1298,8 +1402,8 @@
         syncSelectAllCheckbox();
     }
 
-    async function deletePost(id) {
-        if (!confirm('Delete this match? This cannot be undone.')) return;
+    async function deletePost(id, options = {}) {
+        if (!options.confirmed && !confirm('Delete this match? This cannot be undone.')) return;
         try {
             const res = await apiFetch(`/api/posts/${id}`, { method: 'DELETE' });
             if (res.status === 401) { window.location.href = '/login'; return; }
@@ -1342,14 +1446,208 @@
 
     async function loadMatches() {
         try {
-            const res = await fetch('/api/posts?matched_only=true');
+            const params = new URLSearchParams({
+                matched_only: 'true',
+                limit: String(matchesLimit),
+                offset: String(matchesOffset),
+            });
+            if (activeKeywordFilter) params.set('matched_keyword', activeKeywordFilter);
+            if (matchesSearch.trim()) params.set('search', matchesSearch.trim());
+            const res = await fetch(`/api/posts?${params.toString()}`);
             if (res.status === 401) { window.location.href = '/login'; return; }
-            allMatches = sortByFoundDesc(await res.json());
-            updateMatchBadges(allMatches.length);
+            const payload = await res.json();
+            allMatches = sortByFoundDesc(payload.items || []);
+            matchesTotal = payload.total || 0;
+            matchesLimit = payload.limit || matchesLimit;
+            matchesOffset = payload.offset || 0;
+            updateMatchBadges(matchesTotal);
             renderKeywordFilters(allMatches);
             renderMatchesTable();
+            renderMatchesPagination();
         } catch (err) { console.error('Error loading matches:', err); }
     }
+
+    function renderMatchesPagination() {
+        const wrap = document.getElementById('matches_pagination');
+        const summary = document.getElementById('matches_page_summary');
+        const prev = document.getElementById('matches_prev_btn');
+        const next = document.getElementById('matches_next_btn');
+        if (!wrap || !summary || !prev || !next) return;
+        if (matchesTotal <= 0) {
+            wrap.classList.add('hidden');
+            return;
+        }
+        wrap.classList.remove('hidden');
+        const start = matchesOffset + 1;
+        const end = Math.min(matchesOffset + allMatches.length, matchesTotal);
+        summary.textContent = `Showing ${start}-${end} of ${matchesTotal}`;
+        prev.disabled = matchesOffset <= 0;
+        next.disabled = matchesOffset + matchesLimit >= matchesTotal;
+    }
+
+    function changeMatchesPage(direction) {
+        const nextOffset = matchesOffset + direction * matchesLimit;
+        matchesOffset = Math.max(0, Math.min(nextOffset, Math.max(0, matchesTotal - 1)));
+        loadMatches();
+    }
+
+    function setMatchesPageSize(value) {
+        const parsed = Number(value);
+        matchesLimit = [25, 50, 100].includes(parsed) ? parsed : 25;
+        matchesOffset = 0;
+        loadMatches();
+    }
+
+    function queueMatchesSearch() {
+        const input = document.getElementById('matches_search');
+        matchesSearch = input ? input.value : '';
+        clearTimeout(matchesSearchTimer);
+        matchesSearchTimer = setTimeout(() => {
+            matchesOffset = 0;
+            loadMatches();
+        }, 250);
+    }
+
+    function openMatchDetail(id) {
+        const post = allMatches.find(p => p.id === id);
+        if (!post) return;
+        activeDetailId = id;
+        lastFocusedBeforeDetail = document.activeElement;
+        renderMatchDetail(post);
+        const overlay = document.getElementById('match_detail_overlay');
+        const drawer = document.getElementById('match_detail_drawer');
+        if (!overlay || !drawer) return;
+        overlay.classList.remove('hidden');
+        overlay.setAttribute('aria-hidden', 'false');
+        drawer.focus();
+    }
+
+    function closeMatchDetail() {
+        const overlay = document.getElementById('match_detail_overlay');
+        if (!overlay) return;
+        overlay.classList.add('hidden');
+        overlay.setAttribute('aria-hidden', 'true');
+        activeDetailId = null;
+        if (lastFocusedBeforeDetail && lastFocusedBeforeDetail.focus) lastFocusedBeforeDetail.focus();
+    }
+
+    function navigateMatchDetail(direction) {
+        if (!activeDetailId) return;
+        const posts = getFilteredMatches();
+        const index = posts.findIndex(p => p.id === activeDetailId);
+        if (index < 0) return;
+        const nextIndex = Math.max(0, Math.min(posts.length - 1, index + direction));
+        if (nextIndex !== index) openMatchDetail(posts[nextIndex].id);
+    }
+
+    function detailMeta(label, value) {
+        return `<div><dt class="text-[10px] uppercase tracking-wider text-on-surface-variant">${escapeHtml(label)}</dt><dd class="mt-1 text-sm text-on-surface break-words">${value || '<span class="text-on-surface-variant/60">--</span>'}</dd></div>`;
+    }
+
+    function renderMediaGallery(post) {
+        const urls = post.media_image_urls || [];
+        if (!urls.length) return '<p class="text-sm text-on-surface-variant/70">No post media captured.</p>';
+        return `<div class="grid grid-cols-2 md:grid-cols-3 gap-2">${urls.map((url, i) => `
+            <a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="block aspect-square rounded overflow-hidden border border-outline bg-surface-container-low">
+                <img src="${escapeHtml(url)}" alt="Post media ${i + 1}" class="w-full h-full object-cover" loading="lazy"/>
+            </a>`).join('')}</div>`;
+    }
+
+    function renderScreenshotSection(post) {
+        if (!post.screenshot_available) return '<p class="text-sm text-on-surface-variant/70">No captured card screenshot available.</p>';
+        const screenshotUrl = post.screenshot_url || `/api/posts/${post.id}/screenshot`;
+        return `<a href="${escapeHtml(screenshotUrl)}" target="_blank" rel="noopener" class="block rounded overflow-hidden border border-outline bg-surface-container-low">
+            <img src="${escapeHtml(screenshotUrl)}" alt="Captured post card screenshot" class="w-full max-h-[420px] object-contain bg-black/20"/>
+        </a>`;
+    }
+
+    function renderMatchDetail(post) {
+        const content = document.getElementById('match_detail_content');
+        const title = document.getElementById('match_detail_title');
+        const subtitle = document.getElementById('match_detail_subtitle');
+        if (!content || !title || !subtitle) return;
+
+        title.textContent = post.author || 'Anonymous';
+        subtitle.textContent = post.group_name || post.group_url || 'Facebook group';
+        const bodyHtml = post.body && post.body.trim()
+            ? highlightKeywordSafe(post.body, post.matched_keyword)
+            : '<span class="text-on-surface-variant/70 italic">(No text captured)</span>';
+        const linkTarget = post.url || post.group_fallback_url || post.group_url;
+        const linkHtml = linkTarget
+            ? `<a href="${escapeHtml(linkTarget)}" target="_blank" rel="noopener" class="text-primary underline">${escapeHtml(linkStatusLabel(post))}</a>`
+            : escapeHtml(linkStatusLabel(post));
+
+        content.innerHTML = `
+            <dl class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                ${detailMeta('Author', escapeHtml(post.author || 'Anonymous'))}
+                ${detailMeta('Facebook group', escapeHtml(post.group_name || post.group_url || '--'))}
+                ${detailMeta('Matched keyword', post.matched_keyword ? `<span class="inline-flex px-2 py-0.5 rounded bg-primary/15 text-primary border border-primary/20">${escapeHtml(post.matched_keyword)}</span>` : null)}
+                ${detailMeta('Facebook post time', escapeHtml(post.fb_post_time || '--'))}
+                ${detailMeta('Watcher discovery time', escapeHtml(formatDate(post.created_at) || '--'))}
+                ${detailMeta('Facebook post ID', escapeHtml(post.fb_post_id || '--'))}
+                ${detailMeta('Post link status', linkHtml)}
+                ${detailMeta('Link source', escapeHtml(post.link_source || 'unavailable'))}
+            </dl>
+            ${post.link_error ? `<div class="rounded border border-tertiary/25 bg-tertiary/10 p-3 text-sm text-tertiary">${escapeHtml(post.link_error)}</div>` : ''}
+            <section class="space-y-2">
+                <h4 class="text-sm font-semibold text-on-surface">Full post body</h4>
+                <div class="max-h-[280px] overflow-y-auto rounded border border-outline bg-surface-container-low p-4 text-sm leading-6 whitespace-pre-wrap text-on-surface">${bodyHtml}</div>
+            </section>
+            <section class="space-y-2">
+                <h4 class="text-sm font-semibold text-on-surface">Post media</h4>
+                ${renderMediaGallery(post)}
+            </section>
+            <section class="space-y-2">
+                <h4 class="text-sm font-semibold text-on-surface">Captured post card</h4>
+                ${renderScreenshotSection(post)}
+            </section>
+            <div class="flex items-center justify-between gap-3 pt-2 border-t border-outline">
+                <div class="flex items-center gap-2">
+                    <button type="button" onclick="navigateMatchDetail(-1)" class="inline-flex items-center gap-1 px-3 py-2 rounded border border-outline hover:bg-surface-variant text-sm">
+                        <span class="material-symbols-outlined text-[18px]">chevron_left</span> Previous
+                    </button>
+                    <button type="button" onclick="navigateMatchDetail(1)" class="inline-flex items-center gap-1 px-3 py-2 rounded border border-outline hover:bg-surface-variant text-sm">
+                        Next <span class="material-symbols-outlined text-[18px]">chevron_right</span>
+                    </button>
+                </div>
+                <button type="button" onclick="deletePostFromDetail(${post.id})" class="inline-flex items-center gap-1 px-3 py-2 rounded border border-error/30 bg-error/10 text-error hover:bg-error/20 text-sm">
+                    <span class="material-symbols-outlined text-[18px]">delete</span> Delete
+                </button>
+            </div>`;
+    }
+
+    async function deletePostFromDetail(id) {
+        if (!confirm('Delete this match? This cannot be undone.')) return;
+        closeMatchDetail();
+        await deletePost(id, { confirmed: true });
+    }
+
+    document.addEventListener('keydown', (event) => {
+        const overlay = document.getElementById('match_detail_overlay');
+        if (!overlay || overlay.classList.contains('hidden')) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeMatchDetail();
+        } else if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+            navigateMatchDetail(-1);
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            navigateMatchDetail(1);
+        } else if (event.key === 'Tab') {
+            const focusables = overlay.querySelectorAll('a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])');
+            if (!focusables.length) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (event.shiftKey && document.activeElement === first) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        }
+    });
 
     // ─────────────────────────────────────────────────────────────────────────
     // GROUPS (with inline keyword chip editors)

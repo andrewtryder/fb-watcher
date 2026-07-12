@@ -102,7 +102,7 @@ def test_run_migrations_against_pre_existing_partial_database_fills_in_missing_t
     assert columns == {
         "id", "created_at", "author", "body", "url", "image_urls", "fb_post_id",
         "fb_post_time", "signature", "group_url", "matched_keyword", "alert_sent",
-        "screenshot_path",
+        "screenshot_path", "link_status", "link_source", "link_error",
     }
 
     # ...but every other table this baseline defines gets created since they
