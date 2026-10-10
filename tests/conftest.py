@@ -15,6 +15,7 @@ the process. Individual test modules also set WEB_PASSWORD themselves
 collected first by pytest, so setting it here removes the dependency on
 test file collection order.
 """
+
 import os
 
 # Must be set before any scraper/app module is imported.

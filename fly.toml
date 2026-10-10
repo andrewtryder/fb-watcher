@@ -33,6 +33,14 @@ swap_size_mb = 512
   auto_start_machines = true
   min_machines_running = 1
 
+  [[http_service.checks]]
+    grace_period = '15s'
+    interval = '15s'
+    method = 'get'
+    path = '/healthz'
+    protocol = 'http'
+    timeout = '3s'
+
 [[vm]]
   memory = '1gb'
   cpu_kind = 'shared'

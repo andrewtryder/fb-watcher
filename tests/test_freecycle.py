@@ -1,5 +1,6 @@
 # tests/test_freecycle.py
 """Tests for the Freecycle post classifier."""
+
 from scraper.freecycle import classify_freecycle_post
 
 

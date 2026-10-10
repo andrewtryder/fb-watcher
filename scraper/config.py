@@ -15,23 +15,87 @@ interval tuning, vision quotas, notification provider -- everything editable
 from the Settings UI) live in `scraper.settings.RuntimeSettings` instead,
 loaded fresh from the `settings` DB table on every use.
 """
+
 import os
 import re
 from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# Load .env file if it exists locally
-env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
-if os.path.exists(env_path):
-    with open(env_path, "r") as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, val = line.split("=", 1)
-                os.environ.setdefault(key.strip(), val.strip())
+
+def load_dotenv_if_present(env_path: Optional[str] = None) -> None:
+    """Load key-value pairs from a local .env file into os.environ if present.
+
+    Only sets keys that are not already present in os.environ (preserves real
+    process environment overrides). Strips quotes and ignores comments/blank lines.
+    """
+    if env_path is None:
+        env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    key_clean = key.strip()
+                    val_clean = val.strip().strip("'\"")
+                    os.environ.setdefault(key_clean, val_clean)
+
+
+load_dotenv_if_present()
+
+
+def parse_env_str(name: str, default: str = "", aliases: Optional[list[str]] = None) -> str:
+    """Read a stripped string from env, checking aliases if name is unset or empty."""
+    candidates = [name] + (aliases or [])
+    for key in candidates:
+        val = os.getenv(key)
+        if val is not None:
+            clean = val.strip("'\"").strip()
+            if clean:
+                return clean
+    return default
+
+
+def parse_env_int(name: str, default: int, aliases: Optional[list[str]] = None) -> int:
+    """Read an integer from env, checking aliases and falling back if invalid."""
+    candidates = [name] + (aliases or [])
+    for key in candidates:
+        val = os.getenv(key)
+        if val is not None:
+            clean = val.strip("'\"").strip()
+            if clean:
+                try:
+                    return int(clean)
+                except ValueError:
+                    pass
+    return default
+
+
+def parse_env_bool(name: str, default: bool, aliases: Optional[list[str]] = None) -> bool:
+    """Read a boolean from env, accepting 1/true/yes/on vs 0/false/no/off."""
+    candidates = [name] + (aliases or [])
+    for key in candidates:
+        val = os.getenv(key)
+        if val is not None:
+            clean = val.strip("'\"").strip().lower()
+            if clean in ("1", "true", "yes", "on"):
+                return True
+            if clean in ("0", "false", "no", "off"):
+                return False
+    return default
+
+
+def parse_env_list(name: str, default: Optional[list[str]] = None) -> list[str]:
+    """Read a comma-separated list of strings from env."""
+    val = os.getenv(name)
+    if val is not None:
+        return [item.strip() for item in val.split(",") if item.strip()]
+    return default or []
+
 
 from scraper.fb_config import FACEBOOK_MOBILE_URL, MOBILE_USER_AGENT, get_chrome_major_version  # noqa: E402
+from pydantic import field_validator  # noqa: E402
 
 # Not user-configurable, so it lives outside BootstrapSettings.
 POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|/share/[a-z]/|story_fbid=)([a-zA-Z0-9_-]+)")
@@ -84,6 +148,28 @@ class BootstrapSettings(BaseModel):
     # section); leaving this true in that setup would double-run the
     # scrape loop.
     RUN_WORKER_IN_WEB_PROCESS: bool = True
+    REUSE_BROWSER: bool = True
+    BROWSER_MAX_CYCLES: int = 10
+    BROWSER_MAX_AGE_SECONDS: int = 3600
+    BROWSER_MAX_ATTEMPTS: int = 3
+    PUSHOVER_USER_KEY: str = ""
+    PUSHOVER_APP_KEY: str = ""
+    AZURE_VISION_ENDPOINT: str = ""
+    AZURE_VISION_API_VERSION: str = "2023-10-01"
+
+    @field_validator("SMTP_PORT")
+    @classmethod
+    def validate_smtp_port(cls, v: int) -> int:
+        if v <= 0 or v > 65535:
+            raise ValueError(f"Invalid SMTP_PORT: {v}")
+        return v
+
+    @field_validator("MIN_INTERVAL_SECONDS")
+    @classmethod
+    def validate_min_interval(cls, v: int) -> int:
+        if v < 10:
+            raise ValueError(f"MIN_INTERVAL_SECONDS must be at least 10, got {v}")
+        return v
 
     @classmethod
     def load_from_env(cls) -> "BootstrapSettings":
@@ -93,57 +179,64 @@ class BootstrapSettings(BaseModel):
         aliases, quote-stripping, etc.) so behavior is unchanged from before
         this was a Pydantic model.
         """
-        target_url = os.getenv("TARGET_URL")
-        target_urls_str = os.getenv("TARGET_URLS", "")
-        if target_urls_str:
-            target_urls = [url.strip() for url in target_urls_str.split(",") if url.strip()]
-        elif target_url:
-            target_urls = [target_url]
-        else:
-            target_urls = []
+        target_url = parse_env_str("TARGET_URL", "") or None
+        target_urls_list = parse_env_list("TARGET_URLS")
+        if not target_urls_list and target_url:
+            target_urls_list = [target_url]
 
-        chrome_profile_path = os.getenv(
-            "CHROME_PROFILE_PATH", os.getenv("FIREFOX_PROFILE_PATH", "/app/chrome-profile")
-        ).strip("'\"")
+        chrome_profile_path = parse_env_str(
+            "CHROME_PROFILE_PATH", "/app/chrome-profile", aliases=["FIREFOX_PROFILE_PATH"]
+        )
 
-        cookies_json_path = os.getenv("COOKIES_JSON_PATH", "").strip("'\"")
+        cookies_json_path = parse_env_str("COOKIES_JSON_PATH", "")
         if not cookies_json_path:
             cookies_json_path = _default_cookies_json_path(chrome_profile_path)
 
-        login_debug_dir = os.getenv("LOGIN_DEBUG_DIR", "").strip("'\"")
+        login_debug_dir = parse_env_str("LOGIN_DEBUG_DIR", "")
         if not login_debug_dir:
             login_debug_dir = "/data/debug/login" if os.getenv("FLY_APP_NAME") else "data/debug/login"
 
+        smtp_user = parse_env_str("SMTP_USER", "")
+        alert_recipient = parse_env_str("ALERT_RECIPIENT", smtp_user)
+
         return cls(
             TARGET_URL=target_url,
-            TARGET_URLS=target_urls,
+            TARGET_URLS=target_urls_list,
             CHROME_PROFILE_PATH=chrome_profile_path,
-            honeybadger_key=os.getenv("HONEYBADGER_API_KEY"),
-            KEYWORDS=[k.strip().lower() for k in os.getenv("KEYWORDS", "").split(",") if k.strip()],
-            DB_PATH=os.getenv("DB_PATH", "data/posts.db").strip("'\""),
+            honeybadger_key=parse_env_str("HONEYBADGER_API_KEY", "") or None,
+            KEYWORDS=[k.lower() for k in parse_env_list("KEYWORDS")],
+            DB_PATH=parse_env_str("DB_PATH", "data/posts.db"),
             COOKIES_JSON_PATH=cookies_json_path,
             LOGIN_DEBUG_DIR=login_debug_dir,
-            MIN_INTERVAL_SECONDS=int(os.getenv("MIN_INTERVAL_SECONDS", os.getenv("CYCLE_MIN_SECONDS", "240"))),
-            MAX_INTERVAL_SECONDS=int(os.getenv("MAX_INTERVAL_SECONDS", os.getenv("CYCLE_MAX_SECONDS", "600"))),
-            HEADLESS=os.getenv("HEADLESS", "0") == "1" or os.getenv("FIREFOX_HEADLESS", "0") == "1",
-            MAX_NEW_POSTS_PER_CYCLE=int(os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25")),
-            SCAN_TARGET_CANDIDATES=int(os.getenv("SCAN_TARGET_CANDIDATES", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "25"))),
-            MAX_MATCHES_PER_CYCLE=int(os.getenv("MAX_MATCHES_PER_CYCLE", os.getenv("MAX_NEW_POSTS_PER_CYCLE", "5"))),
-            UNMATCHED_RECHECK_HOURS=int(os.getenv("UNMATCHED_RECHECK_HOURS", "48")),
-            FB_EMAIL=os.getenv("FB_EMAIL", "").strip("'\""),
-            FB_PASSWORD=os.getenv("FB_PASSWORD", "").strip("'\""),
-            SMTP_SERVER=os.getenv("SMTP_SERVER", "smtp.gmail.com").strip("'\""),
-            SMTP_PORT=int(os.getenv("SMTP_PORT", "587")),
-            SMTP_USER=os.getenv("SMTP_USER", "").strip("'\""),
-            SMTP_PASSWORD=os.getenv("SMTP_PASSWORD", "").strip("'\""),
-            ALERT_RECIPIENT=os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")).strip("'\""),
-            GOOGLE_VISION_ENABLED=os.getenv("GOOGLE_VISION_ENABLED", "1").strip().lower() not in ("0", "false"),
-            AZURE_VISION_ENABLED=os.getenv("AZURE_VISION_ENABLED", "1").strip().lower() not in ("0", "false"),
-            VISION_ON_TEXT_MISS=os.getenv("VISION_ON_TEXT_MISS", "1").strip().lower() not in ("0", "false"),
-            AZURE_VISION_MONTHLY_LIMIT=int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000")),
-            GOOGLE_VISION_MONTHLY_LIMIT=int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000")),
-            VISION_MAX_IMAGES_PER_POST=int(os.getenv("VISION_MAX_IMAGES_PER_POST", "2")),
-            RUN_WORKER_IN_WEB_PROCESS=os.getenv("RUN_WORKER_IN_WEB_PROCESS", "1").strip().lower() not in ("0", "false"),
+            MIN_INTERVAL_SECONDS=parse_env_int("MIN_INTERVAL_SECONDS", 240, aliases=["CYCLE_MIN_SECONDS"]),
+            MAX_INTERVAL_SECONDS=parse_env_int("MAX_INTERVAL_SECONDS", 600, aliases=["CYCLE_MAX_SECONDS"]),
+            HEADLESS=parse_env_bool("HEADLESS", False, aliases=["FIREFOX_HEADLESS"]),
+            MAX_NEW_POSTS_PER_CYCLE=parse_env_int("MAX_NEW_POSTS_PER_CYCLE", 25),
+            SCAN_TARGET_CANDIDATES=parse_env_int("SCAN_TARGET_CANDIDATES", 25, aliases=["MAX_NEW_POSTS_PER_CYCLE"]),
+            MAX_MATCHES_PER_CYCLE=parse_env_int("MAX_MATCHES_PER_CYCLE", 5, aliases=["MAX_NEW_POSTS_PER_CYCLE"]),
+            UNMATCHED_RECHECK_HOURS=parse_env_int("UNMATCHED_RECHECK_HOURS", 48),
+            FB_EMAIL=parse_env_str("FB_EMAIL", ""),
+            FB_PASSWORD=parse_env_str("FB_PASSWORD", ""),
+            SMTP_SERVER=parse_env_str("SMTP_SERVER", "smtp.gmail.com"),
+            SMTP_PORT=parse_env_int("SMTP_PORT", 587),
+            SMTP_USER=smtp_user,
+            SMTP_PASSWORD=parse_env_str("SMTP_PASSWORD", ""),
+            ALERT_RECIPIENT=alert_recipient,
+            GOOGLE_VISION_ENABLED=parse_env_bool("GOOGLE_VISION_ENABLED", True),
+            AZURE_VISION_ENABLED=parse_env_bool("AZURE_VISION_ENABLED", True),
+            VISION_ON_TEXT_MISS=parse_env_bool("VISION_ON_TEXT_MISS", True),
+            AZURE_VISION_MONTHLY_LIMIT=parse_env_int("AZURE_VISION_MONTHLY_LIMIT", 5000),
+            GOOGLE_VISION_MONTHLY_LIMIT=parse_env_int("GOOGLE_VISION_MONTHLY_LIMIT", 1000),
+            VISION_MAX_IMAGES_PER_POST=parse_env_int("VISION_MAX_IMAGES_PER_POST", 2),
+            RUN_WORKER_IN_WEB_PROCESS=parse_env_bool("RUN_WORKER_IN_WEB_PROCESS", True),
+            REUSE_BROWSER=parse_env_bool("REUSE_BROWSER", True),
+            BROWSER_MAX_CYCLES=parse_env_int("BROWSER_MAX_CYCLES", 10),
+            BROWSER_MAX_AGE_SECONDS=parse_env_int("BROWSER_MAX_AGE_SECONDS", 3600),
+            BROWSER_MAX_ATTEMPTS=parse_env_int("BROWSER_MAX_ATTEMPTS", 3),
+            PUSHOVER_USER_KEY=parse_env_str("PUSHOVER_USER_KEY", ""),
+            PUSHOVER_APP_KEY=parse_env_str("PUSHOVER_APP_KEY", ""),
+            AZURE_VISION_ENDPOINT=parse_env_str("AZURE_VISION_ENDPOINT", ""),
+            AZURE_VISION_API_VERSION=parse_env_str("AZURE_VISION_API_VERSION", "2023-10-01"),
         )
 
 
@@ -155,9 +248,11 @@ _settings: BootstrapSettings = BootstrapSettings.load_from_env()
 # Honeybadger.
 try:
     from scraper.error_reporting import configure_error_reporting
+
     configure_error_reporting()
 except Exception as _er_exc:
     import logging as _logging
+
     _logging.getLogger(__name__).warning("[config] Could not configure error reporting: %s", _er_exc)
 
 
@@ -219,9 +314,11 @@ def __getattr__(name):
         raise AttributeError(name)
     if name == "SESSION_STATUS":
         from scraper.runtime_state import runtime_state
+
         return runtime_state.get_session_status()
     if name == "LAST_RUN":
         from scraper.runtime_state import runtime_state
+
         return runtime_state.get_last_run()
     settings = get_settings()
     if name in BootstrapSettings.model_fields:
@@ -235,6 +332,11 @@ __all__ = list(BootstrapSettings.model_fields.keys()) + [
     "set_settings",
     "reload_settings",
     "override_settings",
+    "load_dotenv_if_present",
+    "parse_env_str",
+    "parse_env_int",
+    "parse_env_bool",
+    "parse_env_list",
     "POST_ID_RE",
     "FACEBOOK_MOBILE_URL",
     "MOBILE_USER_AGENT",

@@ -6,6 +6,7 @@ from unittest.mock import patch
 from scraper.settings import RuntimeSettings
 from scraper.config import BootstrapSettings
 
+
 @pytest.fixture
 def temp_db():
     db_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -36,7 +37,10 @@ def test_settings_loading_from_db(temp_db):
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("unmatched_recheck_hours", "24"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("vision_on_text_miss", "false"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("google_vision_enabled", "0"))
-    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("azure_vision_endpoint", "https://test.cognitiveservices.azure.com"))
+    cur.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+        ("azure_vision_endpoint", "https://test.cognitiveservices.azure.com"),
+    )
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("azure_vision_api_version", "v1.0"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("azure_vision_monthly_limit", "200"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("google_vision_monthly_limit", "150"))
@@ -45,7 +49,7 @@ def test_settings_loading_from_db(temp_db):
     # Clear env to make sure it loads purely from DB
     with patch.dict(os.environ, {}, clear=True):
         settings = RuntimeSettings.load_from_db(conn)
-        
+
         assert settings.smtp_server == "smtp.example.com"
         assert settings.smtp_port == 25
         assert settings.smtp_user == "testuser"
@@ -83,7 +87,7 @@ def test_settings_env_fallback(temp_db):
     }
     with patch.dict(os.environ, env_vars, clear=True):
         settings = RuntimeSettings.load_from_db(conn)
-        
+
         assert settings.smtp_server == "smtp.env.com"
         assert settings.smtp_port == 465
         assert settings.smtp_user == "envuser"
@@ -103,7 +107,7 @@ def test_settings_env_fallback(temp_db):
 def test_bool_and_int_parsing(temp_db):
     conn, _ = temp_db
     cur = conn.cursor()
-    
+
     # Test valid/invalid integers and booleans
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("min_interval_seconds", "invalid_int"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("max_interval_seconds", "-5"))
@@ -113,7 +117,7 @@ def test_bool_and_int_parsing(temp_db):
 
     with patch.dict(os.environ, {}, clear=True):
         settings = RuntimeSettings.load_from_db(conn)
-        
+
         # min_interval_seconds falls back to the default (240) if invalid
         assert settings.min_interval_seconds == 240
         # max_interval_seconds must be >= min_interval_seconds, so it resolves to max(min, 600)
@@ -145,24 +149,22 @@ def test_max_new_posts_only_legacy_fallback_for_missing_split_limits(temp_db):
 
 def test_send_alert_reads_password_from_env_only(temp_db):
     conn, _ = temp_db
-    
+
     # Write smtp_password to DB to simulate a legacy DB having it
     cur = conn.cursor()
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_password", "db_password"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("smtp_user", "test@example.com"))
     cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("notification_provider", "email"))
     conn.commit()
-    
+
     from scraper.notifications import send_alert
-    
+
     # Patch SMTP and environment
-    with patch("smtplib.SMTP") as mock_smtp_class, \
-         patch.dict("os.environ", {"SMTP_PASSWORD": "env_password"}):
-        
+    with patch("smtplib.SMTP") as mock_smtp_class, patch.dict("os.environ", {"SMTP_PASSWORD": "env_password"}):
         mock_smtp = mock_smtp_class.return_value.__enter__.return_value
-        
+
         # Trigger send_alert
         send_alert(conn, "test_alert", "This is a test message")
-        
+
         # Verify it logged in with "env_password" (from env) and NOT "db_password" (from DB)
         mock_smtp.login.assert_called_once_with("test@example.com", "env_password")

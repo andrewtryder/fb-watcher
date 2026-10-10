@@ -10,6 +10,7 @@ background thread; main()'s signal.signal() registration is *not*, since
 that only works on the main thread of the main interpreter -- instead,
 _handle_shutdown_signal is tested directly as a plain function.
 """
+
 import signal
 import sys
 import threading
@@ -22,9 +23,7 @@ import supervisor
 LONG_LIVED_SCRIPT = "import time; time.sleep(30)"
 IMMEDIATE_EXIT_SCRIPT = "import sys; sys.exit(7)"
 SIGTERM_AWARE_SCRIPT = (
-    "import signal, sys, time\n"
-    "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
-    "time.sleep(30)\n"
+    "import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\ntime.sleep(30)\n"
 )
 
 

@@ -10,51 +10,57 @@ Resolution order for each field is: value stored in the `settings` DB table
 > matching environment variable (read live on every load, not cached) >
 the current `BootstrapSettings` value > a hardcoded fallback.
 """
+
 import os
 import sqlite3
 from typing import Dict, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from scraper.config import BootstrapSettings, get_settings
 
 
 def _str(settings_dict: Dict[str, str], db_key: str, env_key: str, default: str) -> str:
-    if db_key in settings_dict:
-        return settings_dict[db_key].strip()
+    db_val = settings_dict.get(db_key)
+    if db_val is not None and db_val.strip():
+        return db_val.strip()
     val = os.getenv(env_key)
-    if val is not None:
+    if val is not None and val.strip("'\"").strip():
         return val.strip("'\"").strip()
     return default
 
 
 def _int(settings_dict: Dict[str, str], db_key: str, env_key: str, default: int) -> int:
-    if db_key in settings_dict:
+    db_val = settings_dict.get(db_key)
+    if db_val is not None and str(db_val).strip():
         try:
-            return int(settings_dict[db_key])
+            return int(str(db_val).strip())
         except (ValueError, TypeError):
             pass
     val = os.getenv(env_key)
     if val is not None:
         try:
-            return int(val.strip("'\""))
+            return int(val.strip("'\"").strip())
         except (ValueError, TypeError):
             pass
     return default
 
 
 def _bool(settings_dict: Dict[str, str], db_key: str, env_key: str, default: bool) -> bool:
-    if db_key in settings_dict:
-        val = settings_dict[db_key].strip().lower()
+    db_val = settings_dict.get(db_key)
+    if db_val is not None and str(db_val).strip():
+        val = str(db_val).strip().lower()
         return val not in ("0", "false", "no", "off")
     val = os.getenv(env_key)
-    if val is not None:
+    if val is not None and val.strip("'\"").strip():
         val = val.strip("'\"").strip().lower()
         return val not in ("0", "false", "no", "off")
     return default
 
 
 class RuntimeSettings(BaseModel):
+    model_config = ConfigDict(validate_assignment=True)
+
     smtp_server: str
     smtp_port: int
     smtp_user: str
@@ -76,6 +82,40 @@ class RuntimeSettings(BaseModel):
     notification_provider: str
     pushover_user_key: str
     pushover_app_key: str
+    reuse_browser: bool
+    browser_max_cycles: int
+    browser_max_age_seconds: int
+
+    @field_validator("smtp_port")
+    @classmethod
+    def validate_smtp_port(cls, v: int) -> int:
+        if v <= 0 or v > 65535:
+            raise ValueError(f"Invalid SMTP port: {v}")
+        return v
+
+    @field_validator("min_interval_seconds")
+    @classmethod
+    def validate_min_interval(cls, v: int) -> int:
+        if v < 10:
+            raise ValueError(f"Minimum interval must be at least 10 seconds, got {v}")
+        return v
+
+    @field_validator("notification_provider")
+    @classmethod
+    def validate_notification_provider(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if clean not in ("none", "pushover", "email"):
+            raise ValueError(f"Invalid notification provider '{v}'; must be 'none', 'pushover', or 'email'")
+        return clean
+
+    @model_validator(mode="after")
+    def validate_intervals(self) -> "RuntimeSettings":
+        if self.max_interval_seconds < self.min_interval_seconds:
+            raise ValueError(
+                f"max_interval_seconds ({self.max_interval_seconds}) must be >= "
+                f"min_interval_seconds ({self.min_interval_seconds})"
+            )
+        return self
 
     @classmethod
     def from_dict(
@@ -88,7 +128,7 @@ class RuntimeSettings(BaseModel):
         smtp_server = _str(settings_dict, "smtp_server", "SMTP_SERVER", bootstrap.SMTP_SERVER)
 
         smtp_port = _int(settings_dict, "smtp_port", "SMTP_PORT", bootstrap.SMTP_PORT)
-        if smtp_port <= 0:
+        if smtp_port <= 0 or smtp_port > 65535:
             smtp_port = 587
 
         smtp_user = _str(settings_dict, "smtp_user", "SMTP_USER", bootstrap.SMTP_USER)
@@ -98,9 +138,6 @@ class RuntimeSettings(BaseModel):
             alert_recipient_default = os.getenv("ALERT_RECIPIENT", os.getenv("SMTP_USER", "")).strip("'\"")
         alert_recipient = _str(settings_dict, "alert_recipient", "ALERT_RECIPIENT", alert_recipient_default)
 
-        # Legacy env fallback: CYCLE_MIN_SECONDS/CYCLE_MAX_SECONDS predate
-        # MIN_INTERVAL_SECONDS/MAX_INTERVAL_SECONDS and aren't covered by the
-        # generic env_key lookup in _int() above.
         try:
             min_default = int(os.getenv("MIN_INTERVAL_SECONDS", os.getenv("CYCLE_MIN_SECONDS", "240")).strip("'\""))
         except ValueError:
@@ -142,7 +179,10 @@ class RuntimeSettings(BaseModel):
             max_matches_per_cycle = max_new_posts_per_cycle
 
         vision_max_images_per_post = _int(
-            settings_dict, "vision_max_images_per_post", "VISION_MAX_IMAGES_PER_POST", bootstrap.VISION_MAX_IMAGES_PER_POST
+            settings_dict,
+            "vision_max_images_per_post",
+            "VISION_MAX_IMAGES_PER_POST",
+            bootstrap.VISION_MAX_IMAGES_PER_POST,
         )
         if vision_max_images_per_post < 0:
             vision_max_images_per_post = 2
@@ -166,25 +206,58 @@ class RuntimeSettings(BaseModel):
             settings_dict, "azure_vision_enabled", "AZURE_VISION_ENABLED", bootstrap.AZURE_VISION_ENABLED
         )
 
-        azure_vision_endpoint = _str(settings_dict, "azure_vision_endpoint", "AZURE_VISION_ENDPOINT", "")
+        azure_vision_endpoint = _str(
+            settings_dict, "azure_vision_endpoint", "AZURE_VISION_ENDPOINT", bootstrap.AZURE_VISION_ENDPOINT
+        )
         # 2023-10-01 is the current GA version (2023-07-01-preview was retired 2025-03-31).
-        azure_vision_api_version = _str(settings_dict, "azure_vision_api_version", "AZURE_VISION_API_VERSION", "2023-10-01")
+        azure_vision_api_version = (
+            _str(
+                settings_dict,
+                "azure_vision_api_version",
+                "AZURE_VISION_API_VERSION",
+                bootstrap.AZURE_VISION_API_VERSION,
+            )
+            or "2023-10-01"
+        )
 
         azure_vision_monthly_limit = _int(
-            settings_dict, "azure_vision_monthly_limit", "AZURE_VISION_MONTHLY_LIMIT", bootstrap.AZURE_VISION_MONTHLY_LIMIT
+            settings_dict,
+            "azure_vision_monthly_limit",
+            "AZURE_VISION_MONTHLY_LIMIT",
+            bootstrap.AZURE_VISION_MONTHLY_LIMIT,
         )
         if azure_vision_monthly_limit < 0:
             azure_vision_monthly_limit = 5000
 
         google_vision_monthly_limit = _int(
-            settings_dict, "google_vision_monthly_limit", "GOOGLE_VISION_MONTHLY_LIMIT", bootstrap.GOOGLE_VISION_MONTHLY_LIMIT
+            settings_dict,
+            "google_vision_monthly_limit",
+            "GOOGLE_VISION_MONTHLY_LIMIT",
+            bootstrap.GOOGLE_VISION_MONTHLY_LIMIT,
         )
         if google_vision_monthly_limit < 0:
             google_vision_monthly_limit = 1000
 
-        notification_provider = _str(settings_dict, "notification_provider", "NOTIFICATION_PROVIDER", "none").strip().lower()
-        pushover_user_key = _str(settings_dict, "pushover_user_key", "PUSHOVER_USER_KEY", "")
-        pushover_app_key = _str(settings_dict, "pushover_app_key", "PUSHOVER_APP_KEY", "")
+        notification_provider = (
+            _str(settings_dict, "notification_provider", "NOTIFICATION_PROVIDER", "none").strip().lower()
+        )
+        if notification_provider not in ("none", "pushover", "email"):
+            notification_provider = "none"
+
+        pushover_user_key = _str(settings_dict, "pushover_user_key", "PUSHOVER_USER_KEY", bootstrap.PUSHOVER_USER_KEY)
+        pushover_app_key = _str(settings_dict, "pushover_app_key", "PUSHOVER_APP_KEY", bootstrap.PUSHOVER_APP_KEY)
+
+        reuse_browser = _bool(settings_dict, "reuse_browser", "REUSE_BROWSER", bootstrap.REUSE_BROWSER)
+        browser_max_cycles = _int(
+            settings_dict, "browser_max_cycles", "BROWSER_MAX_CYCLES", bootstrap.BROWSER_MAX_CYCLES
+        )
+        if browser_max_cycles <= 0:
+            browser_max_cycles = 10
+        browser_max_age_seconds = _int(
+            settings_dict, "browser_max_age_seconds", "BROWSER_MAX_AGE_SECONDS", bootstrap.BROWSER_MAX_AGE_SECONDS
+        )
+        if browser_max_age_seconds <= 0:
+            browser_max_age_seconds = 3600
 
         return cls(
             smtp_server=smtp_server,
@@ -208,6 +281,9 @@ class RuntimeSettings(BaseModel):
             notification_provider=notification_provider,
             pushover_user_key=pushover_user_key,
             pushover_app_key=pushover_app_key,
+            reuse_browser=reuse_browser,
+            browser_max_cycles=browser_max_cycles,
+            browser_max_age_seconds=browser_max_age_seconds,
         )
 
     @classmethod

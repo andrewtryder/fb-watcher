@@ -15,6 +15,7 @@ before this change still have their data inline in the legacy
 should fall back to those when the path column is empty, which is what
 the `load_*` helpers here do.
 """
+
 import base64
 import os
 import uuid
@@ -130,3 +131,44 @@ def delete_login_bundle_zip_file(zip_path: str | None) -> None:
         pass
     except OSError as e:
         log(f"[blob_store] Failed to delete login bundle zip file {zip_path}: {e}")
+
+
+def prune_orphaned_screenshots(conn=None, max_age_seconds: float = 7 * 86400) -> int:
+    """Bounded retention: remove screenshot files older than max_age_seconds that are
+    not referenced in posts.screenshot_path, preventing unbounded disk growth on the volume.
+    """
+    import time
+
+    screenshots_dir = get_screenshots_dir()
+    if not os.path.isdir(screenshots_dir):
+        return 0
+
+    referenced_paths = set()
+    if conn is not None:
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT screenshot_path FROM posts WHERE screenshot_path IS NOT NULL")
+            referenced_paths = {row[0] for row in cur.fetchall() if row[0]}
+        except Exception:
+            pass
+
+    now = time.time()
+    deleted = 0
+    try:
+        for entry in os.listdir(screenshots_dir):
+            if not entry.endswith(".png"):
+                continue
+            full_path = os.path.join(screenshots_dir, entry)
+            try:
+                mtime = os.path.getmtime(full_path)
+                if (now - mtime) > max_age_seconds and full_path not in referenced_paths:
+                    os.remove(full_path)
+                    deleted += 1
+            except OSError:
+                pass
+    except Exception as e:
+        log(f"[blob_store] Error during screenshot pruning: {e}")
+
+    if deleted > 0:
+        log(f"[blob_store] Pruned {deleted} orphaned screenshot file(s) from {screenshots_dir}")
+    return deleted

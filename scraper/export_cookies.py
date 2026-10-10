@@ -5,9 +5,7 @@ import undetected_chromedriver as uc
 
 from scraper.fb_config import FACEBOOK_MOBILE_URL, MOBILE_USER_AGENT, get_chrome_major_version
 
-PROFILE_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "chrome-profile")
-)
+PROFILE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "chrome-profile"))
 
 
 def main():

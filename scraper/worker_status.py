@@ -22,9 +22,13 @@ All functions here are best-effort: a failure to read or write one of
 these files must never raise into the caller (health/log reporting is
 diagnostic, not load-bearing).
 """
+
+import datetime as dt
 import json
 import os
 import tempfile
+import time
+from typing import Optional
 
 _LOG_FILENAME = "worker_activity.log"
 _LOG_TRIM_THRESHOLD_BYTES = 256 * 1024  # trim once the file crosses this size
@@ -71,6 +75,78 @@ def read_json(filename: str) -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def get_file_age_seconds(filename: str) -> Optional[float]:
+    """Return how many seconds ago the file was modified, or None if missing."""
+    try:
+        path = _path_for(filename)
+        mtime = os.path.getmtime(path)
+        return max(0.0, time.time() - mtime)
+    except Exception:
+        return None
+
+
+def get_status_metadata(filename: str) -> dict:
+    """Return file presence and timestamp metadata for observability."""
+    path = _path_for(filename)
+    try:
+        stat = os.stat(path)
+        age_seconds = max(0.0, time.time() - stat.st_mtime)
+        mtime_iso = dt.datetime.fromtimestamp(stat.st_mtime, dt.UTC).isoformat()
+        return {
+            "exists": True,
+            "age_seconds": round(age_seconds, 2),
+            "mtime": mtime_iso,
+            "size_bytes": stat.st_size,
+        }
+    except Exception:
+        return {
+            "exists": False,
+            "age_seconds": None,
+            "mtime": None,
+            "size_bytes": 0,
+        }
+
+
+def is_pid_alive(pid: Optional[int]) -> bool:
+    """Check whether a process with `pid` is currently running in this process table."""
+    if pid is None or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def clean_stale_tmp_files(max_age_seconds: float = 600.0) -> int:
+    """Clean orphaned `.worker_status_*.tmp` files left behind by failed writes.
+
+    Returns the count of removed files.
+    """
+    cleaned = 0
+    try:
+        directory = _status_dir()
+        if not os.path.isdir(directory):
+            return 0
+        now = time.time()
+        for entry in os.listdir(directory):
+            if entry.startswith(".worker_status_") and entry.endswith(".tmp"):
+                file_path = os.path.join(directory, entry)
+                try:
+                    if now - os.path.getmtime(file_path) > max_age_seconds:
+                        os.remove(file_path)
+                        cleaned += 1
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return cleaned
 
 
 def append_log_line(line: str) -> None:

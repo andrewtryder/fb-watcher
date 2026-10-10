@@ -27,9 +27,14 @@ Behavior:
 Deliberately dependency-free (stdlib only) so it can start and report a
 useful log line even if the `scraper`/`app` packages fail to import.
 """
+
+import datetime as dt
+import json
+import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 WEB_CMD = [sys.executable, "main.py"]
@@ -37,8 +42,42 @@ WORKER_CMD = [sys.executable, "worker.py"]
 RESTART_BACKOFF_SECONDS = 5
 CHILD_SHUTDOWN_TIMEOUT_SECONDS = 30
 POLL_INTERVAL_SECONDS = 1
+SUPERVISOR_STATUS_FILENAME = "supervisor_status.json"
 
 _shutting_down = False
+
+
+def _status_dir() -> str:
+    db_path = os.getenv("DB_PATH", "data/posts.db")
+    return os.path.dirname(os.path.abspath(db_path)) or "."
+
+
+def write_supervisor_status(status_data: dict) -> None:
+    try:
+        d = _status_dir()
+        os.makedirs(d, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".supervisor_status_", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as f:
+                json.dump(status_data, f)
+            os.replace(tmp, os.path.join(d, SUPERVISOR_STATUS_FILENAME))
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def get_supervisor_status() -> dict:
+    try:
+        path = os.path.join(_status_dir(), SUPERVISOR_STATUS_FILENAME)
+        with open(path, "r") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def _log(msg: str) -> None:
@@ -89,25 +128,51 @@ def supervise(web_cmd: list[str], worker_cmd: list[str]) -> int:
     for name, (cmd, proc) in children.items():
         _log(f"started {name} process (pid={proc.pid}): {' '.join(cmd)}")
 
+    supervisor_info = {
+        "supervisor_pid": os.getpid(),
+        "started_at": dt.datetime.now(dt.UTC).isoformat(),
+        "status": "running",
+        "children": {
+            name: {
+                "pid": proc.pid,
+                "restarts_total": 0,
+                "last_exit_code": None,
+                "last_restart_at": None,
+            }
+            for name, (_, proc) in children.items()
+        },
+    }
+    write_supervisor_status(supervisor_info)
+
     try:
         while not _shutting_down:
             for name, (cmd, proc) in list(children.items()):
                 status = proc.poll()
                 if status is None:
                     continue
-                _log(f"{name} process exited with code {status}; "
-                     f"restarting in {RESTART_BACKOFF_SECONDS}s")
+                _log(f"{name} process exited with code {status}; restarting in {RESTART_BACKOFF_SECONDS}s")
+                child_meta = supervisor_info["children"][name]
+                child_meta["last_exit_code"] = status
+                write_supervisor_status(supervisor_info)
+
                 time.sleep(RESTART_BACKOFF_SECONDS)
                 if _shutting_down:
                     break
                 restarted = subprocess.Popen(cmd)
                 children[name] = (cmd, restarted)
+                child_meta["pid"] = restarted.pid
+                child_meta["restarts_total"] += 1
+                child_meta["last_restart_at"] = dt.datetime.now(dt.UTC).isoformat()
+                write_supervisor_status(supervisor_info)
                 _log(f"{name} process restarted (pid={restarted.pid})")
 
             if _shutting_down:
                 break
             time.sleep(POLL_INTERVAL_SECONDS)
     finally:
+        supervisor_info["status"] = "stopped"
+        supervisor_info["stopped_at"] = dt.datetime.now(dt.UTC).isoformat()
+        write_supervisor_status(supervisor_info)
         procs = [proc for _, proc in children.values()]
         _terminate(procs)
         _wait_or_kill(procs)

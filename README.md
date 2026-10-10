@@ -152,15 +152,15 @@ Rollback is configuration-only for steady-state tuning: restore the previous run
 
 - Python 3.12+
 - Google Chrome (installed on the host system)
-- Virtual Environment tool
+- [uv](https://github.com/astral-sh/uv) (recommended) or virtualenv/pip
 
 ### 2. Installation & Setup
 
-Set up a virtual environment and install the required dependencies:
+Install dependencies against the reproducible lockfile:
 
 ```bash
-python3 -m venv .venv
 make install
+# or directly: uv sync --frozen --extra dev
 ```
 
 ### 3. Editor Setup (Resolving IDE Import Errors)
@@ -175,7 +175,7 @@ If your editor displays import errors (red squiggly lines) for packages like `PI
   2. Select **Add Interpreter...** -> **Add Local Interpreter...**
   3. Choose **Existing Environment** and set the path to the executable inside `.venv/bin/python`.
 
-Configure your environment variables by copying `.env` (or modifying the existing one):
+Configure your environment variables by copying `.env.example` to `.env`:
 
 ```env
 WEB_PASSWORD=watcher123
@@ -185,7 +185,7 @@ MAX_INTERVAL_SECONDS=240
 HEADLESS=1
 ```
 
-### 3. Run the Application
+### 4. Run the Application
 
 Start the web application and background scraper locally:
 
@@ -197,18 +197,18 @@ Access the panel at `http://localhost:8000`.
 
 ---
 
-## Local Testing
+## Local Testing and Code Quality
 
-We maintain a suite of unit and mocked scraper lifecycle tests to verify the scraping logic, API routes, and database operations.
-
-To run all tests locally:
+We maintain a suite of unit and mocked scraper lifecycle tests to verify the scraping logic, API routes, database operations, and operational reliability.
 
 ```bash
-make test
+make test    # Run pytest suite
+make lint    # Run ruff check and ruff format verification
+make format  # Automatically format code and apply fixable lints
 ```
 
 > [!NOTE]
-> **GitHub CI/CD:** On every pull request and push to `main`, GitHub Actions runs `ruff check` and the full pytest suite (`.github/workflows/fly.yml`). Deploy to Fly.io runs only after those checks pass on a push to `main`. Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub Actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
+> **GitHub CI/CD:** On every pull request and push to `main`, GitHub Actions (`.github/workflows/fly.yml`) installs from the reproducible lockfile via `uv sync --frozen --extra dev`, executes `ruff check .` and `ruff format --check .`, and runs the test suite. Deploy to Fly.io runs only after those checks pass on `main`. Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub Actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
 
 ---
 
@@ -362,15 +362,19 @@ The `RUN_WORKER_IN_WEB_PROCESS` bootstrap setting (default `true`) controls whic
 ## Health Check and Status Endpoints
 
 The application provides dedicated health check and liveness endpoints for deployment monitoring (e.g. Fly.io, Kubernetes, Docker):
-- **`/healthz`** (Liveness): Unauthenticated endpoint returning `{"status": "healthy"}`.
+- **`/healthz`** (Liveness): Unauthenticated endpoint verifying web dashboard event loop responsiveness (`{"status": "healthy"}`). Wired to Fly's `[[http_service.checks]]`.
 - **`/readyz`** (Readiness): Unauthenticated endpoint verifying connectivity to the SQLite database. Returns `{"status": "ready"}` or HTTP 503 if the database is unreachable.
-- **`/api/health`** (Authenticated Status Details): Returns comprehensive system state metadata including:
+- **`/api/health`** (Authenticated Observability API): Returns comprehensive system state metadata including:
+  - `overall_status`: Top-level system health (`healthy`, `degraded`, `unhealthy`).
   - `web_alive`: HTTP server status.
   - `db_reachable`: Database connection status.
-  - `scraper_loop_alive`: Scraper thread liveness.
-  - `last_successful_cycle_at`: Timestamp of the last full loop cycle completed without errors.
-  - `last_successful_group_scrape_at`: Timestamp of the last group scrape completed successfully without errors.
-  - `last_successful_group`: Name of the last group that was successfully scraped.
-  - `last_match_saved_at`: Timestamp of the last keyword/vision match post saved.
-  - `last_alert_sent_at`: Timestamp of the last successfully sent SMTP email dispatch.
+  - `scraper_loop_alive`: Scraper worker liveness (automatically flips to `false` when heartbeats are stale or worker PID exits).
+  - `worker_status`: Current lifecycle phase (`running`, `scraping`, `sleeping`, `shutting_down`, `stopped`, `stale`, `crashed`).
+  - `worker_pid` / `is_stale` / `heartbeat_age_seconds`: Real-time process liveness and heartbeat telemetry.
+  - `components`: Differentiated status for `web`, `database`, `worker`, `scraper`, and `supervisor`.
+  - `trends`: Long-term operational diagnostics:
+    - `browser_starts_total` / `browser_restarts_total` / `browser_clean_exits_total`
+    - `cycles_completed_total` / `cycles_failed_total`
+    - `peak_open_fds`
+    - `process_restarts_total` (tracked by supervisor)
   - Failure counters, circuit breaker states, and scraper parse metrics.

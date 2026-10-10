@@ -1,5 +1,6 @@
 # app/routers/keywords.py
 """Global keyword CRUD endpoints."""
+
 import sqlite3
 from datetime import datetime, UTC
 
@@ -32,11 +33,13 @@ def list_keywords(db: sqlite3.Connection = Depends(get_db)):
     hits_by_keyword = {}
     for hit_row in cursor.fetchall():
         kw = hit_row["matched_keyword"]
-        hits_by_keyword.setdefault(kw, []).append({
-            "author": hit_row["author"],
-            "url": hit_row["url"],
-            "fb_post_time": hit_row["fb_post_time"],
-        })
+        hits_by_keyword.setdefault(kw, []).append(
+            {
+                "author": hit_row["author"],
+                "url": hit_row["url"],
+                "fb_post_time": hit_row["fb_post_time"],
+            }
+        )
 
     keywords = []
     for row in rows:
@@ -58,8 +61,7 @@ def add_keyword(word: str = Form(...), group_id: int = Form(None), db: sqlite3.C
     cursor = db.cursor()
     try:
         cursor.execute(
-            "INSERT INTO keywords (word, created_at) VALUES (?, ?)",
-            (clean_word, datetime.now(UTC).isoformat())
+            "INSERT INTO keywords (word, created_at) VALUES (?, ?)", (clean_word, datetime.now(UTC).isoformat())
         )
         db.commit()
     except sqlite3.IntegrityError:

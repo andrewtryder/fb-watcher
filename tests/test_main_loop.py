@@ -25,6 +25,7 @@ def temp_db_conn(tmp_path, monkeypatch):
 
     db_path = str(tmp_path / "main_loop.db")
     monkeypatch.setattr(get_settings(), "DB_PATH", db_path)
+    monkeypatch.setattr(get_settings(), "TARGET_URLS", [])
     conn = scr.init_db()
     cur = conn.cursor()
     cur.execute(

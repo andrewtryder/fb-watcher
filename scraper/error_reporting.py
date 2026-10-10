@@ -16,12 +16,20 @@ Test-safety contract:
 import logging
 import os
 import sys
+import threading
+import time
 
 _logger = logging.getLogger(__name__)
+
+# Alert throttling and deduplication state
+_ALERT_THROTTLE_LOCK = threading.Lock()
+_RECENT_ALERTS: dict[str, dict] = {}
+DEFAULT_THROTTLE_WINDOW_SECONDS: float = 900.0  # 15 minutes
 
 # ---------------------------------------------------------------------------
 # Test detection
 # ---------------------------------------------------------------------------
+
 
 def is_test_environment() -> bool:
     """
@@ -68,6 +76,7 @@ def is_test_environment() -> bool:
 # Enable check
 # ---------------------------------------------------------------------------
 
+
 def error_reporting_enabled() -> bool:
     """
     Return True only if Honeybadger should be active.
@@ -110,6 +119,7 @@ def configure_error_reporting() -> bool:
 
     try:
         from honeybadger import honeybadger  # type: ignore[import]
+
         honeybadger.configure(api_key=api_key)
         _configured = True
         _logger.info("[error_reporting] Honeybadger configured with key %s***", api_key[:4])
@@ -119,32 +129,92 @@ def configure_error_reporting() -> bool:
         return False
 
 
-# ---------------------------------------------------------------------------
-# Notification
-# ---------------------------------------------------------------------------
+def get_alert_fingerprint(exc: BaseException, context: dict | None) -> str:
+    """Generate a stable fingerprint for an exception and its operational context."""
+    component = context.get("component", "") if context else ""
+    phase = context.get("phase", "") if context else ""
+    db_op = context.get("db_op", "") if context else ""
+    group = context.get("group", "") if context else ""
+    exc_type = type(exc).__qualname__
+    exc_msg = str(exc)[:200]
+    return f"{exc_type}:{exc_msg}:{component}:{phase}:{db_op}:{group}"
 
-def notify_exception(exc: BaseException, *, context: dict | None = None) -> bool:
+
+def should_throttle_alert(
+    fingerprint: str, window_seconds: float = DEFAULT_THROTTLE_WINDOW_SECONDS
+) -> tuple[bool, int]:
+    """Check if an alert should be suppressed due to recent duplication.
+
+    Returns (should_throttle, suppressed_count).
     """
-    Report an exception to Honeybadger.
+    now = time.time()
+    with _ALERT_THROTTLE_LOCK:
+        entry = _RECENT_ALERTS.get(fingerprint)
+        if entry is None:
+            _RECENT_ALERTS[fingerprint] = {"last_sent": now, "suppressed_count": 0}
+            return False, 0
+
+        last_sent = entry["last_sent"]
+        if now - last_sent < window_seconds:
+            entry["suppressed_count"] += 1
+            return True, entry["suppressed_count"]
+
+        suppressed = entry["suppressed_count"]
+        entry["last_sent"] = now
+        entry["suppressed_count"] = 0
+        return False, suppressed
+
+
+def clear_alert_rate_limits() -> None:
+    """Clear in-memory alert rate limit history."""
+    with _ALERT_THROTTLE_LOCK:
+        _RECENT_ALERTS.clear()
+
+
+def notify_exception(
+    exc: BaseException,
+    *,
+    context: dict | None = None,
+    force: bool = False,
+    throttle_window_seconds: float = DEFAULT_THROTTLE_WINDOW_SECONDS,
+) -> bool:
+    """Report an exception to Honeybadger with rate-limiting and secret redaction.
 
     - Returns True if the notification was actually sent.
-    - Returns False if disabled (test env, no API key) or if the call failed.
+    - Returns False if disabled (test env, no API key), rate-limited/suppressed, or if the call failed.
     - Never raises — all errors are caught and logged locally.
     - Never calls honeybadger.notify() in a test environment.
     """
     if not error_reporting_enabled():
-        _logger.debug(
-            "[error_reporting] Skipping Honeybadger notification (disabled). exc=%s", exc
-        )
+        _logger.debug("[error_reporting] Skipping Honeybadger notification (disabled). exc=%s", exc)
         return False
+
+    # Redact sensitive credentials/tokens from context before reporting
+    from scraper.logging import redact_dict
+
+    sanitized_context = redact_dict(context) if context else {}
+
+    fingerprint = get_alert_fingerprint(exc, sanitized_context)
+    if not force:
+        throttled, suppressed = should_throttle_alert(fingerprint, throttle_window_seconds)
+        if throttled:
+            _logger.info(
+                "[error_reporting] Throttled repeated Honeybadger alert for %s (suppressed %d times)",
+                fingerprint,
+                suppressed,
+            )
+            return False
+        if suppressed > 0:
+            sanitized_context["_throttled_occurrences_suppressed"] = suppressed
 
     try:
         from honeybadger import honeybadger  # type: ignore[import]
+
         if not _configured:
             configure_error_reporting()
         kwargs: dict = {}
-        if context:
-            kwargs["context"] = context
+        if sanitized_context:
+            kwargs["context"] = sanitized_context
         honeybadger.notify(exc, **kwargs)
         return True
     except Exception as notify_exc:

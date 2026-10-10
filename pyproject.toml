@@ -22,6 +22,7 @@ dependencies = [
     "honeybadger>=1.2.3,<2.0.0",
     "setuptools>=83.0.0",
     "beautifulsoup4>=4.15.0,<5.0.0",
+    "psutil>=7.0.0,<8.0.0",
 ]
 
 [project.optional-dependencies]
@@ -33,6 +34,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 filterwarnings = [
     "ignore::DeprecationWarning:starlette.*",
     "ignore::DeprecationWarning:fastapi.*",

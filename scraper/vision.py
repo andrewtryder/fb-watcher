@@ -19,15 +19,14 @@ from scraper.facebook_parser import find_matching_keyword_in_labels
 GOOGLE_VISION_MONTHLY_LIMIT = int(os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"))
 AZURE_VISION_MONTHLY_LIMIT = int(os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"))
 
+
 def _azure_vision_configured(azure_vision_endpoint: str = "", azure_vision_enabled: bool = True) -> bool:
     if not azure_vision_enabled:
         return False
     endpoint = azure_vision_endpoint or os.environ.get("AZURE_VISION_ENDPOINT", "")
-    has_key = bool(
-        os.environ.get("AZURE_VISION_API_KEY", "").strip()
-        or os.environ.get("AZURE_VISION_KEY", "").strip()
-    )
+    has_key = bool(os.environ.get("AZURE_VISION_API_KEY", "").strip() or os.environ.get("AZURE_VISION_KEY", "").strip())
     return bool(endpoint.strip() and has_key)
+
 
 def _google_vision_configured(google_vision_enabled: bool = True) -> bool:
     if not google_vision_enabled:
@@ -37,6 +36,7 @@ def _google_vision_configured(google_vision_enabled: bool = True) -> bool:
         or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS_JSON")
         or os.environ.get("GOOGLE_VISION_API_KEY")
     )
+
 
 def _get_google_vision_client():
     from google.cloud import vision
@@ -56,6 +56,7 @@ def _get_google_vision_client():
         return vision.ImageAnnotatorClient(client_options=client_options)
     return vision.ImageAnnotatorClient()
 
+
 def _parse_azure_vision_response(data: dict) -> tuple[list[str], list[str]]:
     labels: list[str] = []
     objects: list[str] = []
@@ -72,6 +73,7 @@ def _parse_azure_vision_response(data: dict) -> tuple[list[str], list[str]]:
                 objects.append(name)
     return labels, objects
 
+
 def _match_from_labels_and_objects(
     labels: list[str],
     objects: list[str],
@@ -82,13 +84,14 @@ def _match_from_labels_and_objects(
     if found_kw:
         tag_str = ", ".join(labels)
         return found_kw, f"{provider_name} matched keyword '{found_kw}' from detected tags: {tag_str}"
-    
+
     found_kw = find_matching_keyword_in_labels(objects, keywords)
     if found_kw:
         all_tags = list(dict.fromkeys(labels + objects))
         tag_str = ", ".join(all_tags)
         return found_kw, f"{provider_name} matched keyword '{found_kw}' from detected tags: {tag_str}"
     return None, None
+
 
 def _analyze_image_bytes_with_azure(
     image_bytes: bytes,
@@ -101,9 +104,11 @@ def _analyze_image_bytes_with_azure(
         endpoint = os.environ.get("AZURE_VISION_ENDPOINT", "").strip().rstrip("/")
     api_version = (settings.azure_vision_api_version if settings else "").strip()
     if not api_version:
-        api_version = os.environ.get("AZURE_VISION_API_VERSION", "2024-02-01").strip()
+        api_version = os.environ.get("AZURE_VISION_API_VERSION", "2023-10-01").strip()
     primary_key = (os.environ.get("AZURE_VISION_API_KEY") or os.environ.get("AZURE_VISION_KEY") or "").strip()
-    secondary_key = (os.environ.get("AZURE_VISION_API_KEY_SECONDARY") or os.environ.get("AZURE_VISION_KEY_SECONDARY") or "").strip()
+    secondary_key = (
+        os.environ.get("AZURE_VISION_API_KEY_SECONDARY") or os.environ.get("AZURE_VISION_KEY_SECONDARY") or ""
+    ).strip()
 
     url = f"{endpoint}/computervision/imageanalysis:analyze?api-version={api_version}&features=tags,objects"
     keys_to_try = [k for k in (primary_key, secondary_key) if k]
@@ -132,9 +137,7 @@ def _analyze_image_bytes_with_azure(
             log(f"[vision] Azure detected labels: {labels}")
             log(f"[vision] Azure detected objects: {objects}")
             increment_vision_usage(conn, "azure", 1)
-            matched_kw, rationale = _match_from_labels_and_objects(
-                labels, objects, keywords, "Azure Vision"
-            )
+            matched_kw, rationale = _match_from_labels_and_objects(labels, objects, keywords, "Azure Vision")
             return matched_kw, rationale, 1
         except Exception as e:
             last_error = str(e)
@@ -148,16 +151,19 @@ def _analyze_image_bytes_with_azure(
         raise RuntimeError(f"Azure Vision error: {last_error}")
     return None, None, 0
 
+
 def _analyze_image_bytes_with_google(
     image_bytes: bytes,
     keywords: list[str],
     conn,
     client,
+    monthly_limit: int | None = None,
 ) -> tuple[str | None, str | None, int]:
     from google.cloud import vision
 
+    limit = monthly_limit if monthly_limit is not None else GOOGLE_VISION_MONTHLY_LIMIT
     api_calls = 0
-    if get_vision_usage(conn, "google") >= GOOGLE_VISION_MONTHLY_LIMIT:
+    if get_vision_usage(conn, "google") >= limit:
         return None, None, api_calls
 
     image = vision.Image(content=image_bytes)
@@ -166,37 +172,26 @@ def _analyze_image_bytes_with_google(
     label_response = client.label_detection(image=image, max_results=20)
     api_calls += 1
     increment_vision_usage(conn, "google", 1)
-    labels = [
-        label.description
-        for label in label_response.label_annotations
-        if label.description
-    ]
+    labels = [label.description for label in label_response.label_annotations if label.description]
     log(f"[vision] Google detected labels: {labels}")
 
-    matched_kw, rationale = _match_from_labels_and_objects(
-        labels, [], keywords, "Google Vision"
-    )
+    matched_kw, rationale = _match_from_labels_and_objects(labels, [], keywords, "Google Vision")
     if matched_kw:
         return matched_kw, rationale, api_calls
 
-    if get_vision_usage(conn, "google") >= GOOGLE_VISION_MONTHLY_LIMIT:
+    if get_vision_usage(conn, "google") >= limit:
         return None, None, api_calls
 
     log("[vision] Calling Google object localization...")
     object_response = client.object_localization(image=image, max_results=20)
     api_calls += 1
     increment_vision_usage(conn, "google", 1)
-    objects = [
-        obj.name
-        for obj in object_response.localized_object_annotations
-        if obj.name
-    ]
+    objects = [obj.name for obj in object_response.localized_object_annotations if obj.name]
     log(f"[vision] Google detected objects: {objects}")
 
-    matched_kw, rationale = _match_from_labels_and_objects(
-        labels, objects, keywords, "Google Vision"
-    )
+    matched_kw, rationale = _match_from_labels_and_objects(labels, objects, keywords, "Google Vision")
     return matched_kw, rationale, api_calls
+
 
 def download_images_base64(image_urls: list[str], max_images: int = 5) -> list[str]:
     images_b64: list[str] = []
@@ -212,6 +207,7 @@ def download_images_base64(image_urls: list[str], max_images: int = 5) -> list[s
             log(f"[images] Error downloading image #{idx + 1}: {img_err}")
     return images_b64
 
+
 def analyze_post_images_with_vision(
     conn,
     image_urls: list[str],
@@ -223,6 +219,7 @@ def analyze_post_images_with_vision(
         return None, [], None
 
     from scraper.settings import RuntimeSettings
+
     if settings is None:
         settings = RuntimeSettings.load_from_db(conn)
 
@@ -244,7 +241,12 @@ def analyze_post_images_with_vision(
     # Check if vision circuit breaker is open
     allow_fresh = vision_breaker.allow_execution()
     if not allow_fresh:
-        log_event("WARNING", "vision", "vision_breaker_active", "Vision circuit breaker is OPEN. Skipping fresh vision calls, allowing cache lookup only.")
+        log_event(
+            "WARNING",
+            "vision",
+            "vision_breaker_active",
+            "Vision circuit breaker is OPEN. Skipping fresh vision calls, allowing cache lookup only.",
+        )
 
     max_images = min(len(image_urls), settings.vision_max_images_per_post)
     all_images_b64: list[str] = []
@@ -277,9 +279,7 @@ def analyze_post_images_with_vision(
             log(f"[vision] Cache miss but fresh vision calls disabled for {img_url[:80]} due to circuit breaker")
             continue
 
-        azure_has_quota = (
-            azure_ok and get_vision_usage(conn, "azure") < settings.azure_vision_monthly_limit
-        )
+        azure_has_quota = azure_ok and get_vision_usage(conn, "azure") < settings.azure_vision_monthly_limit
         google_has_quota = (
             google_ok
             and google_client is not None
@@ -297,7 +297,7 @@ def analyze_post_images_with_vision(
 
         try:
             fresh_count += 1
-            log_event("INFO", "vision", "vision_call_start", f"Processing image #{idx+1} (fresh): {img_url[:80]}...")
+            log_event("INFO", "vision", "vision_call_start", f"Processing image #{idx + 1} (fresh): {img_url[:80]}...")
             resp = requests.get(img_url, timeout=10)
             if resp.status_code != 200:
                 log(f"[vision] Failed to download image (status {resp.status_code})")
@@ -312,7 +312,7 @@ def analyze_post_images_with_vision(
 
             used_azure = False
             azure_succeeded = False
-            
+
             if azure_has_quota:
                 log("[vision] Using Azure for image analysis...")
                 try:
@@ -336,10 +336,12 @@ def analyze_post_images_with_vision(
                     health_state.update(
                         last_error_component="vision",
                         last_error_message=f"Azure Vision error: {ex}",
-                        last_error_at=dt.datetime.now(dt.UTC).isoformat()
+                        last_error_at=dt.datetime.now(dt.UTC).isoformat(),
                     )
             elif azure_ok and not azure_quota_logged:
-                log(f"[vision] Azure monthly quota reached ({settings.azure_vision_monthly_limit}), using Google fallback...")
+                log(
+                    f"[vision] Azure monthly quota reached ({settings.azure_vision_monthly_limit}), using Google fallback..."
+                )
                 azure_quota_logged = True
 
             if not image_matched_kw and not azure_succeeded:
@@ -348,7 +350,11 @@ def analyze_post_images_with_vision(
                         log("[vision] Using Google for image analysis...")
                     try:
                         found_kw, rationale, _ = _analyze_image_bytes_with_google(
-                            image_bytes, keywords, conn, google_client
+                            image_bytes,
+                            keywords,
+                            conn,
+                            google_client,
+                            monthly_limit=settings.google_vision_monthly_limit,
                         )
                         if found_kw:
                             image_matched_kw = found_kw
@@ -364,7 +370,7 @@ def analyze_post_images_with_vision(
                         health_state.update(
                             last_error_component="vision",
                             last_error_message=f"Google Vision error: {ex}",
-                            last_error_at=dt.datetime.now(dt.UTC).isoformat()
+                            last_error_at=dt.datetime.now(dt.UTC).isoformat(),
                         )
                 elif google_ok and not google_quota_logged:
                     log(f"[vision] Google monthly quota reached ({settings.google_vision_monthly_limit})")
@@ -383,19 +389,19 @@ def analyze_post_images_with_vision(
                 img_b64,
                 rules_fingerprint=rules_fingerprint,
             )
-            
+
             if matched_kw:
                 log_event("INFO", "vision", "vision_call_success", f"Vision match found: '{matched_kw}'")
                 break
 
         except Exception as img_err:
-            log(f"[vision] Error analyzing image #{idx+1}: {img_err}")
+            log(f"[vision] Error analyzing image #{idx + 1}: {img_err}")
             vision_breaker.record_failure(str(img_err))
             health_state.increment_failure("consecutive_vision_failures")
             health_state.update(
                 last_error_component="vision",
                 last_error_message=str(img_err),
-                last_error_at=dt.datetime.now(dt.UTC).isoformat()
+                last_error_at=dt.datetime.now(dt.UTC).isoformat(),
             )
             continue
 

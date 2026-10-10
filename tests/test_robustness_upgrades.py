@@ -46,7 +46,7 @@ def test_looks_like_timestamp_only():
     assert looks_like_timestamp_only("1 hour ago") is True
     assert looks_like_timestamp_only("Monday at 3:00 PM") is True
     assert looks_like_timestamp_only("Monday, June 29, 2026 at 10:00 AM") is True
-    
+
     # Non-timestamp values should be False
     assert looks_like_timestamp_only("Free hardwood firewood") is False
     assert looks_like_timestamp_only("Pending pickup") is False
@@ -60,7 +60,7 @@ def test_is_valid_post_body_candidate():
     assert is_valid_post_body_candidate("ISO cardboard boxes") is True
     assert is_valid_post_body_candidate("Curb alert") is True
     assert is_valid_post_body_candidate("Taken") is True
-    
+
     # Rejections
     assert is_valid_post_body_candidate("21m", fb_post_time="21m") is False
     assert is_valid_post_body_candidate("John Doe", author="John Doe") is False
@@ -68,7 +68,7 @@ def test_is_valid_post_body_candidate():
     assert is_valid_post_body_candidate("like") is False
     assert is_valid_post_body_candidate("comment") is False
     assert is_valid_post_body_candidate("see more") is False
-    
+
     # Very short strings that aren't on whitelist
     assert is_valid_post_body_candidate("abc") is False
 
@@ -131,9 +131,9 @@ def test_container_matches_identity():
         "author": "Jane Smith",
         "timestamp": "21m",
         "body_prefix": "Free bike frame available!",
-        "bounding_rect": {"x": 10, "y": 20, "width": 300, "height": 400}
+        "bounding_rect": {"x": 10, "y": 20, "width": 300, "height": 400},
     }
-    
+
     # 1. Match by fb_post_id
     mock_el1 = MagicMock()
     mock_el1.id = "elem999"
@@ -157,7 +157,7 @@ def test_container_matches_identity():
     mock_el3 = MagicMock()
     mock_el3.id = "elem999"
     mock_el3.rect = {"x": 12, "y": 25, "width": 302, "height": 398}
-    mock_el3.get_attribute.return_value = '<div>Empty</div>'
+    mock_el3.get_attribute.return_value = "<div>Empty</div>"
     assert container_matches_identity(mock_el3, identity) is True
 
     # 4. No match
@@ -177,21 +177,21 @@ def test_container_matches_identity():
 def test_refresh_container_after_dom_change(mock_collect):
     old_container = MagicMock()
     old_container.id = "elem123"
-    
+
     identity = {
         "element_id": "elem123",
         "fb_post_id": "77777",
         "author": "Jane Smith",
     }
-    
+
     # Target refreshed container matches identity
     refreshed_match = MagicMock()
     refreshed_match.id = "elem777"
     refreshed_match.rect = {"x": 10, "y": 20, "width": 300, "height": 400}
     refreshed_match.get_attribute.return_value = '<a href="/posts/77777/">link</a>'
-    
+
     mock_collect.return_value = [refreshed_match]
-    
+
     result = refresh_container_after_dom_change(None, old_container, identity)
     assert result == refreshed_match
 
@@ -200,20 +200,20 @@ def test_refresh_container_after_dom_change(mock_collect):
 def test_refresh_container_fallback_when_not_found(mock_collect):
     old_container = MagicMock()
     old_container.id = "elem123"
-    
+
     identity = {
         "element_id": "elem123",
         "fb_post_id": "77777",
     }
-    
+
     # Re-collected container is totally different
     other_container = MagicMock()
     other_container.id = "elem999"
     other_container.rect = {"x": 500, "y": 600, "width": 100, "height": 100}
-    other_container.get_attribute.return_value = '<div>No match</div>'
-    
+    other_container.get_attribute.return_value = "<div>No match</div>"
+
     mock_collect.return_value = [other_container]
-    
+
     # Old container is still valid (not stale)
     result = refresh_container_after_dom_change(None, old_container, identity)
     assert result == old_container
@@ -224,14 +224,14 @@ def test_refresh_container_fails_when_old_is_stale(mock_collect):
     old_container = MagicMock()
     # Accessing id on old_container raises StaleElementReferenceException
     type(old_container).id = property(MagicMock(side_effect=StaleElementReferenceException("Stale")))
-    
+
     identity = {
         "element_id": "elem123",
         "fb_post_id": "77777",
     }
-    
+
     mock_collect.return_value = []
-    
+
     result = refresh_container_after_dom_change(None, old_container, identity)
     assert result is None
 
@@ -260,36 +260,38 @@ def test_stale_after_see_more_refreshes_container(
     mock_ensure_feed,
 ):
     from unittest.mock import ANY
+
     mock_check_session.return_value = (True, "OK")
-    
+
     old_container = MagicMock()
     refreshed_container = MagicMock()
     mock_collect_containers.side_effect = [
         [old_container],
         [],
     ]
-    
+
     mock_make_identity.return_value = {"element_id": "123"}
     # Simulated expand click
     mock_expand.return_value = 1
     mock_refresh.return_value = refreshed_container
-    
+
     mock_extract_post.return_value = ("Alice", "1 hour ago", "Free stroller available", None, [], "111", None)
-    
+
     # Run scrape_once
     conn = MagicMock()
     settings = MagicMock()
     settings.max_new_posts_per_cycle = 1
     settings.unmatched_recheck_hours = 24
     settings.vision_on_text_miss = False
-    
+
     from scraper.jobs import scrape_once
+
     scrape_once(MagicMock(), conn, 1, "Group", "url", settings=settings)
-    
+
     # Assert container refreshed and extract called on the refreshed one
     mock_refresh.assert_called_once_with(ANY, old_container, {"element_id": "123"})
     mock_extract_post.assert_called_once_with(refreshed_container)
-    
+
     # Assert Honeybadger was not called
     mock_notify.assert_not_called()
 
@@ -317,31 +319,32 @@ def test_stale_after_see_more_skip_if_refresh_fails(
     mock_ensure_feed,
 ):
     mock_check_session.return_value = (True, "OK")
-    
+
     old_container = MagicMock()
     # Accessing attribute on old_container raises StaleElementReferenceException
     mock_extract_post.side_effect = StaleElementReferenceException("Stale")
-    
+
     mock_collect_containers.side_effect = [
         [old_container],
         [],
     ]
-    
+
     mock_make_identity.return_value = {"element_id": "123"}
     mock_expand.return_value = 1
     # Refresh failed to find container
     mock_refresh.return_value = None
-    
+
     # Run scrape_once
     conn = MagicMock()
     settings = MagicMock()
     settings.max_new_posts_per_cycle = 1
     settings.unmatched_recheck_hours = 24
     settings.vision_on_text_miss = False
-    
+
     from scraper.jobs import scrape_once
+
     scrape_once(MagicMock(), conn, 1, "Group", "url", settings=settings)
-    
+
     # Verification: candidate skipped safely without raising
     mock_notify.assert_not_called()
 
@@ -367,33 +370,34 @@ def test_candidate_stale_does_not_abort_group_scrape(
     mock_ensure_feed,
 ):
     mock_check_session.return_value = (True, "OK")
-    
+
     stale_container = MagicMock()
     valid_container = MagicMock()
     mock_collect_containers.side_effect = [
         [stale_container, valid_container],
         [],
     ]
-    
+
     mock_make_identity.return_value = {"element_id": "123"}
     mock_expand.return_value = 0
 
     # First container raises stale on extraction
     mock_extract_post.side_effect = [
         StaleElementReferenceException("Stale"),
-        ("Bob", "2 hours ago", "Free desk", None, [], "222", None)
+        ("Bob", "2 hours ago", "Free desk", None, [], "222", None),
     ]
-    
+
     # Run scrape_once
     conn = MagicMock()
     settings = MagicMock()
     settings.max_new_posts_per_cycle = 2
     settings.unmatched_recheck_hours = 24
     settings.vision_on_text_miss = False
-    
+
     from scraper.jobs import scrape_once
+
     scrape_once(MagicMock(), conn, 1, "Group", "url", settings=settings)
-    
+
     # Verify second container was still processed (stale first container did not abort)
     assert mock_extract_post.call_count == 2
     mock_notify.assert_not_called()

@@ -10,7 +10,7 @@ from email.mime.image import MIMEImage
 import html as html_module
 
 from scraper.logging import log, log_event
-from scraper.db import get_setting, set_setting
+from scraper.db import set_setting
 from scraper.resilience import smtp_breaker
 from scraper.state import health_state
 from scraper.blob_store import load_post_screenshot_base64
@@ -24,32 +24,44 @@ class NotificationResult:
     to mark a post/alert as delivered — never infer success from the absence
     of an exception.
     """
+
     sent: bool
     provider: str
     reason: str | None = None
 
+
 def get_smtp_server() -> str:
     from scraper.config import get_settings
+
     return get_settings().SMTP_SERVER
+
 
 def get_smtp_port() -> int:
     from scraper.config import get_settings
+
     return get_settings().SMTP_PORT
+
 
 def get_smtp_user() -> str:
     from scraper.config import get_settings
+
     return get_settings().SMTP_USER
+
 
 def get_smtp_password() -> str:
     # Deprecated default, fallback to get_smtp_password_from_env
     return get_smtp_password_from_env()
 
+
 def get_smtp_password_from_env() -> str:
     return os.getenv("SMTP_PASSWORD", "").strip("'\"").strip()
 
+
 def get_alert_recipient() -> str:
     from scraper.config import get_settings
+
     return get_settings().ALERT_RECIPIENT
+
 
 def send_alert(
     conn,
@@ -69,6 +81,7 @@ def send_alert(
     log(f"🔔 [ALERT] [{alert_type.upper()}] {message}")
 
     from scraper.settings import RuntimeSettings
+
     settings = RuntimeSettings.load_from_db(conn)
 
     provider = settings.notification_provider
@@ -78,15 +91,20 @@ def send_alert(
 
     if provider == "pushover":
         from scraper.pushover import send_pushover_message
+
         user_key = settings.pushover_user_key
         app_key = settings.pushover_app_key
         if not user_key or not app_key:
             log("[alert] Pushover credentials not configured, skipping Pushover dispatch.")
-            return NotificationResult(
-                sent=False, provider="pushover", reason="Pushover credentials not configured"
-            )
+            return NotificationResult(sent=False, provider="pushover", reason="Pushover credentials not configured")
 
-        title = f"[{subject_prefix or 'FB Watcher'}] Match: \"{keyword}\" — by {author}" if (keyword and author) else (f"[{subject_prefix}] ALERT: {alert_type.upper()}" if subject_prefix else f"ALERT: {alert_type.upper()}")
+        title = (
+            f'[{subject_prefix or "FB Watcher"}] Match: "{keyword}" — by {author}'
+            if (keyword and author)
+            else (
+                f"[{subject_prefix}] ALERT: {alert_type.upper()}" if subject_prefix else f"ALERT: {alert_type.upper()}"
+            )
+        )
         resolved_screenshot = screenshot_base64
         if not resolved_screenshot and images_base64:
             resolved_screenshot = images_base64[0]
@@ -110,14 +128,11 @@ def send_alert(
             return NotificationResult(sent=False, provider="pushover", reason=err_msg)
 
     # Fallback/Default to Email (if provider is 'email')
-    smtp_server = get_setting(conn, "smtp_server", get_smtp_server())
-    try:
-        smtp_port = int(get_setting(conn, "smtp_port", str(get_smtp_port())))
-    except ValueError:
-        smtp_port = get_smtp_port()
-    smtp_user = get_setting(conn, "smtp_user", get_smtp_user())
+    smtp_server = settings.smtp_server
+    smtp_port = settings.smtp_port
+    smtp_user = settings.smtp_user
     smtp_password = get_smtp_password_from_env()
-    alert_recipient = get_setting(conn, "alert_recipient", get_alert_recipient())
+    alert_recipient = settings.alert_recipient
 
     if not smtp_user or not smtp_password:
         log("[alert] SMTP credentials (user/password) not configured, skipping email dispatch.")
@@ -127,21 +142,23 @@ def send_alert(
 
     # Check if SMTP circuit breaker is open
     if not smtp_breaker.allow_execution():
-        log_event("WARNING", "smtp", "smtp_breaker_active", "SMTP circuit breaker is OPEN. Skipping email alert dispatch.")
+        log_event(
+            "WARNING", "smtp", "smtp_breaker_active", "SMTP circuit breaker is OPEN. Skipping email alert dispatch."
+        )
         return NotificationResult(sent=False, provider="email", reason="SMTP circuit breaker is open")
 
     try:
         if keyword and author:
-            subject = f"\U0001f514 [{subject_prefix or 'FB Watcher'}] Match: \"{keyword}\" \u2014 by {author}"
+            subject = f'\U0001f514 [{subject_prefix or "FB Watcher"}] Match: "{keyword}" \u2014 by {author}'
         elif subject_prefix:
             subject = f"[FB Watcher] ALERT: {alert_type.upper()} in {subject_prefix}"
         else:
             subject = f"[FB Watcher] ALERT: {alert_type.upper()}"
 
         msg = MIMEMultipart("related")
-        msg['Subject'] = subject
-        msg['From'] = smtp_user
-        msg['To'] = alert_recipient
+        msg["Subject"] = subject
+        msg["From"] = smtp_user
+        msg["To"] = alert_recipient
 
         # Build the HTML body
         open_btn_html = ""
@@ -237,8 +254,8 @@ def send_alert(
         <body style="margin:0;padding:24px;background:#f0f2f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
           <div style="max-width:600px;margin:0 auto;background:#fff;border-radius:12px;padding:32px;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
             <div style="font-size:13px;color:#888;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.08em;">FB Watcher &#128064; Keyword Match</div>
-            <h1 style="margin:0 0 8px;font-size:22px;color:#1a1a1a;">{subject_prefix or 'Match Found'}</h1>
-            <p style="margin:0 0 16px;color:#555;font-size:14px;">{' &nbsp;&bull;&nbsp; '.join(meta_parts)}</p>
+            <h1 style="margin:0 0 8px;font-size:22px;color:#1a1a1a;">{subject_prefix or "Match Found"}</h1>
+            <p style="margin:0 0 16px;color:#555;font-size:14px;">{" &nbsp;&bull;&nbsp; ".join(meta_parts)}</p>
             <hr style="border:none;border-top:1px solid #eee;margin:0 0 20px;"/>
             {open_btn_html}
             {post_text_html}
@@ -268,12 +285,17 @@ def send_alert(
                 log(f"[alert] Failed to attach image #{i + 1}: {img_err}")
 
         # Send mail
-        log_event("INFO", "smtp", "smtp_send_start", f"Attempting to send SMTP alert via {smtp_server}:{smtp_port} to {alert_recipient}")
+        log_event(
+            "INFO",
+            "smtp",
+            "smtp_send_start",
+            f"Attempting to send SMTP alert via {smtp_server}:{smtp_port} to {alert_recipient}",
+        )
         with smtplib.SMTP(smtp_server, smtp_port) as server:
             server.starttls()
             server.login(smtp_user, smtp_password)
             server.sendmail(smtp_user, [alert_recipient], msg.as_string())
-        
+
         log_event("INFO", "smtp", "smtp_send_success", f"Email dispatched successfully to {alert_recipient}")
         smtp_breaker.record_success()
         health_state.reset_failure("consecutive_smtp_failures")
@@ -287,9 +309,7 @@ def send_alert(
         smtp_breaker.record_failure(str(e))
         health_state.increment_failure("consecutive_smtp_failures")
         health_state.update(
-            last_error_component="smtp",
-            last_error_message=str(e),
-            last_error_at=dt.datetime.now(dt.UTC).isoformat()
+            last_error_component="smtp", last_error_message=str(e), last_error_at=dt.datetime.now(dt.UTC).isoformat()
         )
         return NotificationResult(sent=False, provider="email", reason=str(e))
 

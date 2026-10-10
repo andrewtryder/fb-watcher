@@ -24,12 +24,14 @@ class ThreadSafeRuntimeState:
 
     def _publish(self) -> None:
         from scraper import worker_status
+
         with self._lock:
             snapshot = {"session_status": self._session_status, "last_run": self._last_run}
         worker_status.write_json(_RUNTIME_STATUS_FILENAME, snapshot)
 
     def get_session_status(self) -> str:
         from scraper import worker_status
+
         published = worker_status.read_json(_RUNTIME_STATUS_FILENAME)
         if "session_status" in published:
             return published["session_status"]
@@ -43,6 +45,7 @@ class ThreadSafeRuntimeState:
 
     def get_last_run(self) -> Optional[str]:
         from scraper import worker_status
+
         published = worker_status.read_json(_RUNTIME_STATUS_FILENAME)
         if "last_run" in published:
             return published["last_run"]
@@ -56,6 +59,7 @@ class ThreadSafeRuntimeState:
 
     def append_log(self, entry: str) -> None:
         from scraper import worker_status
+
         with self._lock:
             self._log_buffer.append(entry)
             if len(self._log_buffer) > _LOG_BUFFER_MAX:
@@ -64,6 +68,7 @@ class ThreadSafeRuntimeState:
 
     def get_log_buffer(self) -> list[str]:
         from scraper import worker_status
+
         published = worker_status.read_log_tail(_LOG_BUFFER_MAX)
         if published:
             return published
@@ -72,6 +77,7 @@ class ThreadSafeRuntimeState:
 
     def clear_log_buffer(self) -> None:
         from scraper import worker_status
+
         with self._lock:
             self._log_buffer.clear()
         worker_status.clear_log()

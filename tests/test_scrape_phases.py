@@ -1,6 +1,7 @@
 """Unit tests for the small, independently-testable functions that
 `run_match_funnel()` (scraper/scrape_phases.py) delegates to: candidate
 extraction, dedup checks, and text-match evaluation."""
+
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -41,8 +42,10 @@ def test_scroll_uses_scan_target_candidates():
     ctx.settings.scan_target_candidates = 25
     ctx.settings.max_new_posts_per_cycle = 5
 
-    with patch("scraper.scrape_phases.scr.scroll_feed", return_value={"final_candidate_count": 25}) as mock_scroll, \
-         patch("scraper.scrape_phases.scr.install_copy_link_hook"):
+    with (
+        patch("scraper.scrape_phases.scr.scroll_feed", return_value={"final_candidate_count": 25}) as mock_scroll,
+        patch("scraper.scrape_phases.scr.install_copy_link_hook"),
+    ):
         scroll_and_prepare_feed(MagicMock(), ctx)
 
     assert mock_scroll.call_args.kwargs["target_candidates"] == 25
@@ -61,11 +64,13 @@ def test_match_limit_does_not_limit_candidate_inspection():
     state = _make_state(db_keywords=["table"], rules_fingerprint="rules-a")
     containers = [MagicMock(name=f"container_{i}") for i in range(25)]
 
-    with patch("scraper.scrape_phases.scr.collect_post_containers", side_effect=[containers, containers]), \
-         patch("scraper.scrape_phases.extract_candidate") as mock_extract, \
-         patch("scraper.scrape_phases.scr.make_post_signature", side_effect=lambda *args: args[2]), \
-         patch("scraper.scrape_phases.scr.record_seen_post"), \
-         patch("scraper.scrape_phases._log_decision"):
+    with (
+        patch("scraper.scrape_phases.scr.collect_post_containers", side_effect=[containers, containers]),
+        patch("scraper.scrape_phases.extract_candidate") as mock_extract,
+        patch("scraper.scrape_phases.scr.make_post_signature", side_effect=lambda *args: args[2]),
+        patch("scraper.scrape_phases.scr.record_seen_post"),
+        patch("scraper.scrape_phases._log_decision"),
+    ):
         mock_extract.side_effect = [
             ScrapedCandidate(
                 author="Seller",
@@ -85,6 +90,7 @@ def test_match_limit_does_not_limit_candidate_inspection():
 
 
 # --- is_duplicate_fb_post_id -------------------------------------------------
+
 
 def test_is_duplicate_fb_post_id_false_when_new():
     state = _make_state()
@@ -108,6 +114,7 @@ def test_is_duplicate_fb_post_id_false_when_none():
 
 # --- check_duplicate_signature ----------------------------------------------
 
+
 def test_check_duplicate_signature_new_signature_returns_none():
     state = _make_state()
     metrics = {"skipped_seen": 0}
@@ -130,6 +137,7 @@ def test_check_duplicate_signature_seen_this_cycle_does_not_increment_skipped_se
 
 
 # --- evaluate_text_match ------------------------------------------------------
+
 
 def test_evaluate_text_match_no_keywords_matched():
     result = evaluate_text_match("just saying hello", ["treadmill"], [], [])
@@ -203,6 +211,7 @@ def test_evaluate_text_match_empty_body_skips_freecycle():
 
 # --- extract_candidate --------------------------------------------------------
 
+
 @patch("scraper.scrape_phases.scr.extract_post_from_container")
 @patch("scraper.scrape_phases.scr.expand_post_text", return_value=0)
 @patch("scraper.scrape_phases.scr.make_container_identity", return_value={})
@@ -228,7 +237,12 @@ def test_extract_candidate_happy_path_six_tuple(mock_identity, mock_expand, mock
 def test_extract_candidate_seven_tuple_includes_candidate_url(mock_identity, mock_expand, mock_extract):
     container = MagicMock(name="container")
     mock_extract.return_value = (
-        "Bob", "2 hours ago", "free couch", MagicMock(), [], "222",
+        "Bob",
+        "2 hours ago",
+        "free couch",
+        MagicMock(),
+        [],
+        "222",
         "https://m.facebook.com/groups/test/permalink/222",
     )
 
