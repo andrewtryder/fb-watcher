@@ -72,12 +72,17 @@ def redact_message(message: str) -> str:
         settings = get_settings()
         for secret_val in (
             settings.FB_PASSWORD,
+            os.getenv("FB_PASSWORD"),
             settings.FB_EMAIL,
             settings.SMTP_PASSWORD,
+            os.getenv("SMTP_PASSWORD"),
             settings.honeybadger_key,
             settings.PUSHOVER_APP_KEY,
+            os.getenv("PUSHOVER_APP_KEY"),
             settings.PUSHOVER_USER_KEY,
+            os.getenv("PUSHOVER_USER_KEY"),
             os.getenv("WEB_PASSWORD"),
+            os.getenv("FLY_API_TOKEN"),
         ):
             if secret_val and len(secret_val) > 3:
                 redacted = redacted.replace(secret_val, "[REDACTED]")

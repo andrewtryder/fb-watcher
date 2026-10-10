@@ -93,6 +93,37 @@ def error_reporting_enabled() -> bool:
 # Configuration
 # ---------------------------------------------------------------------------
 
+# Honeybadger SDK default sensitive-field filters preserved alongside application secrets
+DEFAULT_PARAMS_FILTERS: tuple[str, ...] = (
+    "password",
+    "password_confirmation",
+    "credit_card",
+    "CSRF_COOKIE",
+)
+
+APP_SENSITIVE_PARAMS: tuple[str, ...] = (
+    "fb_password",
+    "web_password",
+    "session_secret",
+    "smtp_password",
+    "pushover_app_key",
+    "pushover_user_key",
+    "google_vision_api_key",
+    "azure_vision_key",
+    "azure_vision_key_secondary",
+    "honeybadger_api_key",
+    "fly_api_token",
+    "api_key",
+    "secret",
+    "token",
+    "cookie",
+    "session_token",
+    "csrf_token",
+    "authorization",
+)
+
+SENSITIVE_PARAMS_FILTERS: list[str] = list(dict.fromkeys(DEFAULT_PARAMS_FILTERS + APP_SENSITIVE_PARAMS))
+
 _configured = False
 
 
@@ -122,22 +153,7 @@ def configure_error_reporting() -> bool:
 
         honeybadger.configure(
             api_key=api_key,
-            filter_keys=[
-                "password",
-                "fb_password",
-                "web_password",
-                "session_secret",
-                "smtp_password",
-                "pushover_app_key",
-                "pushover_user_key",
-                "google_vision_api_key",
-                "azure_vision_key",
-                "api_key",
-                "secret",
-                "token",
-                "cookie",
-                "session_token",
-            ],
+            params_filters=SENSITIVE_PARAMS_FILTERS,
         )
         _configured = True
         _logger.info("[error_reporting] Honeybadger configured with key %s***", api_key[:4])

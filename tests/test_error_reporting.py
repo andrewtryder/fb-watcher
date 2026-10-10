@@ -221,16 +221,22 @@ def test_sanitize_exception_redacts_credentials(monkeypatch):
 def test_get_alert_fingerprint_redacts_credentials(monkeypatch):
     """get_alert_fingerprint must scrub secrets from the generated fingerprint string."""
     monkeypatch.setenv("FB_PASSWORD", "SuperSecretFBPass")
+    monkeypatch.setenv("PUSHOVER_USER_KEY", "u_secret_user_key")
+    monkeypatch.setenv("PUSHOVER_APP_KEY", "a_secret_app_key")
     from scraper.error_reporting import get_alert_fingerprint
 
-    exc = ValueError("Failed logging in with password: SuperSecretFBPass")
+    exc = ValueError(
+        "Failed logging in with password: SuperSecretFBPass and pushover_user=u_secret_user_key pushover_app=a_secret_app_key"
+    )
     fp = get_alert_fingerprint(exc, {"component": "scraper"})
     assert "SuperSecretFBPass" not in fp
+    assert "u_secret_user_key" not in fp
+    assert "a_secret_app_key" not in fp
     assert "[REDACTED]" in fp
 
 
-def test_configure_error_reporting_sets_filter_keys(monkeypatch):
-    """configure_error_reporting must supply filter_keys to Honeybadger."""
+def test_configure_error_reporting_sets_params_filters(monkeypatch):
+    """configure_error_reporting must supply params_filters to Honeybadger."""
     monkeypatch.setenv("HONEYBADGER_API_KEY", "test-hb-key")
     _mod = _reload_error_reporting()
 
@@ -243,6 +249,67 @@ def test_configure_error_reporting_sets_filter_keys(monkeypatch):
             _mod.configure_error_reporting()
             mock_hb.configure.assert_called_once()
             _, kwargs = mock_hb.configure.call_args
-            assert "filter_keys" in kwargs
-            assert "password" in kwargs["filter_keys"]
-            assert "token" in kwargs["filter_keys"]
+            assert "params_filters" in kwargs
+            assert kwargs["params_filters"] == _mod.SENSITIVE_PARAMS_FILTERS
+            # Preserves SDK defaults
+            for default_filter in ["password", "password_confirmation", "credit_card", "CSRF_COOKIE"]:
+                assert default_filter in kwargs["params_filters"]
+            # Covers application secrets
+            for app_secret in [
+                "fb_password",
+                "web_password",
+                "session_secret",
+                "smtp_password",
+                "pushover_app_key",
+                "pushover_user_key",
+                "google_vision_api_key",
+                "azure_vision_key",
+                "azure_vision_key_secondary",
+                "honeybadger_api_key",
+                "fly_api_token",
+                "api_key",
+                "secret",
+                "token",
+                "cookie",
+                "session_token",
+                "csrf_token",
+                "authorization",
+            ]:
+                assert app_secret in kwargs["params_filters"]
+
+
+def test_installed_honeybadger_configuration_accepts_params_filters(caplog):
+    """Prove the installed Honeybadger Configuration class accepts params_filters without warnings."""
+    import logging
+    from honeybadger.config import Configuration
+    from scraper.error_reporting import SENSITIVE_PARAMS_FILTERS
+
+    with caplog.at_level(logging.WARNING, logger="honeybadger.config"):
+        config = Configuration(api_key="test-api-key", params_filters=SENSITIVE_PARAMS_FILTERS)
+
+    assert config.api_key == "test-api-key"
+    assert config.params_filters == SENSITIVE_PARAMS_FILTERS
+    # Must preserve SDK defaults
+    for default_field in ["password", "password_confirmation", "credit_card", "CSRF_COOKIE"]:
+        assert default_field in config.params_filters
+    # No unknown-option warnings emitted from honeybadger.config
+    warning_records = [r for r in caplog.records if r.name == "honeybadger.config"]
+    assert len(warning_records) == 0
+
+
+def test_sanitize_exception_redacts_multiple_secrets(monkeypatch):
+    """sanitize_exception must scrub sensitive passwords, tokens, and pushover keys."""
+    monkeypatch.setenv("FB_PASSWORD", "SuperSecretFBPass")
+    monkeypatch.setenv("PUSHOVER_USER_KEY", "u_secret_user_key")
+    monkeypatch.setenv("PUSHOVER_APP_KEY", "a_secret_app_key")
+    from scraper.error_reporting import sanitize_exception
+
+    exc = ValueError(
+        "Error with fb_password=SuperSecretFBPass pushover_user=u_secret_user_key pushover_app=a_secret_app_key"
+    )
+    sanitized = sanitize_exception(exc)
+    msg = str(sanitized)
+    assert "SuperSecretFBPass" not in msg
+    assert "u_secret_user_key" not in msg
+    assert "a_secret_app_key" not in msg
+    assert "[REDACTED]" in msg
