@@ -129,7 +129,7 @@ def api_health(db=Depends(get_db)):
     }
 
     # Evaluate overall status
-    if not db_reachable or worker_status == "crashed":
+    if not db_reachable or worker_status in ("crashed", "stopped", "failed"):
         overall_status = "unhealthy"
     elif is_stale or state_snapshot.get("consecutive_cycle_failures", 0) > 0 or worker_status in ("stale", "error"):
         overall_status = "degraded"

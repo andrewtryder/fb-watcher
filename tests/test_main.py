@@ -492,6 +492,8 @@ def test_status_vision_usage(client, auth_cookie):
         "azure_vision_usage_count",
         "google_vision_usage_month",
         "google_vision_usage_count",
+        "azure_vision_monthly_limit",
+        "google_vision_monthly_limit",
     ):
         cur.execute("DELETE FROM settings WHERE key = ?", (key,))
     cur.execute(

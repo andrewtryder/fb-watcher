@@ -2,6 +2,7 @@
 import datetime as dt
 import os
 import signal
+import sqlite3
 import time
 from unittest.mock import MagicMock, patch
 
@@ -435,3 +436,49 @@ def test_api_health_components_and_trends(monkeypatch):
     assert health["trends"]["cycles_failed_total"] == 1
     assert health["trends"]["peak_open_fds"] == 42
     assert health["trends"]["process_restarts_total"] == 3
+
+
+def test_prune_orphaned_screenshots_no_conn_prevents_deletion(tmp_path, monkeypatch):
+    """If conn is None, prune_orphaned_screenshots must abort and delete zero files."""
+    monkeypatch.setattr("scraper.blob_store.get_screenshots_dir", lambda: str(tmp_path))
+
+    old_screenshot = tmp_path / "saved_post.png"
+    old_screenshot.write_text("png_content")
+    os.utime(str(old_screenshot), (time.time() - 2000, time.time() - 2000))
+
+    deleted = prune_orphaned_screenshots(None, max_age_seconds=1000)
+    assert deleted == 0
+    assert old_screenshot.exists()
+
+
+def test_prune_orphaned_screenshots_db_error_prevents_deletion(tmp_path, monkeypatch):
+    """If the reference query fails or times out, prune_orphaned_screenshots must abort and delete zero files."""
+    monkeypatch.setattr("scraper.blob_store.get_screenshots_dir", lambda: str(tmp_path))
+
+    old_screenshot = tmp_path / "saved_post.png"
+    old_screenshot.write_text("png_content")
+    os.utime(str(old_screenshot), (time.time() - 2000, time.time() - 2000))
+
+    mock_conn = MagicMock()
+    mock_conn.cursor.side_effect = sqlite3.OperationalError("database is locked")
+
+    deleted = prune_orphaned_screenshots(mock_conn, max_age_seconds=1000)
+    assert deleted == 0
+    assert old_screenshot.exists()
+
+
+def test_api_health_stopped_worker_produces_unhealthy_status():
+    """An unexpectedly stopped worker must produce an overall unhealthy status."""
+    mock_db = MagicMock()
+    mock_db.execute.return_value = None
+
+    from scraper.state import health_state
+
+    health_state.update(
+        scraper_loop_alive=False,
+        worker_status="stopped",
+    )
+
+    health = api_health(mock_db)
+    assert health["overall_status"] == "unhealthy"
+    assert health["components"]["worker"]["status"] == "unhealthy"

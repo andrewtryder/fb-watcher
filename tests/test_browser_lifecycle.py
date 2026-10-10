@@ -437,3 +437,40 @@ def test_report_resource_exhaustion_rate_limiting():
                 second = report_resource_exhaustion(err)
                 assert second is False
                 assert mock_notify.call_count == 1  # No duplicate call
+
+
+# ---------------------------------------------------------------------------
+# 11. ensure_driver(None) Reuses Active Driver & Sets Bounded Timeouts
+# ---------------------------------------------------------------------------
+
+
+def test_ensure_driver_none_reuses_active_driver():
+    """Calling ensure_driver(None) must reuse a responsive global _active_driver without recreating."""
+    mock_driver = MagicMock()
+    mock_driver.session_id = "reused-session-123"
+    browser_mod._active_driver = mock_driver
+
+    with patch("scraper.browser.is_browser_responsive", return_value=True):
+        with patch("scraper.browser.uc.Chrome") as mock_chrome:
+            driver = ensure_driver(None)
+            assert driver is mock_driver
+            mock_chrome.assert_not_called()
+
+
+@patch("scraper.browser.get_chrome_profile_path", return_value="/tmp/test-profile")
+@patch("scraper.browser.get_headless", return_value=True)
+@patch("scraper.browser.get_chrome_major_version", return_value=120)
+@patch("scraper.browser.cleanup_chrome_profile_locks")
+@patch("scraper.browser.inject_cookies_from_file")
+def test_ensure_driver_establishes_bounded_timeouts(_inject, _cleanup, _ver, _hl, _profile):
+    """Creating a new Chrome driver sets explicit bounded page-load and script timeouts."""
+    mock_driver = MagicMock()
+    mock_driver.session_id = "bounded-timeout-session"
+    mock_driver.execute_script.return_value = "Mozilla/5.0"
+
+    with patch("scraper.browser.uc.Chrome", return_value=mock_driver):
+        driver = ensure_driver(None)
+        assert driver is mock_driver
+        mock_driver.set_page_load_timeout.assert_called_with(60.0)
+        mock_driver.set_script_timeout.assert_called_with(30.0)
+        mock_driver.implicitly_wait.assert_called_with(5.0)

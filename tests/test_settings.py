@@ -168,3 +168,18 @@ def test_send_alert_reads_password_from_env_only(temp_db):
 
         # Verify it logged in with "env_password" (from env) and NOT "db_password" (from DB)
         mock_smtp.login.assert_called_once_with("test@example.com", "env_password")
+
+
+def test_get_vision_usage_stats_reports_effective_runtime_quotas(temp_db):
+    """get_vision_usage_stats must report effective runtime limits configured in SQLite settings."""
+    conn, _ = temp_db
+    from scraper.db_vision import get_vision_usage_stats
+
+    cur = conn.cursor()
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('azure_vision_monthly_limit', '7500')")
+    cur.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('google_vision_monthly_limit', '2500')")
+    conn.commit()
+
+    stats = get_vision_usage_stats(conn)
+    assert stats["azure"]["limit"] == 7500
+    assert stats["google"]["limit"] == 2500

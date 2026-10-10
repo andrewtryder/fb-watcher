@@ -33,8 +33,6 @@ def seed_default_settings(conn: sqlite3.Connection) -> None:
         "azure_vision_monthly_limit": os.getenv("AZURE_VISION_MONTHLY_LIMIT", "5000"),
         "google_vision_monthly_limit": os.getenv("GOOGLE_VISION_MONTHLY_LIMIT", "1000"),
         "notification_provider": os.getenv("NOTIFICATION_PROVIDER", "none"),
-        "pushover_user_key": os.getenv("PUSHOVER_USER_KEY", ""),
-        "pushover_app_key": os.getenv("PUSHOVER_APP_KEY", ""),
     }
     for key, val in defaults.items():
         if val is not None:

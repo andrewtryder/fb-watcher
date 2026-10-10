@@ -308,3 +308,199 @@ def test_concurrent_read_write_access(tmp_path):
     cur.execute("SELECT COUNT(*) FROM seen_posts WHERE group_url = 'https://fb.com/g1'")
     assert cur.fetchone()[0] == 16
     verify_conn.close()
+
+
+# -----------------------------------------------------------------------------
+# 7. Post Persistence Failure Injection & Screenshot Cleanup
+# -----------------------------------------------------------------------------
+
+
+def test_save_posts_unexpected_error_rolls_back_and_cleans_screenshots(test_db, tmp_path, monkeypatch):
+    """Unexpected SQLite errors roll back transaction, clean up new screenshot files, and don't update health state."""
+    from scraper.state import health_state
+
+    screenshots_dir = tmp_path / "screenshots"
+    screenshots_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("scraper.blob_store.get_screenshots_dir", lambda: str(screenshots_dir))
+
+    # Reset health_state
+    health_state.update(last_match_saved_at=None, last_successful_scrape_at=None)
+
+    valid_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    post = ScrapedMatch(
+        signature="post_fail_1|author|sofa",
+        fb_post_id="post_fail_1",
+        url="https://facebook.com/groups/1/posts/1",
+        fb_post_time="10m ago",
+        author="Author",
+        body="free sofa",
+        image_urls=[],
+        group_url="https://facebook.com/groups/1",
+        matched_keyword="free",
+        screenshot_b64=valid_b64,
+    )
+
+    # Inject failure on INSERT INTO posts via SQLite trigger
+    test_db.execute(
+        """
+        CREATE TRIGGER test_fail_posts_insert
+        BEFORE INSERT ON posts
+        BEGIN
+            SELECT RAISE(FAIL, 'disk image is malformed');
+        END;
+        """
+    )
+    test_db.commit()
+
+    try:
+        with pytest.raises(sqlite3.Error, match="disk image is malformed"):
+            save_posts(test_db, [post], ["free"], "Group 1")
+    finally:
+        test_db.execute("DROP TRIGGER IF EXISTS test_fail_posts_insert")
+        test_db.commit()
+
+    # Assert no posts inserted
+    cur = test_db.cursor()
+    cur.execute("SELECT COUNT(*) FROM posts")
+    assert cur.fetchone()[0] == 0
+
+    # Assert screenshot was cleaned up from disk
+    remaining_screenshots = list(screenshots_dir.glob("*.png"))
+    assert len(remaining_screenshots) == 0
+
+    # Assert health state was NOT marked as saved
+    snapshot = health_state.get_snapshot()
+    assert snapshot.get("last_match_saved_at") is None
+
+
+def test_save_posts_duplicate_cleans_up_screenshot(test_db, tmp_path, monkeypatch):
+    """When a post is skipped due to unique constraint, its screenshot file is removed."""
+    screenshots_dir = tmp_path / "screenshots"
+    screenshots_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("scraper.blob_store.get_screenshots_dir", lambda: str(screenshots_dir))
+
+    valid_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    post1 = ScrapedMatch(
+        signature="post_dup_1|author|bike",
+        fb_post_id="post_dup_1",
+        url="https://facebook.com/groups/1/posts/1",
+        fb_post_time="10m ago",
+        author="Author",
+        body="free bike unique body",
+        image_urls=[],
+        group_url="https://facebook.com/groups/1",
+        matched_keyword="free",
+        screenshot_b64=valid_b64,
+    )
+    post2 = ScrapedMatch(
+        signature="post_dup_2|author|bike",
+        fb_post_id="post_dup_2",
+        url="https://facebook.com/groups/1/posts/2",
+        fb_post_time="10m ago",
+        author="Author",
+        body="free bike unique body",
+        image_urls=[],
+        group_url="https://facebook.com/groups/1",
+        matched_keyword="free",
+        screenshot_b64=valid_b64,
+    )
+
+    # Add unique constraint on body so post2 raises duplicate IntegrityError during INSERT
+    test_db.execute("CREATE UNIQUE INDEX idx_test_unique_body ON posts(body)")
+    test_db.commit()
+
+    try:
+        saved = save_posts(test_db, [post1, post2], ["free"], "Group 1")
+        assert saved == 1
+        # Only post1's screenshot should remain, post2's screenshot was cleaned up
+        assert len(list(screenshots_dir.glob("*.png"))) == 1
+    finally:
+        test_db.execute("DROP INDEX IF EXISTS idx_test_unique_body")
+        test_db.commit()
+
+
+# -----------------------------------------------------------------------------
+# 8. Concurrent Legacy Database Keywords Migration
+# -----------------------------------------------------------------------------
+
+
+def test_concurrent_legacy_keywords_table_upgrade(tmp_path):
+    """Multiple processes initializing an unversioned legacy keywords table upgrade concurrently without errors."""
+    import threading
+
+    db_file = tmp_path / "legacy_keywords.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute(
+        """
+        CREATE TABLE keywords (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id INTEGER,
+            word TEXT,
+            created_at TEXT
+        )
+        """
+    )
+    conn.execute("INSERT INTO keywords (group_id, word, created_at) VALUES (1, 'sofa', '2026-01-01')")
+    conn.execute("INSERT INTO keywords (group_id, word, created_at) VALUES (2, 'sofa', '2026-01-02')")
+    conn.execute("INSERT INTO keywords (group_id, word, created_at) VALUES (1, 'chair', '2026-01-01')")
+    conn.commit()
+    conn.close()
+
+    barrier = threading.Barrier(6)
+    errors = []
+
+    def run_init():
+        barrier.wait()
+        try:
+            c = init_db(str(db_file))
+            c.close()
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=run_init) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, f"Concurrent init_db failed: {errors}"
+
+    # Verify schema and data
+    verify_conn = sqlite3.connect(str(db_file))
+    cur = verify_conn.cursor()
+    cur.execute("PRAGMA table_info(keywords)")
+    columns = [row[1] for row in cur.fetchall()]
+    assert "group_id" not in columns
+    assert "word" in columns
+
+    cur.execute("SELECT word FROM keywords ORDER BY word")
+    words = [row[0] for row in cur.fetchall()]
+    assert words == ["chair", "sofa"]
+    verify_conn.close()
+
+
+def test_legacy_keywords_upgrade_interruption_recovery(tmp_path):
+    """Interrupted migration where keywords_new exists is cleanly recovered."""
+    db_file = tmp_path / "interrupted_keywords.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute(
+        """
+        CREATE TABLE keywords_new (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            word TEXT UNIQUE NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute("INSERT INTO keywords_new (word, created_at) VALUES ('table', '2026-01-01')")
+    conn.commit()
+    conn.close()
+
+    conn = init_db(str(db_file))
+    cur = conn.cursor()
+    cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='keywords'")
+    assert cur.fetchone() is not None
+    cur.execute("SELECT word FROM keywords")
+    assert cur.fetchone()[0] == "table"
+    conn.close()

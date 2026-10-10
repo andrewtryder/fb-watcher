@@ -120,7 +120,25 @@ def configure_error_reporting() -> bool:
     try:
         from honeybadger import honeybadger  # type: ignore[import]
 
-        honeybadger.configure(api_key=api_key)
+        honeybadger.configure(
+            api_key=api_key,
+            filter_keys=[
+                "password",
+                "fb_password",
+                "web_password",
+                "session_secret",
+                "smtp_password",
+                "pushover_app_key",
+                "pushover_user_key",
+                "google_vision_api_key",
+                "azure_vision_key",
+                "api_key",
+                "secret",
+                "token",
+                "cookie",
+                "session_token",
+            ],
+        )
         _configured = True
         _logger.info("[error_reporting] Honeybadger configured with key %s***", api_key[:4])
         return True
@@ -129,14 +147,33 @@ def configure_error_reporting() -> bool:
         return False
 
 
+def sanitize_exception(exc: BaseException) -> BaseException:
+    """Return an exception with any sensitive tokens in its string arguments redacted."""
+    from scraper.logging import redact_message
+
+    if not exc.args:
+        return exc
+    sanitized_args = tuple(redact_message(str(arg)) if isinstance(arg, str) else arg for arg in exc.args)
+    if sanitized_args == exc.args:
+        return exc
+    try:
+        new_exc = type(exc)(*sanitized_args)
+        new_exc.__traceback__ = exc.__traceback__
+        return new_exc
+    except Exception:
+        return exc
+
+
 def get_alert_fingerprint(exc: BaseException, context: dict | None) -> str:
     """Generate a stable fingerprint for an exception and its operational context."""
+    from scraper.logging import redact_message
+
     component = context.get("component", "") if context else ""
     phase = context.get("phase", "") if context else ""
     db_op = context.get("db_op", "") if context else ""
     group = context.get("group", "") if context else ""
     exc_type = type(exc).__qualname__
-    exc_msg = str(exc)[:200]
+    exc_msg = redact_message(str(exc)[:200])
     return f"{exc_type}:{exc_msg}:{component}:{phase}:{db_op}:{group}"
 
 
@@ -189,12 +226,13 @@ def notify_exception(
         _logger.debug("[error_reporting] Skipping Honeybadger notification (disabled). exc=%s", exc)
         return False
 
-    # Redact sensitive credentials/tokens from context before reporting
-    from scraper.logging import redact_dict
+    # Redact sensitive credentials/tokens from context and exception before reporting
+    from scraper.logging import redact_dict, redact_message
 
     sanitized_context = redact_dict(context) if context else {}
+    sanitized_exc = sanitize_exception(exc)
 
-    fingerprint = get_alert_fingerprint(exc, sanitized_context)
+    fingerprint = get_alert_fingerprint(sanitized_exc, sanitized_context)
     if not force:
         throttled, suppressed = should_throttle_alert(fingerprint, throttle_window_seconds)
         if throttled:
@@ -215,12 +253,12 @@ def notify_exception(
         kwargs: dict = {}
         if sanitized_context:
             kwargs["context"] = sanitized_context
-        honeybadger.notify(exc, **kwargs)
+        honeybadger.notify(sanitized_exc, **kwargs)
         return True
     except Exception as notify_exc:
         _logger.warning(
             "[error_reporting] Honeybadger.notify() failed: %s (original exc: %s)",
-            notify_exc,
-            exc,
+            redact_message(str(notify_exc)),
+            redact_message(str(exc)),
         )
         return False

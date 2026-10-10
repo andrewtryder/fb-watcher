@@ -28,7 +28,7 @@ def save_posts(
         log("[db] No posts to save")
         return 0
 
-    from scraper.blob_store import save_post_screenshot
+    from scraper.blob_store import delete_post_screenshot_file, save_post_screenshot
     from scraper.facebook_parser import (
         canonicalize_url,
         expand_signature_aliases,
@@ -90,139 +90,159 @@ def save_posts(
     matched_seen_records: list[tuple[str, str, str | None]] = []
     now_iso = dt.datetime.now(dt.UTC).isoformat()
     last_match_recorded = False
+    new_screenshot_paths: list[str] = []
 
-    with transaction(conn, immediate=True):
-        for match in posts:
-            signature = match.signature
-            fb_post_id = match.fb_post_id
-            url = match.url
-            fb_post_time = match.fb_post_time
-            author = match.author
-            body = match.body
-            image_urls = match.image_urls
-            group_url = match.group_url
-            screenshot_b64 = match.screenshot_b64
-            matched_keyword = match.matched_keyword
-            match_rationale = match.match_rationale
-            link_status = match.link_status
-            link_source = match.link_source
-            link_error = match.link_error
+    try:
+        with transaction(conn, immediate=True):
+            for match in posts:
+                signature = match.signature
+                fb_post_id = match.fb_post_id
+                url = match.url
+                fb_post_time = match.fb_post_time
+                author = match.author
+                body = match.body
+                image_urls = match.image_urls
+                group_url = match.group_url
+                screenshot_b64 = match.screenshot_b64
+                matched_keyword = match.matched_keyword
+                match_rationale = match.match_rationale
+                link_status = match.link_status
+                link_source = match.link_source
+                link_error = match.link_error
 
-            canon_url = canonicalize_url(url) if url else url
-            sig_for_log = signature or ""
-            snippet = (body or "")[:80].replace("\n", " ")
+                canon_url = canonicalize_url(url) if url else url
+                sig_for_log = signature or ""
+                snippet = (body or "")[:80].replace("\n", " ")
 
-            log(
-                "[db] Considering post: "
-                f"author='{author}', time='{fb_post_time}', "
-                f"sig='{sig_for_log}', url='{canon_url}', group_url='{group_url}', body_snippet='{snippet}'"
-            )
-
-            sig_aliases = expand_signature_aliases(signature) if signature else set()
-            if sig_aliases & seen_signatures_this_batch:
-                log("[db]   SKIP: signature already seen in this batch")
-                continue
-            seen_signatures_this_batch.update(sig_aliases)
-
-            if sig_aliases & existing_signatures:
-                log("[db]   SKIP: signature already in DB")
-                continue
-
-            if fb_post_id and fb_post_id in existing_ids:
-                log("[db]   SKIP: fb_post_id already in DB")
-                continue
-
-            url_group_key = (canon_url, group_url or "")
-            if canon_url and url_group_key in existing_url_group_pairs:
-                log("[db]   SKIP: (url, group_url) pair already in DB")
-                continue
-
-            if not matched_keyword:
-                matched_keyword = find_matching_keyword(body, db_keywords)
-
-            image_urls = filter_display_media_urls(image_urls or [], author=author)
-            image_json = json.dumps(image_urls)
-            screenshot_path = save_post_screenshot(screenshot_b64)
-
-            try:
-                cur.execute(
-                    """
-                    INSERT INTO posts (
-                        created_at,
-                        author,
-                        body,
-                        url,
-                        image_urls,
-                        fb_post_id,
-                        fb_post_time,
-                        signature,
-                        group_url,
-                        matched_keyword,
-                        alert_sent,
-                        screenshot_path,
-                        link_status,
-                        link_source,
-                        link_error,
-                        link_valid
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        created_at,
-                        author,
-                        body,
-                        canon_url,
-                        image_json,
-                        fb_post_id,
-                        fb_post_time,
-                        signature,
-                        group_url,
-                        matched_keyword,
-                        0,
-                        screenshot_path,
-                        link_status,
-                        link_source,
-                        link_error,
-                        1 if canon_url else None,
-                    ),
+                log(
+                    "[db] Considering post: "
+                    f"author='{author}', time='{fb_post_time}', "
+                    f"sig='{sig_for_log}', url='{canon_url}', group_url='{group_url}', body_snippet='{snippet}'"
                 )
-                inserted += 1
 
-                if signature:
-                    existing_signatures.update(sig_aliases)
-                if canon_url:
-                    existing_url_group_pairs.add(url_group_key)
-                if fb_post_id:
-                    existing_ids.add(fb_post_id)
+                sig_aliases = expand_signature_aliases(signature) if signature else set()
+                if sig_aliases & seen_signatures_this_batch:
+                    log("[db]   SKIP: signature already seen in this batch")
+                    continue
+                seen_signatures_this_batch.update(sig_aliases)
 
-                if matched_keyword:
-                    if not match_rationale:
-                        match_rationale = f'Keyword match in post text: "{matched_keyword}"'
+                if sig_aliases & existing_signatures:
+                    log("[db]   SKIP: signature already in DB")
+                    continue
 
-                    last_match_recorded = True
-                    health_state.update(
-                        last_match_saved_at=now_iso,
-                        last_successful_scrape_at=now_iso,
+                if fb_post_id and fb_post_id in existing_ids:
+                    log("[db]   SKIP: fb_post_id already in DB")
+                    continue
+
+                url_group_key = (canon_url, group_url or "")
+                if canon_url and url_group_key in existing_url_group_pairs:
+                    log("[db]   SKIP: (url, group_url) pair already in DB")
+                    continue
+
+                if not matched_keyword:
+                    matched_keyword = find_matching_keyword(body, db_keywords)
+
+                image_urls = filter_display_media_urls(image_urls or [], author=author)
+                image_json = json.dumps(image_urls)
+                screenshot_path = save_post_screenshot(screenshot_b64)
+                if screenshot_path:
+                    new_screenshot_paths.append(screenshot_path)
+
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO posts (
+                            created_at,
+                            author,
+                            body,
+                            url,
+                            image_urls,
+                            fb_post_id,
+                            fb_post_time,
+                            signature,
+                            group_url,
+                            matched_keyword,
+                            alert_sent,
+                            screenshot_path,
+                            link_status,
+                            link_source,
+                            link_error,
+                            link_valid
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            created_at,
+                            author,
+                            body,
+                            canon_url,
+                            image_json,
+                            fb_post_id,
+                            fb_post_time,
+                            signature,
+                            group_url,
+                            matched_keyword,
+                            0,
+                            screenshot_path,
+                            link_status,
+                            link_source,
+                            link_error,
+                            1 if canon_url else None,
+                        ),
                     )
-                    if signature and group_url:
-                        matched_seen_records.append((signature, group_url, fb_post_id))
+                    inserted += 1
 
-                log("[db]   INSERTED")
-            except sqlite3.IntegrityError:
-                log("[db]   SKIP: UNIQUE(url, group_url) constraint")
-                continue
-            except sqlite3.Error as e:
-                log(f"[db]   SQLite error inserting row: {e}")
+                    if signature:
+                        existing_signatures.update(sig_aliases)
+                    if canon_url:
+                        existing_url_group_pairs.add(url_group_key)
+                    if fb_post_id:
+                        existing_ids.add(fb_post_id)
 
-        # Batch increment metrics and update timestamps within the single transaction
-        if inserted > 0:
-            increment_parsed_posts_total(conn, count=inserted, commit=False)
+                    if matched_keyword:
+                        if not match_rationale:
+                            match_rationale = f'Keyword match in post text: "{matched_keyword}"'
 
-        if last_match_recorded:
-            set_setting(conn, "last_match_saved_at", now_iso, commit=False)
-            set_setting(conn, "last_successful_scrape_at", now_iso, commit=False)
+                        last_match_recorded = True
+                        if signature and group_url:
+                            matched_seen_records.append((signature, group_url, fb_post_id))
 
-        for signature, group_url, fb_post_id in matched_seen_records:
-            record_seen_post(conn, signature, group_url, fb_post_id, commit=False)
+                    log("[db]   INSERTED")
+                except sqlite3.IntegrityError as integrity_err:
+                    err_msg = str(integrity_err).lower()
+                    if "unique" in err_msg or "primary key" in err_msg:
+                        log(f"[db]   SKIP: duplicate post constraint ({integrity_err})")
+                        if screenshot_path:
+                            delete_post_screenshot_file(screenshot_path)
+                            if screenshot_path in new_screenshot_paths:
+                                new_screenshot_paths.remove(screenshot_path)
+                        continue
+                    log(f"[db]   IntegrityError inserting post: {integrity_err}")
+                    raise
+
+            # Batch increment metrics and update timestamps within the single transaction
+            if inserted > 0:
+                increment_parsed_posts_total(conn, count=inserted, commit=False)
+
+            if last_match_recorded:
+                set_setting(conn, "last_match_saved_at", now_iso, commit=False)
+                set_setting(conn, "last_successful_scrape_at", now_iso, commit=False)
+
+            for signature, group_url, fb_post_id in matched_seen_records:
+                record_seen_post(conn, signature, group_url, fb_post_id, commit=False)
+
+    except Exception as e:
+        # Transaction was rolled back by transaction(). Clean up any orphaned screenshot files.
+        for path in new_screenshot_paths:
+            delete_post_screenshot_file(path)
+        log(f"[db] Transaction rolled back due to error in save_posts: {e}")
+        raise
+
+    # Transaction committed successfully: now safe to report health state and dispatch alerts
+    if last_match_recorded:
+        health_state.update(
+            last_match_saved_at=now_iso,
+            last_successful_scrape_at=now_iso,
+        )
 
     log(f"[db] Commit done, {inserted} rows inserted this cycle")
 

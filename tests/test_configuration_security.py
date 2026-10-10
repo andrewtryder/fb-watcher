@@ -403,3 +403,141 @@ def test_centralized_env_parsers():
     with patch.dict(os.environ, {"LEGACY_ALIAS": "100"}, clear=True):
         assert parse_env_int("NEW_KEY", 20, aliases=["LEGACY_ALIAS"]) == 100
         assert parse_env_str("NEW_STR", "fallback", aliases=["LEGACY_ALIAS"]) == "100"
+
+
+def test_startup_seeding_never_copies_pushover_env_to_sqlite(temp_db):
+    """Startup seed_default_settings must never copy Pushover keys from env into SQLite."""
+    from scraper.db_settings import seed_default_settings
+
+    conn, _ = temp_db
+    with patch.dict(os.environ, {"PUSHOVER_USER_KEY": "u_env_secret", "PUSHOVER_APP_KEY": "a_env_secret"}):
+        seed_default_settings(conn)
+
+    cur = conn.cursor()
+    cur.execute("SELECT key FROM settings WHERE key IN ('pushover_user_key', 'pushover_app_key')")
+    assert cur.fetchall() == []
+
+
+def test_saving_settings_never_persists_env_credentials_to_sqlite(temp_db):
+    """Saving unrelated settings must never copy resolved environment credentials into SQLite."""
+    conn, db_path = temp_db
+    from scraper.config import override_settings
+
+    cookies = {"session_token": SESSION_TOKEN}
+    with (
+        override_settings(DB_PATH=db_path),
+        patch.dict(
+            os.environ,
+            {
+                "PUSHOVER_USER_KEY": "u_env_secret",
+                "PUSHOVER_APP_KEY": "a_env_secret",
+            },
+        ),
+    ):
+        client = TestClient(app)
+
+        # Submit settings change without touching pushover
+        res = client.post(
+            "/api/settings",
+            data={
+                "min_interval_seconds": "300",
+                "max_interval_seconds": "600",
+                "pushover_user_key": "",
+                "pushover_app_key": "",
+                "notification_provider": "none",
+            },
+            cookies=cookies,
+        )
+        assert res.status_code == 200
+
+        cur = conn.cursor()
+        cur.execute("SELECT value FROM settings WHERE key = 'pushover_user_key'")
+        assert cur.fetchone() is None
+        cur.execute("SELECT value FROM settings WHERE key = 'pushover_app_key'")
+        assert cur.fetchone() is None
+
+
+def test_provider_switching_and_masked_values_preserve_db_credentials(temp_db):
+    """Switching notification provider or submitting masked/blank values preserves existing DB credentials."""
+    conn, db_path = temp_db
+    from scraper.config import override_settings
+
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('pushover_user_key', 'u_orig_saved')")
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('pushover_app_key', 'a_orig_saved')")
+    conn.commit()
+
+    cookies = {"session_token": SESSION_TOKEN}
+    with override_settings(DB_PATH=db_path):
+        client = TestClient(app)
+
+        # 1. Switch provider to email with blank pushover keys
+        res = client.post(
+            "/api/settings",
+            data={
+                "notification_provider": "email",
+                "smtp_user": "user@example.com",
+                "alert_recipient": "alert@example.com",
+                "pushover_user_key": "",
+                "pushover_app_key": "",
+            },
+            cookies=cookies,
+        )
+        assert res.status_code == 200
+
+        # DB credentials must be preserved
+        cur = conn.cursor()
+        cur.execute("SELECT value FROM settings WHERE key = 'pushover_user_key'")
+        assert cur.fetchone()[0] == "u_orig_saved"
+
+        # 2. Save settings with masked values
+        res = client.post(
+            "/api/settings",
+            data={
+                "notification_provider": "email",
+                "smtp_user": "user@example.com",
+                "alert_recipient": "alert@example.com",
+                "pushover_user_key": "••••••••",
+                "pushover_app_key": "••••••••",
+            },
+            cookies=cookies,
+        )
+        assert res.status_code == 200
+        cur.execute("SELECT value FROM settings WHERE key = 'pushover_user_key'")
+        assert cur.fetchone()[0] == "u_orig_saved"
+
+
+def test_clearing_credentials_prevents_reappearance_on_restart(temp_db):
+    """Clearing Pushover credentials removes them and restart does not restore them from env."""
+    conn, db_path = temp_db
+    from scraper.config import override_settings
+    from scraper.db_settings import seed_default_settings
+
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('pushover_user_key', 'u_to_delete')")
+    conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('pushover_app_key', 'a_to_delete')")
+    conn.commit()
+
+    cookies = {"session_token": SESSION_TOKEN}
+    with (
+        override_settings(DB_PATH=db_path),
+        patch.dict(
+            os.environ,
+            {
+                "PUSHOVER_USER_KEY": "u_env_key",
+                "PUSHOVER_APP_KEY": "a_env_key",
+            },
+        ),
+    ):
+        client = TestClient(app)
+
+        # Call explicit clear endpoint
+        res = client.post("/api/settings/clear-pushover-credentials", cookies=cookies)
+        assert res.status_code == 200
+
+        cur = conn.cursor()
+        cur.execute("SELECT key FROM settings WHERE key IN ('pushover_user_key', 'pushover_app_key')")
+        assert cur.fetchall() == []
+
+        # Simulate application restart calling seed_default_settings
+        seed_default_settings(conn)
+        cur.execute("SELECT key FROM settings WHERE key IN ('pushover_user_key', 'pushover_app_key')")
+        assert cur.fetchall() == []

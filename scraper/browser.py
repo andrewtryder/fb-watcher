@@ -502,9 +502,15 @@ def ensure_driver(current_driver=None, max_attempts: int = 5, delay_seconds: flo
             current_driver = None
             _active_driver = None
     elif _active_driver is not None:
-        if not is_browser_responsive(_active_driver):
+        if is_browser_responsive(_active_driver):
+            log(
+                f"[driver] Reusing responsive active Chrome instance (session id={getattr(_active_driver, 'session_id', 'unknown')})"
+            )
+            return _active_driver
+        else:
+            log("[driver] Active driver is unresponsive; closing before recreating")
             safe_quit_driver(_active_driver)
-        _active_driver = None
+            _active_driver = None
 
     ensure_sufficient_fd_limit(4096)
     cleanup_chrome_profile_locks()
@@ -577,6 +583,15 @@ def ensure_driver(current_driver=None, max_attempts: int = 5, delay_seconds: flo
                 use_subprocess=True,
                 version_main=chrome_version,
             )
+
+            # Establish explicit bounded timeouts to prevent indefinite hangs
+            try:
+                driver.set_page_load_timeout(60.0)
+                driver.set_script_timeout(30.0)
+                driver.implicitly_wait(5.0)
+            except Exception as timeout_err:
+                log(f"[driver] Warning: could not set explicit driver timeouts: {timeout_err}")
+
             try:
                 ua = driver.execute_script("return navigator.userAgent;")
                 log(f"[driver] navigator.userAgent = {ua}")

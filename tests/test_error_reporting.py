@@ -205,3 +205,44 @@ def test_app_exception_handler_does_not_notify_in_tests(monkeypatch):
         result = notify_exception(exc, context={"path": "/test"})
         assert result is False
         mock_hb.notify.assert_not_called()
+
+
+def test_sanitize_exception_redacts_credentials(monkeypatch):
+    """sanitize_exception must scrub sensitive passwords and tokens from exception args."""
+    monkeypatch.setenv("FB_PASSWORD", "SuperSecretFBPass")
+    from scraper.error_reporting import sanitize_exception
+
+    exc = ValueError("Failed logging in with password: SuperSecretFBPass and Bearer abcd1234efgh5678")
+    sanitized = sanitize_exception(exc)
+    assert "SuperSecretFBPass" not in str(sanitized)
+    assert "[REDACTED]" in str(sanitized)
+
+
+def test_get_alert_fingerprint_redacts_credentials(monkeypatch):
+    """get_alert_fingerprint must scrub secrets from the generated fingerprint string."""
+    monkeypatch.setenv("FB_PASSWORD", "SuperSecretFBPass")
+    from scraper.error_reporting import get_alert_fingerprint
+
+    exc = ValueError("Failed logging in with password: SuperSecretFBPass")
+    fp = get_alert_fingerprint(exc, {"component": "scraper"})
+    assert "SuperSecretFBPass" not in fp
+    assert "[REDACTED]" in fp
+
+
+def test_configure_error_reporting_sets_filter_keys(monkeypatch):
+    """configure_error_reporting must supply filter_keys to Honeybadger."""
+    monkeypatch.setenv("HONEYBADGER_API_KEY", "test-hb-key")
+    _mod = _reload_error_reporting()
+
+    # Temporarily bypass is_test_environment
+    with patch.object(_mod, "is_test_environment", return_value=False):
+        mock_hb = MagicMock()
+        mock_hb_module = MagicMock()
+        mock_hb_module.honeybadger = mock_hb
+        with patch.dict("sys.modules", {"honeybadger": mock_hb_module}):
+            _mod.configure_error_reporting()
+            mock_hb.configure.assert_called_once()
+            _, kwargs = mock_hb.configure.call_args
+            assert "filter_keys" in kwargs
+            assert "password" in kwargs["filter_keys"]
+            assert "token" in kwargs["filter_keys"]

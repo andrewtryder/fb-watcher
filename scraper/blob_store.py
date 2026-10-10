@@ -136,6 +136,11 @@ def delete_login_bundle_zip_file(zip_path: str | None) -> None:
 def prune_orphaned_screenshots(conn=None, max_age_seconds: float = 7 * 86400) -> int:
     """Bounded retention: remove screenshot files older than max_age_seconds that are
     not referenced in posts.screenshot_path, preventing unbounded disk growth on the volume.
+
+    Safety:
+    - Never deletes any files if conn is None or invalid.
+    - Never deletes any files if the reference query fails or times out.
+    - Normalizes paths with os.path.abspath to prevent path mismatch false-positives.
     """
     import time
 
@@ -143,14 +148,18 @@ def prune_orphaned_screenshots(conn=None, max_age_seconds: float = 7 * 86400) ->
     if not os.path.isdir(screenshots_dir):
         return 0
 
-    referenced_paths = set()
-    if conn is not None:
-        try:
-            cur = conn.cursor()
-            cur.execute("SELECT screenshot_path FROM posts WHERE screenshot_path IS NOT NULL")
-            referenced_paths = {row[0] for row in cur.fetchall() if row[0]}
-        except Exception:
-            pass
+    if conn is None:
+        log("[blob_store] Screenshot pruning skipped: database connection is required to determine references.")
+        return 0
+
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT screenshot_path FROM posts WHERE screenshot_path IS NOT NULL")
+        rows = cur.fetchall()
+        referenced_paths = {os.path.abspath(row[0]) for row in rows if row and row[0]}
+    except Exception as e:
+        log(f"[blob_store] Screenshot pruning aborted: failed to query referenced screenshot paths reliably: {e}")
+        return 0
 
     now = time.time()
     deleted = 0
@@ -159,9 +168,10 @@ def prune_orphaned_screenshots(conn=None, max_age_seconds: float = 7 * 86400) ->
             if not entry.endswith(".png"):
                 continue
             full_path = os.path.join(screenshots_dir, entry)
+            abs_path = os.path.abspath(full_path)
             try:
                 mtime = os.path.getmtime(full_path)
-                if (now - mtime) > max_age_seconds and full_path not in referenced_paths:
+                if (now - mtime) > max_age_seconds and abs_path not in referenced_paths:
                     os.remove(full_path)
                     deleted += 1
             except OSError:

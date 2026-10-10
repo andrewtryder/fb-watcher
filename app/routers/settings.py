@@ -81,6 +81,7 @@ def save_settings(
     notification_provider: str = Form("none"),
     pushover_user_key: str = Form(""),
     pushover_app_key: str = Form(""),
+    clear_pushover_credentials: bool = Form(False),
     db: sqlite3.Connection = Depends(get_db),
 ):
     if min_interval_seconds < 10:
@@ -117,21 +118,28 @@ def save_settings(
 
     current_settings = RuntimeSettings.load_from_db(db)
 
-    # Resolve Pushover secrets: preserve existing when masked or empty-fallback
-    final_push_user = (
-        current_settings.pushover_user_key if is_secret_masked(pushover_user_key) else pushover_user_key.strip()
-    )
-    final_push_app = (
-        current_settings.pushover_app_key if is_secret_masked(pushover_app_key) else pushover_app_key.strip()
+    # Check for explicit purge request
+    clean_push_user = pushover_user_key.strip()
+    clean_push_app = pushover_app_key.strip()
+    should_clear_pushover = (
+        clear_pushover_credentials
+        or clean_push_user in ("__CLEAR__", "__DELETE__")
+        or clean_push_app in ("__CLEAR__", "__DELETE__")
     )
 
     if provider_clean == "pushover":
-        # If user submitted empty string, check if we already have configured credentials
-        if not final_push_user:
-            final_push_user = current_settings.pushover_user_key
-        if not final_push_app:
-            final_push_app = current_settings.pushover_app_key
-        if not final_push_user or not final_push_app:
+        # Determine effective credentials: newly submitted > current effective (DB or env)
+        effective_user = (
+            clean_push_user
+            if (clean_push_user and not is_secret_masked(clean_push_user) and not should_clear_pushover)
+            else current_settings.pushover_user_key
+        )
+        effective_app = (
+            clean_push_app
+            if (clean_push_app and not is_secret_masked(clean_push_app) and not should_clear_pushover)
+            else current_settings.pushover_app_key
+        )
+        if not effective_user or not effective_app:
             raise HTTPException(
                 status_code=400,
                 detail="Pushover User Key and Application Key are required when Pushover notifications are enabled",
@@ -160,15 +168,38 @@ def save_settings(
         "azure_vision_monthly_limit": str(azure_vision_monthly_limit),
         "google_vision_monthly_limit": str(google_vision_monthly_limit),
         "notification_provider": provider_clean,
-        "pushover_user_key": final_push_user,
-        "pushover_app_key": final_push_app,
     }
 
     for key, val in settings_to_save.items():
         cursor.execute("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", (key, val))
 
+    # Handle Pushover credentials in SQLite:
+    # 1. If explicit clear was requested, purge them from SQLite.
+    # 2. If a brand-new unmasked, non-empty value was provided, update it in SQLite.
+    # 3. If masked or blank: DO NOTHING (preserves existing DB credentials without writing env vars to DB).
+    if should_clear_pushover:
+        cursor.execute("DELETE FROM settings WHERE key IN ('pushover_user_key', 'pushover_app_key')")
+    else:
+        if clean_push_user and not is_secret_masked(clean_push_user):
+            cursor.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("pushover_user_key", clean_push_user)
+            )
+        if clean_push_app and not is_secret_masked(clean_push_app):
+            cursor.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", ("pushover_app_key", clean_push_app)
+            )
+
     db.commit()
     return {"status": "success", "message": "Settings updated successfully"}
+
+
+@router.post("/api/settings/clear-pushover-credentials")
+def clear_pushover_credentials_endpoint(db: sqlite3.Connection = Depends(get_db)):
+    """Explicitly purge stored Pushover credentials from the SQLite database."""
+    from scraper.db_settings import clear_db_pushover_credentials
+
+    clear_db_pushover_credentials(db)
+    return {"status": "success", "message": "Pushover credentials purged from database"}
 
 
 @router.post("/api/test-notification")

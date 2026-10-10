@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import time
 from typing import Generator
 
 from scraper.db_migrations import run_migrations
@@ -105,6 +106,85 @@ def transaction(
             raise
 
 
+def _migrate_legacy_keywords_table(conn: sqlite3.Connection, timeout_seconds: float = 30.0) -> None:
+    """Safely migrate legacy keywords table schema (dropping group_id) using an atomic transaction.
+
+    Safety:
+    - Atomicity: Uses a shadow table keywords_new + DROP + RENAME inside BEGIN IMMEDIATE.
+    - Concurrency: Retries on transient busy locks so multiple processes don't crash.
+    - Recoverability: Detects interrupted migrations where keywords_new exists and recovers.
+    - Idempotency: Exits cleanly if group_id is already absent.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        try:
+            with transaction(conn, immediate=True):
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('keywords', 'keywords_new')"
+                )
+                tables = {row[0] for row in cur.fetchall()}
+
+                # Recovery case: interrupted after DROP keywords, before RENAME keywords_new
+                if "keywords" not in tables and "keywords_new" in tables:
+                    log("[db] Recovering interrupted keywords migration: renaming keywords_new to keywords...")
+                    cur.execute("ALTER TABLE keywords_new RENAME TO keywords")
+                    return
+
+                if "keywords" not in tables:
+                    return
+
+                # Recovery case: interrupted while keywords_new still exists alongside keywords
+                if "keywords_new" in tables:
+                    log("[db] Recovering interrupted keywords migration: merging keywords_new into keywords...")
+                    cur.execute(
+                        """
+                        INSERT OR IGNORE INTO keywords (word, created_at)
+                        SELECT lower(trim(word)), MIN(created_at)
+                        FROM keywords_new
+                        WHERE word IS NOT NULL AND trim(word) != ''
+                        GROUP BY lower(trim(word))
+                        """
+                    )
+                    cur.execute("DROP TABLE keywords_new")
+
+                cur.execute("PRAGMA table_info(keywords)")
+                columns = [row[1] for row in cur.fetchall()]
+                if "group_id" not in columns:
+                    return
+
+                log("[db] Migrating keywords table structure to drop group_id (global keywords)...")
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS keywords_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        word TEXT UNIQUE NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    INSERT OR IGNORE INTO keywords_new (word, created_at)
+                    SELECT lower(trim(word)), MIN(created_at)
+                    FROM keywords
+                    WHERE word IS NOT NULL AND trim(word) != ''
+                    GROUP BY lower(trim(word))
+                    """
+                )
+                cur.execute("DROP TABLE keywords")
+                cur.execute("ALTER TABLE keywords_new RENAME TO keywords")
+                log("[db] Successfully migrated keywords table to global schema")
+            return
+        except sqlite3.OperationalError as e:
+            err_msg = str(e).lower()
+            if ("locked" in err_msg or "busy" in err_msg) and time.monotonic() < deadline:
+                time.sleep(0.05)
+                continue
+            log(f"[db] Failed during keywords table migration: {e}")
+            raise
+
+
 def init_db(db_path: str | None = None) -> sqlite3.Connection:
     """Initialize the SQLite database, applying migrations and defensive legacy fixups."""
     import scraper.db as db_mod
@@ -146,32 +226,7 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
                 pass
 
     # 3. Data fixup: migrate legacy keywords table structure if needed
-    try:
-        cur.execute("PRAGMA table_info(keywords)")
-        columns = [row[1] for row in cur.fetchall()]
-        if "group_id" in columns:
-            log("[db] Migrating keywords table structure to drop group_id (global keywords)...")
-            cur.execute("SELECT DISTINCT word, MIN(created_at) FROM keywords GROUP BY word")
-            existing_keywords = cur.fetchall()
-            cur.execute("DROP TABLE keywords")
-            cur.execute(
-                """
-                CREATE TABLE keywords (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    word TEXT UNIQUE NOT NULL,
-                    created_at TEXT NOT NULL
-                )
-                """
-            )
-            for word, created_at in existing_keywords:
-                cur.execute(
-                    "INSERT OR IGNORE INTO keywords (word, created_at) VALUES (?, ?)",
-                    (word.strip().lower(), created_at),
-                )
-            conn.commit()
-            log("[db] Successfully migrated keywords table to global schema")
-    except sqlite3.Error as migration_err:
-        log(f"[db] Failed during keywords table migration: {migration_err}")
+    _migrate_legacy_keywords_table(conn)
 
     # 4. Data fixup: remove plaintext smtp_password if stored previously
     try:

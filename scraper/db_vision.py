@@ -86,20 +86,20 @@ def increment_vision_usage(
 
 
 def get_vision_usage_stats(conn: sqlite3.Connection) -> dict:
-    """Return current month usage and configured monthly limits for all vision providers."""
-    from scraper.config import get_settings
+    """Return current month usage and effective runtime monthly limits for all vision providers."""
+    from scraper.settings import RuntimeSettings
 
-    settings = get_settings()
+    runtime_settings = RuntimeSettings.load_from_db(conn)
     current_month = _current_vision_month()
     return {
         "azure": {
             "count": get_vision_usage(conn, "azure"),
-            "limit": settings.AZURE_VISION_MONTHLY_LIMIT,
+            "limit": runtime_settings.azure_vision_monthly_limit,
             "month": current_month,
         },
         "google": {
             "count": get_vision_usage(conn, "google"),
-            "limit": settings.GOOGLE_VISION_MONTHLY_LIMIT,
+            "limit": runtime_settings.google_vision_monthly_limit,
             "month": current_month,
         },
     }
