@@ -22,6 +22,7 @@ from scraper.browser import (
     cleanup_temp_files,
     ensure_driver,
     is_browser_responsive,
+    reap_zombie_children,
     safe_quit_driver,
     should_recycle_browser,
     capture_element_screenshot_base64,
@@ -115,6 +116,7 @@ def main_loop(stop_event=None):
             cleanup_temp_files()
             worker_status.clean_stale_tmp_files()
             prune_orphaned_screenshots(conn)
+            reap_zombie_children()
 
             # Generate unique run_id for this scraping cycle
             import uuid
@@ -167,6 +169,7 @@ def main_loop(stop_event=None):
                             if recycle:
                                 log(f"[main] Recycling browser: {reason}")
                                 safe_quit_driver(driver)
+                                reap_zombie_children()
                                 health_state.increment_failure("browser_clean_exits_total")
                                 driver = None
                                 browser_created_at = None
@@ -297,6 +300,7 @@ def main_loop(stop_event=None):
             )
             health_state.update(current_backoff_seconds=wait_s)
 
+            reap_zombie_children()
             log(f"[main] Sleeping for {int(wait_s)} seconds...")
             health_state.record_heartbeat("sleeping")
             if stop_event is not None:
@@ -308,8 +312,11 @@ def main_loop(stop_event=None):
         if driver is not None:
             log("[main] Scraper loop exiting; closing active Chrome instance")
             safe_quit_driver(driver)
+            reap_zombie_children()
             health_state.increment_failure("browser_clean_exits_total")
             driver = None
+        else:
+            reap_zombie_children()
 
     health_state.update(scraper_loop_alive=False, worker_status="stopped")
     log("[main] Scraper loop stopped (shutdown requested)")
