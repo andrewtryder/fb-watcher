@@ -474,3 +474,73 @@ def test_ensure_driver_establishes_bounded_timeouts(_inject, _cleanup, _ver, _hl
         mock_driver.set_page_load_timeout.assert_called_with(60.0)
         mock_driver.set_script_timeout.assert_called_with(30.0)
         mock_driver.implicitly_wait.assert_called_with(5.0)
+
+
+# ---------------------------------------------------------------------------
+# 12. Zombie Process Reaping and Diagnostics
+# ---------------------------------------------------------------------------
+
+
+def test_reap_zombie_children_reaps_defunct_processes():
+    """reap_zombie_children must reap terminated child processes without blocking."""
+    import subprocess
+    import sys
+    from scraper.browser import reap_zombie_children
+
+    # Spawn a fast-exiting child process
+    proc = subprocess.Popen([sys.executable, "-c", "import sys; sys.exit(0)"])
+    # Give the child a moment to terminate so it enters defunct/zombie state
+    time.sleep(0.1)
+
+    # Calling reap_zombie_children must reap this child
+    reaped = reap_zombie_children()
+    assert reaped >= 1
+
+    # Verify the child is already reaped; calling waitpid on it raises ChildProcessError
+    with pytest.raises(ChildProcessError):
+        os.waitpid(proc.pid, os.WNOHANG)
+
+
+def test_reap_zombie_children_handles_no_children_gracefully():
+    """When no child processes exist, reap_zombie_children returns 0 without raising."""
+    from scraper.browser import reap_zombie_children
+
+    with patch("os.waitpid", side_effect=ChildProcessError("No child processes")):
+        reaped = reap_zombie_children()
+        assert reaped == 0
+
+
+def test_safe_quit_driver_reaps_zombie_children():
+    """safe_quit_driver must invoke reap_zombie_children to prevent zombie accumulation."""
+    mock_driver = MagicMock()
+    mock_driver.session_id = "zombie-test-session"
+    mock_service_proc = MagicMock()
+    mock_service_proc.poll.return_value = 0
+    mock_driver.service.process = mock_service_proc
+
+    with patch("scraper.browser.reap_zombie_children") as mock_reap:
+        safe_quit_driver(mock_driver)
+        mock_driver.quit.assert_called_once()
+        mock_reap.assert_called()
+
+
+def test_get_browser_process_counts_tracks_zombies():
+    """get_browser_process_counts and get_resource_snapshot must track zombie processes."""
+    from scraper.resources import get_browser_process_counts, get_resource_snapshot
+
+    mock_child = MagicMock()
+    mock_child.name.return_value = "chromedriver"
+    mock_child.status.return_value = "zombie"
+
+    mock_parent = MagicMock()
+    mock_parent.children.return_value = [mock_child]
+
+    with patch("psutil.pid_exists", return_value=True):
+        with patch("psutil.Process", return_value=mock_parent):
+            with patch("psutil.STATUS_ZOMBIE", "zombie"):
+                counts = get_browser_process_counts(12345)
+                assert counts["chromedriver_processes"] == 1
+                assert counts["zombie_processes"] == 1
+
+                snapshot = get_resource_snapshot()
+                assert "zombie_processes" in snapshot

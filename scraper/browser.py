@@ -276,6 +276,28 @@ def get_child_pids(parent_pid: int | None = None) -> set[int]:
     return pids
 
 
+def reap_zombie_children() -> int:
+    """Non-blocking reap of all defunct / zombie child processes of the current process.
+
+    In Linux/POSIX environments, child processes (such as ChromeDriver or Chrome binaries)
+    that terminate remain in the process table as zombies (<defunct>) until their parent process
+    reaps them with waitpid(). This function cleans up all dead child processes immediately
+    without blocking.
+    """
+    reaped = 0
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+            if pid <= 0:
+                break
+            reaped += 1
+        except (ChildProcessError, OSError):
+            break
+    if reaped > 0:
+        log(f"[driver] Reaped {reaped} zombie child process(es)")
+    return reaped
+
+
 def terminate_process_tree(pid: int | None, timeout: float = 3.0) -> None:
     """Gracefully terminate a process and all its children, falling back to SIGKILL if unresponsive."""
     if pid is None or not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
@@ -299,6 +321,7 @@ def terminate_process_tree(pid: int | None, timeout: float = 3.0) -> None:
                     p.kill()
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
+            reap_zombie_children()
             return
     except Exception:
         pass
@@ -327,6 +350,8 @@ def terminate_process_tree(pid: int | None, timeout: float = 3.0) -> None:
     except (ChildProcessError, OSError):
         pass
 
+    reap_zombie_children()
+
 
 def safe_quit_driver(driver) -> None:
     """Safely shut down a WebDriver instance and all associated processes, sockets, and pipes.
@@ -338,6 +363,7 @@ def safe_quit_driver(driver) -> None:
     - Closes command_executor HTTP connection pool (urllib3) to prevent socket leaks.
     - Closes service process stdio pipes (stdin, stdout, stderr) and reaps service process.
     - Terminates Chrome process tree (renderers, GPU, crashpad).
+    - Reaps any dead/zombie child processes via reap_zombie_children().
     - Triggers gc.collect() to release lingering file descriptors.
     - Logs resource usage before and after cleanup.
     """
@@ -398,7 +424,15 @@ def safe_quit_driver(driver) -> None:
                     service_proc.wait(timeout=2.0)
                 except Exception:
                     service_proc.kill()
-                    service_proc.wait(timeout=1.0)
+                    try:
+                        service_proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+            else:
+                try:
+                    service_proc.wait(timeout=0.5)
+                except Exception:
+                    pass
         except Exception as e:
             log(f"[driver] Warning: exception terminating service process {service_pid}: {e}")
 
@@ -409,7 +443,10 @@ def safe_quit_driver(driver) -> None:
         except Exception as e:
             log(f"[driver] Warning: exception terminating browser process {browser_pid}: {e}")
 
-    # 6. Force garbage collection to release unreferenced socket / file objects
+    # 6. Explicitly reap any dead child processes (ChromeDriver, Chrome)
+    reap_zombie_children()
+
+    # 7. Force garbage collection to release unreferenced socket / file objects
     gc.collect()
 
     diag_after = log_resource_diagnostics("after_cleanup")
@@ -514,6 +551,7 @@ def ensure_driver(current_driver=None, max_attempts: int = 5, delay_seconds: flo
 
     ensure_sufficient_fd_limit(4096)
     cleanup_chrome_profile_locks()
+    reap_zombie_children()
 
     chrome_version = get_chrome_major_version()
     if chrome_version:
@@ -535,6 +573,7 @@ def ensure_driver(current_driver=None, max_attempts: int = 5, delay_seconds: flo
             )
             emergency_resource_cleanup()
 
+        reap_zombie_children()
         before_children = get_child_pids(os.getpid())
         driver = None
 
@@ -629,6 +668,7 @@ def ensure_driver(current_driver=None, max_attempts: int = 5, delay_seconds: flo
                     )
                     for pid in orphaned:
                         terminate_process_tree(pid, timeout=2.0)
+                    reap_zombie_children()
 
             # Check for resource exhaustion (EMFILE)
             if is_resource_exhaustion_exception(e):

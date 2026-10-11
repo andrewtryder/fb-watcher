@@ -134,9 +134,9 @@ def sys_is_darwin() -> bool:
 
 
 def get_browser_process_counts(parent_pid: Optional[int] = None) -> Dict[str, int]:
-    """Count running chrome and chromedriver processes in the process tree of parent_pid (default: current process)."""
+    """Count running chrome, chromedriver, and zombie processes in the process tree of parent_pid (default: current process)."""
     target_pid = parent_pid or os.getpid()
-    counts = {"chrome_processes": 0, "chromedriver_processes": 0}
+    counts = {"chrome_processes": 0, "chromedriver_processes": 0, "zombie_processes": 0}
 
     try:
         import psutil
@@ -146,6 +146,8 @@ def get_browser_process_counts(parent_pid: Optional[int] = None) -> Dict[str, in
             children = parent.children(recursive=True)
             for child in children:
                 try:
+                    if child.status() == psutil.STATUS_ZOMBIE:
+                        counts["zombie_processes"] += 1
                     name = child.name().lower()
                     if "chromedriver" in name:
                         counts["chromedriver_processes"] += 1
@@ -167,8 +169,11 @@ def get_browser_process_counts(parent_pid: Optional[int] = None) -> Dict[str, in
                         stat_path = os.path.join(proc_dir, entry, "stat")
                         with open(stat_path, "r") as f:
                             fields = f.read().split(")")[-1].split()
+                            state = fields[0]
                             ppid = int(fields[1])
                             if ppid == target_pid:
+                                if state == "Z":
+                                    counts["zombie_processes"] += 1
                                 cmdline_path = os.path.join(proc_dir, entry, "cmdline")
                                 with open(cmdline_path, "rb") as cf:
                                     cmdline = cf.read().decode("latin1", errors="ignore").lower()
@@ -202,6 +207,7 @@ def get_resource_snapshot() -> Dict[str, Any]:
         "fd_utilization_pct": fd_pct,
         "chrome_processes": proc_counts.get("chrome_processes", 0),
         "chromedriver_processes": proc_counts.get("chromedriver_processes", 0),
+        "zombie_processes": proc_counts.get("zombie_processes", 0),
         "memory_rss_mb": round(rss_mb, 1) if rss_mb is not None else None,
     }
 
@@ -224,7 +230,8 @@ def log_resource_diagnostics(tag: str = "") -> Dict[str, Any]:
     log(
         f"[resource] {tag_prefix}FDs: {fd_str} | "
         f"Chrome: {snapshot['chrome_processes']}, "
-        f"ChromeDriver: {snapshot['chromedriver_processes']} | "
+        f"ChromeDriver: {snapshot['chromedriver_processes']}, "
+        f"Zombies: {snapshot['zombie_processes']} | "
         f"RSS: {mem_str}"
     )
     return snapshot
@@ -264,6 +271,7 @@ def report_resource_exhaustion(exc: BaseException, context: Optional[Dict[str, A
         "fd_utilization_pct": snapshot.get("fd_utilization_pct"),
         "chrome_processes": snapshot.get("chrome_processes"),
         "chromedriver_processes": snapshot.get("chromedriver_processes"),
+        "zombie_processes": snapshot.get("zombie_processes"),
         "memory_rss_mb": snapshot.get("memory_rss_mb"),
     }
     if context:
@@ -283,6 +291,12 @@ def report_resource_exhaustion(exc: BaseException, context: Optional[Dict[str, A
 
 
 def emergency_resource_cleanup() -> None:
-    """Force garbage collection and cycle unreferenced Python file descriptors and sockets."""
-    log("[resource] Performing emergency resource cleanup (gc.collect)...")
+    """Force garbage collection and cycle unreferenced Python file descriptors, sockets, and dead child processes."""
+    log("[resource] Performing emergency resource cleanup (gc.collect + reap zombies)...")
+    try:
+        from scraper.browser import reap_zombie_children
+
+        reap_zombie_children()
+    except Exception:
+        pass
     gc.collect()
