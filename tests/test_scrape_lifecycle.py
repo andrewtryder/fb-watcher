@@ -9,30 +9,32 @@ from scraper.scraper import scrape_once, init_db
 
 MOCK_SCREENSHOT_BASE64 = base64.b64encode(b"fake png bytes").decode()
 
+
 @pytest.fixture
 def temp_db():
     TEMP_DB = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
     db_path = TEMP_DB.name
     TEMP_DB.close()
-    
+
     # Initialize schema
     with override_settings(DB_PATH=db_path, TARGET_URLS=[], TARGET_URL=None):
         init_db()
         conn = sqlite3.connect(db_path)
-        
+
         # Clean up any seeded groups
         conn.execute("DELETE FROM keywords")
         conn.execute("DELETE FROM groups")
         conn.commit()
-        
+
         yield conn, db_path
         conn.close()
-        
+
     if os.path.exists(db_path):
         try:
             os.remove(db_path)
         except OSError:
             pass
+
 
 @patch("scraper.scraper.ensure_on_group_feed")
 @patch("scraper.scraper.check_session_status")
@@ -55,13 +57,13 @@ def test_scrape_once_lifecycle(
     mock_scroll_feed,
     mock_check_session,
     mock_ensure_feed,
-    temp_db
+    temp_db,
 ):
     conn, db_path = temp_db
-    
+
     # 1. Setup mock session check
     mock_check_session.return_value = (True, "OK")
-    
+
     # 2. Setup mock container list (re-collected on each outer iteration)
     mock_container_1 = MagicMock()
     mock_container_2 = MagicMock()
@@ -69,43 +71,46 @@ def test_scrape_once_lifecycle(
         [mock_container_1, mock_container_2],
         [],
     ]
-    
+
     # 3. Setup mock post extraction (5-tuple)
     mock_body_el = MagicMock()
     mock_extract_post.side_effect = [
         ("Alice", "1 hour ago", "Looking for some shoes", mock_body_el, [], "111"),
-        ("Bob", "2 hours ago", "Selling baby clothes in great condition", mock_body_el, [], "222")
+        ("Bob", "2 hours ago", "Selling baby clothes in great condition", mock_body_el, [], "222"),
     ]
-    
+
     # 4. Setup mock screenshot capture
     mock_capture_screenshot.return_value = MOCK_SCREENSHOT_BASE64
-    
+
     # 5. Setup mock click_into_post (url, fb_post_id) — only Bob triggers Copy link
     mock_click_into.return_value = (
         "https://m.facebook.com/groups/test/permalink/222",
         "222",
     )
-    
+
     # Add a group to the DB
     cur = conn.cursor()
-    cur.execute("INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)", ("Test Group", "https://m.facebook.com/groups/test", "2026-06-20T00:00:00Z"))
+    cur.execute(
+        "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
+        ("Test Group", "https://m.facebook.com/groups/test", "2026-06-20T00:00:00Z"),
+    )
     group_id = cur.lastrowid
-    
+
     # Add a global keyword
     cur.execute("INSERT INTO keywords (word, created_at) VALUES (?, ?)", ("baby clothes", "2026-06-20T00:00:00Z"))
     conn.commit()
-    
+
     # Mock driver
     mock_driver = MagicMock()
-    
+
     # Execute scrape cycle
     with override_settings(DB_PATH=db_path):
         scrape_once(mock_driver, conn, group_id, "Test Group", "https://m.facebook.com/groups/test")
-    
+
     # Verify processing calls
     assert mock_ensure_feed.called
     assert mock_check_session.called
-    
+
     # Verify matched keyword alerted (only Bob matches; Alice is seen-only)
     mock_send_alert.assert_called_once()
     alert_args = mock_send_alert.call_args[0]

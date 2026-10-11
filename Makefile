@@ -1,9 +1,11 @@
-.PHONY: help install test run export-cookies sync-cookies sync-cookies-fresh docker-build docker-run docker-stop
+.PHONY: help install test lint format run export-cookies sync-cookies sync-cookies-fresh docker-build docker-run docker-stop
 
 help:
 	@echo "Available commands:"
-	@echo "  install              Install dependencies in virtual environment"
+	@echo "  install              Install dependencies from reproducible lockfile"
 	@echo "  test                 Run all tests locally"
+	@echo "  lint                 Check linting and formatting rules"
+	@echo "  format               Auto-format code and fix lint issues"
 	@echo "  run                  Run the web application and background scraper locally"
 	@echo "  export-cookies       Export Facebook cookies from local chrome-profile to cookies.json"
 	@echo "  sync-cookies         Upload cookies.json to Fly and restart the app"
@@ -13,16 +15,24 @@ help:
 	@echo "  docker-stop          Stop the running Docker containers"
 
 install:
-	.venv/bin/pip install -e ".[dev]"
+	uv sync --frozen --extra dev
 
 test:
-	PYTHONPATH=. .venv/bin/pytest -v tests/
+	uv run pytest -v tests/
+
+lint:
+	uv run ruff check .
+	uv run ruff format --check .
+
+format:
+	uv run ruff format .
+	uv run ruff check --fix .
 
 run:
-	PYTHONPATH=. .venv/bin/python main.py
+	uv run python main.py
 
 export-cookies:
-	PYTHONPATH=. .venv/bin/python -m scraper.export_cookies
+	uv run python -m scraper.export_cookies
 
 sync-cookies:
 	./scripts/sync_cookies_to_fly.sh

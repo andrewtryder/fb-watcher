@@ -5,6 +5,7 @@ Kept separate from app/routers/settings.py so the router module only deals
 with HTTP concerns (request parsing, status codes) while this module owns the
 actual provider-specific dispatch logic.
 """
+
 import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -28,6 +29,7 @@ def send_test_notification(
     pushover_app_key: str,
 ) -> dict:
     from scraper.notifications import get_smtp_password_from_env
+
     smtp_password = get_smtp_password_from_env()
 
     provider_clean = notification_provider.strip().lower()
@@ -60,7 +62,9 @@ def _send_test_pushover(pushover_user_key: str, pushover_app_key: str) -> dict:
     return {"status": "success", "message": "Pushover test alert sent successfully!"}
 
 
-def _send_test_email(smtp_server: str, smtp_port: int, smtp_user: str, alert_recipient: str, smtp_password: str) -> dict:
+def _send_test_email(
+    smtp_server: str, smtp_port: int, smtp_user: str, alert_recipient: str, smtp_password: str
+) -> dict:
     if not smtp_server.strip() or not smtp_user.strip() or not alert_recipient.strip():
         raise HTTPException(status_code=400, detail="SMTP Server, User, and Recipient are required")
     if not smtp_password:
@@ -68,9 +72,9 @@ def _send_test_email(smtp_server: str, smtp_port: int, smtp_user: str, alert_rec
 
     try:
         msg = MIMEMultipart("alternative")
-        msg['Subject'] = f"🔔 [FB Watcher] {TEST_SUBJECT}"
-        msg['From'] = smtp_user.strip()
-        msg['To'] = alert_recipient.strip()
+        msg["Subject"] = f"🔔 [FB Watcher] {TEST_SUBJECT}"
+        msg["From"] = smtp_user.strip()
+        msg["To"] = alert_recipient.strip()
 
         html_body = f"""
         <html>

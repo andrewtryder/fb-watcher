@@ -4,6 +4,7 @@ HTTP, since the rate limiter is disabled at the HTTP layer during tests (see
 app/routers/pages.py) to avoid cross-test interference from a shared
 in-memory limiter and TestClient's constant synthetic client address.
 """
+
 import hashlib
 import hmac
 import time

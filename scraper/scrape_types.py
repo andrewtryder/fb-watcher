@@ -6,6 +6,7 @@ tuples that used to flow between `extract_post_from_container()`,
 source of truth for field order/count and `save_posts()` had to guess a
 post's shape from `len(post_tuple)`.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

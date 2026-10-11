@@ -18,14 +18,22 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        run: uv sync --frozen --extra dev
 
       - name: Lint
-        run: ruff check .
+        run: uv run ruff check .
+
+      - name: Verify formatting
+        run: uv run ruff format --check .
 
       - name: Run tests
-        run: PYTHONPATH=. pytest tests/
+        run: uv run pytest tests/
         env:
           FB_WATCHER_TESTING: "1"
 

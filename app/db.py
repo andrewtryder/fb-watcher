@@ -1,14 +1,15 @@
 # app/db.py
-import sqlite3
-import scraper.scraper as scr
+"""FastAPI database dependency provider utilizing standardized connection_scope."""
 
-def get_db():
-    from scraper.config import get_settings
-    db_path = get_settings().DB_PATH
-    conn = sqlite3.connect(db_path, check_same_thread=False)
-    scr.configure_sqlite_connection(conn)
-    conn.row_factory = sqlite3.Row
-    try:
+from __future__ import annotations
+
+import sqlite3
+from typing import Generator
+
+from scraper.db_connection import connection_scope
+
+
+def get_db() -> Generator[sqlite3.Connection, None, None]:
+    """FastAPI dependency yielding a configured SQLite connection with sqlite3.Row."""
+    with connection_scope(row_factory=sqlite3.Row) as conn:
         yield conn
-    finally:
-        conn.close()

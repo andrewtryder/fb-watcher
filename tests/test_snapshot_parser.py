@@ -9,6 +9,7 @@ These tests verify:
 - Preferred media images appear first
 - Candidate permalink is extracted (Part L)
 """
+
 from scraper.facebook_parser import (
     _extract_post_from_html_snapshot,
     _score_body_text_candidate,
@@ -23,6 +24,7 @@ from bs4 import BeautifulSoup
 # ---------------------------------------------------------------------------
 # Body scoring helpers
 # ---------------------------------------------------------------------------
+
 
 def make_node(html: str):
     soup = BeautifulSoup(html, "html.parser")
@@ -111,6 +113,7 @@ class TestIsAvatarImage:
 # ---------------------------------------------------------------------------
 # Full snapshot extraction tests
 # ---------------------------------------------------------------------------
+
 
 class TestSnapshotBodyScoring:
     def test_body_scoring_prefers_message_over_comments(self):

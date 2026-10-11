@@ -3,24 +3,26 @@ from scraper.config import get_settings, override_settings
 from scraper.scraper import find_matching_keyword, extract_post_id, scrape_once
 from scraper.scrape_types import ScrapedMatch
 
+
 def test_find_matching_keyword():
     keywords = ["baby clothes", " stroller", "toy"]
-    
+
     # Matches case-insensitively
     assert find_matching_keyword("I have some baby clothes for sale", keywords) == "baby clothes"
     assert find_matching_keyword("Baby Clothes are great", keywords) == "baby clothes"
-    
+
     # Matches substring spacing
     assert find_matching_keyword("A new stroller for sale", keywords) == " stroller"
-    
+
     # Matches multiple keywords (returns first match in list order)
     assert find_matching_keyword("baby clothes and toy", keywords) == "baby clothes"
-    
+
     # No match
     assert find_matching_keyword("looking for shoes", keywords) is None
     assert find_matching_keyword("", keywords) is None
     assert find_matching_keyword(None, keywords) is None
     assert find_matching_keyword("some text", []) is None
+
 
 def test_extract_post_id():
     assert extract_post_id("https://m.facebook.com/groups/123/permalink/456789/?ref=share") == "456789"
@@ -30,28 +32,42 @@ def test_extract_post_id():
     assert extract_post_id(None) is None
     assert extract_post_id("https://google.com") is None
 
+
 def test_canonicalize_url():
     from scraper.scraper import canonicalize_url
-    
+
     # story.php keeping and sorting story_fbid and id, normalizing domain
-    assert canonicalize_url("https://m.facebook.com/story.php?story_fbid=556677&id=8899&mibextid=123") == "https://www.facebook.com/story.php?id=8899&story_fbid=556677"
-    assert canonicalize_url("https://m.facebook.com/story.php?id=8899&story_fbid=556677") == "https://www.facebook.com/story.php?id=8899&story_fbid=556677"
-    
+    assert (
+        canonicalize_url("https://m.facebook.com/story.php?story_fbid=556677&id=8899&mibextid=123")
+        == "https://www.facebook.com/story.php?id=8899&story_fbid=556677"
+    )
+    assert (
+        canonicalize_url("https://m.facebook.com/story.php?id=8899&story_fbid=556677")
+        == "https://www.facebook.com/story.php?id=8899&story_fbid=556677"
+    )
+
     # permalinks stripping all parameters and normalizing domain
-    assert canonicalize_url("https://m.facebook.com/groups/123/permalink/456789/?ref=share&mibextid=123") == "https://www.facebook.com/groups/123/permalink/456789/"
-    
+    assert (
+        canonicalize_url("https://m.facebook.com/groups/123/permalink/456789/?ref=share&mibextid=123")
+        == "https://www.facebook.com/groups/123/permalink/456789/"
+    )
+
     # share links stripping all parameters and normalizing domain
-    assert canonicalize_url("https://www.facebook.com/share/p/18aL9e94t2/?mibextid=NSMWBT") == "https://www.facebook.com/share/p/18aL9e94t2/"
-    
+    assert (
+        canonicalize_url("https://www.facebook.com/share/p/18aL9e94t2/?mibextid=NSMWBT")
+        == "https://www.facebook.com/share/p/18aL9e94t2/"
+    )
+
     # handles None/empty
     assert canonicalize_url(None) is None
 
+
 def test_make_post_signature_time_agnostic():
     from scraper.scraper import make_post_signature
-    
+
     sig1 = make_post_signature("Alice", "6h ago", "Selling treadmill")
     sig2 = make_post_signature("Alice", "Yesterday at 4:30 PM", "Selling treadmill")
-    
+
     # Signatures must be identical regardless of the relative time text
     assert sig1 == sig2
     assert sig1 == "alice|selling treadmill"
@@ -69,14 +85,14 @@ def test_make_post_signature_image_url_stable():
 
 def test_make_post_signature_image_only():
     from scraper.scraper import make_post_signature
-    
+
     # Empty body, but has image_urls
     sig1 = make_post_signature("Bob", "1h ago", "", ["https://cdn.xx.fbcdn.net/v/t39.30808-6/123_n.jpg"])
     sig2 = make_post_signature("Bob", "2h ago", "", ["https://cdn.xx.fbcdn.net/v/t39.30808-6/123_n.jpg"])
-    
+
     assert sig1 == sig2
     assert "bob|image_only|" in sig1
-    
+
     # Different image url must result in different signature
     sig3 = make_post_signature("Bob", "1h ago", "", ["https://cdn.xx.fbcdn.net/v/t39.30808-6/456_n.jpg"])
     assert sig1 != sig3
@@ -84,13 +100,13 @@ def test_make_post_signature_image_only():
 
 def test_find_matching_keyword_in_labels():
     from scraper.scraper import find_matching_keyword_in_labels
-    
+
     keywords = ["treadmill", "plant"]
-    
+
     # Matches case insensitively & substring
     assert find_matching_keyword_in_labels(["Houseplant", "Flora"], keywords) == "plant"
     assert find_matching_keyword_in_labels(["Treadmill machine"], keywords) == "treadmill"
-    
+
     # No match
     assert find_matching_keyword_in_labels(["Car", "Wheel"], keywords) is None
     assert find_matching_keyword_in_labels([], keywords) is None
@@ -110,9 +126,7 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
         "AZURE_VISION_API_KEY": "",
     }
     with patch.dict(os.environ, env, clear=False):
-        with patch("requests.get") as mock_get, \
-             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
-
+        with patch("requests.get") as mock_get, patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
             mock_resp = MagicMock()
             mock_resp.status_code = 200
             mock_resp.content = b"fake_image_bytes"
@@ -126,14 +140,10 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
             mock_label_resp = MagicMock()
             mock_label_resp.label_annotations = [mock_label_ann]
             mock_client.label_detection.return_value = mock_label_resp
-            mock_client.object_localization.return_value = MagicMock(
-                localized_object_annotations=[]
-            )
+            mock_client.object_localization.return_value = MagicMock(localized_object_annotations=[])
 
             url = "http://example.com/img.jpg"
-            matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(
-                conn, [url], ["plant"]
-            )
+            matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(conn, [url], ["plant"])
 
             assert matched_kw == "plant"
             assert len(images_b64) == 1
@@ -144,9 +154,7 @@ def test_analyze_post_images_with_vision_mock(tmp_path):
             mock_client.label_detection.reset_mock()
             mock_get.reset_mock()
 
-            matched_kw2, images_b642, rationale2 = scr.analyze_post_images_with_vision(
-                conn, [url], ["plant"]
-            )
+            matched_kw2, images_b642, rationale2 = scr.analyze_post_images_with_vision(conn, [url], ["plant"])
 
             assert matched_kw2 == "plant"
             assert len(images_b642) == 1
@@ -178,18 +186,18 @@ def test_azure_vision_analyze_mock(tmp_path):
     )
     import os
 
-    parsed = _parse_azure_vision_response({
-        "tagsResult": {"values": [{"name": "Houseplant"}]},
-        "objectsResult": {"values": [{"tags": [{"name": "potted plant"}]}]},
-    })
+    parsed = _parse_azure_vision_response(
+        {
+            "tagsResult": {"values": [{"name": "Houseplant"}]},
+            "objectsResult": {"values": [{"tags": [{"name": "potted plant"}]}]},
+        }
+    )
     assert parsed[0] == ["Houseplant"]
     assert parsed[1] == ["potted plant"]
 
     db_file = tmp_path / "azure_vision.db"
     conn = sqlite3.connect(str(db_file))
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
-    )
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
     conn.commit()
 
     azure_response = {
@@ -208,8 +216,7 @@ def test_azure_vision_analyze_mock(tmp_path):
         "GOOGLE_APPLICATION_CREDENTIALS_JSON": "",
     }
     with patch.dict(os.environ, env, clear=False):
-        with patch("requests.get") as mock_get, \
-             patch("requests.post", return_value=mock_post_resp) as mock_post:
+        with patch("requests.get") as mock_get, patch("requests.post", return_value=mock_post_resp) as mock_post:
             mock_get_resp = MagicMock()
             mock_get_resp.status_code = 200
             mock_get_resp.content = b"fake_image_bytes"
@@ -227,9 +234,7 @@ def test_azure_vision_analyze_mock(tmp_path):
             mock_post.assert_called_once()
 
             cur = conn.cursor()
-            cur.execute(
-                "SELECT value FROM settings WHERE key = 'azure_vision_usage_count'"
-            )
+            cur.execute("SELECT value FROM settings WHERE key = 'azure_vision_usage_count'")
             row = cur.fetchone()
             assert row is not None
             assert int(row[0]) == 1
@@ -244,10 +249,9 @@ def test_vision_falls_back_to_google_when_azure_quota_exceeded(tmp_path):
 
     db_file = tmp_path / "quota_test.db"
     conn = sqlite3.connect(str(db_file))
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
-    )
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
     from scraper.scraper import _current_vision_month
+
     month = _current_vision_month()
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?)",
@@ -265,10 +269,11 @@ def test_vision_falls_back_to_google_when_azure_quota_exceeded(tmp_path):
         "GOOGLE_VISION_API_KEY": "fake_google_key",
     }
     with patch.dict(os.environ, env, clear=False):
-        with patch("requests.get") as mock_get, \
-             patch("requests.post") as mock_post, \
-             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
-
+        with (
+            patch("requests.get") as mock_get,
+            patch("requests.post") as mock_post,
+            patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls,
+        ):
             mock_get_resp = MagicMock()
             mock_get_resp.status_code = 200
             mock_get_resp.content = b"fake_image_bytes"
@@ -278,12 +283,8 @@ def test_vision_falls_back_to_google_when_azure_quota_exceeded(tmp_path):
             mock_client_cls.return_value = mock_client
             mock_label_ann = MagicMock()
             mock_label_ann.description = "Houseplant"
-            mock_client.label_detection.return_value = MagicMock(
-                label_annotations=[mock_label_ann]
-            )
-            mock_client.object_localization.return_value = MagicMock(
-                localized_object_annotations=[]
-            )
+            mock_client.label_detection.return_value = MagicMock(label_annotations=[mock_label_ann])
+            mock_client.object_localization.return_value = MagicMock(localized_object_annotations=[])
 
             matched_kw, _, rationale = analyze_post_images_with_vision(
                 conn,
@@ -310,9 +311,7 @@ def test_vision_skips_when_both_quotas_exceeded(tmp_path):
 
     db_file = tmp_path / "both_quota.db"
     conn = sqlite3.connect(str(db_file))
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
-    )
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
     month = _current_vision_month()
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?)",
@@ -338,10 +337,11 @@ def test_vision_skips_when_both_quotas_exceeded(tmp_path):
         "GOOGLE_VISION_API_KEY": "fake_google_key",
     }
     with patch.dict(os.environ, env, clear=False):
-        with patch("requests.get") as mock_get, \
-             patch("requests.post") as mock_post, \
-             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
-
+        with (
+            patch("requests.get") as mock_get,
+            patch("requests.post") as mock_post,
+            patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls,
+        ):
             mock_client = MagicMock()
             mock_client_cls.return_value = mock_client
 
@@ -377,9 +377,7 @@ def test_vision_cache_works_when_both_quotas_exceeded(tmp_path):
 
     url = "http://example.com/cached.jpg"
     url_hash = scr.hash_image_url(url)
-    scr.upsert_vision_image_cache(
-        conn, url_hash, url, "plant", "cached match", "cached_b64"
-    )
+    scr.upsert_vision_image_cache(conn, url_hash, url, "plant", "cached match", "cached_b64")
 
     env = {
         "AZURE_VISION_ENDPOINT": "https://test.cognitiveservices.azure.com",
@@ -387,16 +385,15 @@ def test_vision_cache_works_when_both_quotas_exceeded(tmp_path):
         "GOOGLE_VISION_API_KEY": "fake_google_key",
     }
     with patch.dict(os.environ, env, clear=False):
-        with patch("requests.get") as mock_get, \
-             patch("requests.post") as mock_post, \
-             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
-
+        with (
+            patch("requests.get") as mock_get,
+            patch("requests.post") as mock_post,
+            patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls,
+        ):
             mock_client = MagicMock()
             mock_client_cls.return_value = mock_client
 
-            matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(
-                conn, [url], ["plant"]
-            )
+            matched_kw, images_b64, rationale = scr.analyze_post_images_with_vision(conn, [url], ["plant"])
 
             assert matched_kw == "plant"
             assert rationale == "cached match"
@@ -413,9 +410,7 @@ def test_vision_usage_monthly_reset(tmp_path):
 
     db_file = tmp_path / "usage_reset.db"
     conn = sqlite3.connect(str(db_file))
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)"
-    )
+    conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?, ?)",
         ("azure_vision_usage_month", "2020-01"),
@@ -447,7 +442,7 @@ def test_capture_element_screenshot_base64_resize():
     viewport_png = viewport_bytes.getvalue()
 
     # Bounding rect: element at x=0, y=0, 900x600 inside the 1200x900 viewport
-    fake_rect = {'x': 0, 'y': 0, 'w': 900, 'h': 600}
+    fake_rect = {"x": 0, "y": 0, "w": 900, "h": 600}
 
     mock_driver = MagicMock()
     mock_element = MagicMock()
@@ -462,19 +457,20 @@ def test_capture_element_screenshot_base64_resize():
     # Decode and check: crop was 900x600, then resized to max_width=800
     res_bytes = base64.b64decode(b64_res)
     res_img = Image.open(io.BytesIO(res_bytes))
-    assert res_img.size[0] == 800               # max_width=800
+    assert res_img.size[0] == 800  # max_width=800
     assert res_img.size[1] == 800 * 600 // 900  # proportional height = 533
+
 
 def test_signature_db_migration(tmp_path):
     import sqlite3
     import scraper.scraper as scr
 
     db_file = tmp_path / "test_migration.db"
-    
+
     # Connect and insert old signatures directly
     conn = sqlite3.connect(str(db_file))
     cur = conn.cursor()
-    
+
     # Create target schema
     cur.execute(
         """
@@ -494,20 +490,19 @@ def test_signature_db_migration(tmp_path):
         )
         """
     )
-    
+
     # Insert old format signatures
     cur.execute(
         "INSERT INTO posts (created_at, signature) VALUES (?, ?)",
-        ("2026-06-20", "sue ellston|6h ago|can anyone use this metal bar?")
+        ("2026-06-20", "sue ellston|6h ago|can anyone use this metal bar?"),
     )
     cur.execute(
         "INSERT INTO posts (created_at, signature) VALUES (?, ?)",
-        ("2026-06-20", "sarah beausoleil|Yesterday at 4:30 PM|iso stuff")
+        ("2026-06-20", "sarah beausoleil|Yesterday at 4:30 PM|iso stuff"),
     )
     # Insert already migrated or unrelated signature format
     cur.execute(
-        "INSERT INTO posts (created_at, signature) VALUES (?, ?)",
-        ("2026-06-20", "unrelated_sig_without_pipes")
+        "INSERT INTO posts (created_at, signature) VALUES (?, ?)", ("2026-06-20", "unrelated_sig_without_pipes")
     )
     conn.commit()
     conn.close()
@@ -516,10 +511,10 @@ def test_signature_db_migration(tmp_path):
     with override_settings(DB_PATH=str(db_file), TARGET_URLS=[], TARGET_URL=None):
         migrated_conn = scr.init_db()
         migrated_cur = migrated_conn.cursor()
-        
+
         migrated_cur.execute("SELECT id, signature FROM posts ORDER BY id")
         rows = migrated_cur.fetchall()
-        
+
         # Row 1 should be migrated to 2-part
         assert rows[0][1] == "sue ellston|can anyone use this metal bar?"
         # Row 2 should be migrated to 2-part
@@ -533,7 +528,7 @@ def test_prune_old_posts_3_days(tmp_path):
     import sqlite3
     import datetime as dt
     from scraper.scraper import prune_old_posts
-    
+
     db_file = tmp_path / "test_pruning.db"
     conn = sqlite3.connect(str(db_file))
     cur = conn.cursor()
@@ -546,65 +541,65 @@ def test_prune_old_posts_3_days(tmp_path):
         )
         """
     )
-    
+
     # Insert posts with different created_at values
     now = dt.datetime.now(dt.UTC)
     two_days_ago = (now - dt.timedelta(days=2)).isoformat()
     four_days_ago = (now - dt.timedelta(days=4)).isoformat()
-    
+
     # 1. Unmatched post 2 days ago (keep)
     cur.execute("INSERT INTO posts (created_at, matched_keyword) VALUES (?, ?)", (two_days_ago, None))
     # 2. Unmatched post 4 days ago (delete)
     cur.execute("INSERT INTO posts (created_at, matched_keyword) VALUES (?, ?)", (four_days_ago, None))
     # 3. Matched post 4 days ago (keep)
     cur.execute("INSERT INTO posts (created_at, matched_keyword) VALUES (?, ?)", (four_days_ago, "plant"))
-    
+
     conn.commit()
-    
+
     # Run pruning
     prune_old_posts(conn)
-    
+
     cur.execute("SELECT id, created_at, matched_keyword FROM posts ORDER BY id")
     rows = cur.fetchall()
-    
+
     # Check that post 2 was deleted, but 1 and 3 are kept
     assert len(rows) == 2
     assert rows[0][1] == two_days_ago
     assert rows[1][2] == "plant"
-    
+
     conn.close()
 
 
 def test_cleanup_chrome_profile_locks(tmp_path):
     import os
     from scraper.scraper import cleanup_chrome_profile_locks
-    
+
     profile_dir = tmp_path / "chrome-profile"
     profile_dir.mkdir()
-    
+
     # Create mock lock files
     lock_file = profile_dir / "lock"
     lock_file.write_text("lock content")
-    
+
     singleton_lock = profile_dir / "SingletonLock"
     # Create as symlink if supported, otherwise regular file
     try:
         os.symlink("nonexistent-target", str(singleton_lock))
     except (OSError, AttributeError):
         singleton_lock.write_text("singleton lock fallback")
-        
+
     singleton_socket = profile_dir / "SingletonSocket"
     singleton_socket.write_text("socket")
-    
+
     # Verify they exist
     assert os.path.lexists(str(lock_file))
     assert os.path.lexists(str(singleton_lock))
     assert os.path.lexists(str(singleton_socket))
-    
+
     # Run cleanup
     with override_settings(CHROME_PROFILE_PATH=str(profile_dir)):
         cleanup_chrome_profile_locks()
-        
+
     # Verify they are deleted
     assert not os.path.lexists(str(lock_file))
     assert not os.path.lexists(str(singleton_lock))
@@ -638,9 +633,7 @@ def test_detect_risk_checkpoint_url_and_text():
         def find_element(self, by, value):
             return FakeEl(self._body_text)
 
-    assert detect_risk_checkpoint(
-        FakeDriver("https://m.facebook.com/checkpoint/")
-    ).startswith("SMS_CHECKPOINT:")
+    assert detect_risk_checkpoint(FakeDriver("https://m.facebook.com/checkpoint/")).startswith("SMS_CHECKPOINT:")
     assert detect_risk_checkpoint(
         FakeDriver("https://m.facebook.com/", "Enter the verification code we sent")
     ).startswith("SMS_CHECKPOINT:")
@@ -697,12 +690,9 @@ def test_google_vision_disabled_skips_fallback(tmp_path, monkeypatch):
         "GOOGLE_VISION_API_KEY": "fake_google_key",
     }
     with patch.dict("os.environ", env, clear=False):
-        with patch("requests.get") as mock_get, \
-             patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
+        with patch("requests.get") as mock_get, patch("google.cloud.vision.ImageAnnotatorClient") as mock_client_cls:
             mock_get.return_value = MagicMock(status_code=200, content=b"bytes")
-            matched_kw, _, _ = analyze_post_images_with_vision(
-                conn, ["http://example.com/img.jpg"], ["plant"]
-            )
+            matched_kw, _, _ = analyze_post_images_with_vision(conn, ["http://example.com/img.jpg"], ["plant"])
             assert matched_kw is None
             mock_client_cls.assert_not_called()
     conn.close()
@@ -1225,14 +1215,11 @@ def test_funnel_still_skips_vision_when_cache_has_no_match(
     conn.commit()
 
     from scraper.matching_rules import matching_rules_fingerprint
+
     img_url = "http://cdn.example.com/chair.jpg"
     url_hash = scr.hash_image_url(img_url)
-    rules_fingerprint = matching_rules_fingerprint(
-        ["treadmill"], [], [], vision_on_text_miss=True
-    )
-    scr.upsert_vision_image_cache(
-        conn, url_hash, img_url, None, None, None, rules_fingerprint=rules_fingerprint
-    )
+    rules_fingerprint = matching_rules_fingerprint(["treadmill"], [], [], vision_on_text_miss=True)
+    scr.upsert_vision_image_cache(conn, url_hash, img_url, None, None, None, rules_fingerprint=rules_fingerprint)
 
     mock_check_session.return_value = (True, "OK")
     mock_container = MagicMock()
@@ -1433,22 +1420,29 @@ def test_save_posts_records_seen_post_on_match(mock_send_alert, tmp_path):
 
 def test_extract_post_id_group_posts_url():
     from scraper.facebook_parser import extract_post_id
+
     assert extract_post_id("https://www.facebook.com/groups/12345/posts/67890/?ref=share") == "67890"
     assert extract_post_id("https://www.facebook.com/groups/12345/permalink/67890/") == "67890"
 
+
 def test_extract_post_id_story_fbid():
     from scraper.facebook_parser import extract_post_id
+
     assert extract_post_id("https://m.facebook.com/story.php?story_fbid=556677&id=8899") == "556677"
     assert extract_post_id("https://m.facebook.com/story.php?multi_permalinks=112233&id=8899") == "112233"
 
+
 def test_extract_post_id_fbid():
     from scraper.facebook_parser import extract_post_id
+
     assert extract_post_id("https://www.facebook.com/photo.php?fbid=999888") == "999888"
     assert extract_post_id("https://www.facebook.com/watch/?v=777666") == "777666"
     assert extract_post_id("https://www.facebook.com/groups/123/posts/abc_def123/") == "abc_def123"
 
+
 def test_extract_post_from_html_snapshot_basic_post():
     from scraper.facebook_parser import _extract_post_from_html_snapshot
+
     html = """
     <div role="article">
         <h2><strong>John Doe</strong></h2>
@@ -1466,8 +1460,10 @@ def test_extract_post_from_html_snapshot_basic_post():
     # candidate_url should be set for /posts/ anchors
     assert candidate_url is not None and "77777" in candidate_url
 
+
 def test_extract_post_from_html_snapshot_image_only():
     from scraper.facebook_parser import _extract_post_from_html_snapshot
+
     html = """
     <div role="article">
         <h3><strong>Jane Smith</strong></h3>
@@ -1485,72 +1481,73 @@ def test_extract_post_from_html_snapshot_image_only():
     # candidate_url should be set for /permalink/ anchors
     assert candidate_url is not None and "88888" in candidate_url
 
+
 def test_collect_post_containers_uses_fallback_when_primary_empty():
     from unittest.mock import MagicMock
     from scraper.facebook_parser import collect_post_containers
-    
+
     mock_driver = MagicMock()
-    
+
     mock_el = MagicMock()
     mock_el.id = "elem123"
-    
+
     def side_effect(by, query):
         if by == "xpath":
             return []
         if by == "css selector" and query == "div[role='article']":
             return [mock_el]
         return []
-        
+
     mock_driver.find_elements.side_effect = side_effect
-    
+
     containers = collect_post_containers(mock_driver)
     assert len(containers) == 1
     assert containers[0] == mock_el
 
+
 def test_adaptive_scroll_stops_after_no_growth():
     from unittest.mock import MagicMock
     from scraper.browser import scroll_feed_adaptive
-    
+
     mock_driver = MagicMock()
     mock_driver.execute_script.return_value = 800
-    
+
     mock_collector = MagicMock(return_value=[MagicMock(), MagicMock()])
-    
+
     res = scroll_feed_adaptive(
-        mock_driver,
-        target_candidates=10,
-        max_scrolls=5,
-        base_delay=0.1,
-        no_growth_limit=2,
-        collector=mock_collector
+        mock_driver, target_candidates=10, max_scrolls=5, base_delay=0.1, no_growth_limit=2, collector=mock_collector
     )
-    
+
     assert res["scrolls"] == 2
     assert res["stopped_reason"] == "no_growth"
+
 
 def test_get_permalink_copy_link_uses_passed_card_not_author_lookup():
     from unittest.mock import MagicMock
     from scraper.facebook_parser import get_permalink_via_copy_link
-    
+
     mock_driver = MagicMock()
     mock_card = MagicMock()
     mock_more_btn = MagicMock()
     mock_card.find_element.return_value = mock_more_btn
-    
+
     mock_copy_btn = MagicMock()
     mock_copy_btn.text = "Copy link"
-    
+
     mock_driver.find_elements.return_value = [mock_copy_btn]
-    
-    mock_driver.execute_script.side_effect = lambda script, *args: "https://www.facebook.com/groups/123/posts/456" if "window.__last_copied_text" in script else None
-    
+
+    mock_driver.execute_script.side_effect = lambda script, *args: (
+        "https://www.facebook.com/groups/123/posts/456" if "window.__last_copied_text" in script else None
+    )
+
     canonical, fb_post_id = get_permalink_via_copy_link(mock_driver, mock_card, timeout=2)
-    
+
     assert canonical == "https://www.facebook.com/groups/123/posts/456"
     assert fb_post_id == "456"
-    
+
     mock_card.find_element.assert_called_once()
     mock_driver.find_element.assert_not_called()
+
 
 def test_post_processing_logs_operations(tmp_path):
     from scraper.db import init_db, insert_post_processing_log, prune_old_posts
@@ -1575,7 +1572,7 @@ def test_post_processing_logs_operations(tmp_path):
         matched=True,
         matched_keyword="baby",
         skip_reason=None,
-        process_log="Step 1: check keywords\nStep 2: matched!"
+        process_log="Step 1: check keywords\nStep 2: matched!",
     )
 
     cur = conn.cursor()
@@ -1598,7 +1595,7 @@ def test_post_processing_logs_operations(tmp_path):
             fb_post_id, signature, matched, matched_keyword, skip_reason, process_log
         ) VALUES ('old_run', ?, 'url', 'auth', 'time', 'body', '[]', 'id', 'sig', 0, NULL, 'reason', 'steps')
         """,
-        (eight_days_ago,)
+        (eight_days_ago,),
     )
     conn.commit()
 
@@ -1625,7 +1622,9 @@ def test_pushover_message_success():
         mock_resp.status_code = 200
         mock_post.return_value = mock_resp
 
-        success, msg = send_pushover_message("userkey123", "appkey123", "Test Message", "Test Title", "http://post.url", "dGVzdA==")
+        success, msg = send_pushover_message(
+            "userkey123", "appkey123", "Test Message", "Test Title", "http://post.url", "dGVzdA=="
+        )
         assert success is True
         assert msg == "Success"
         mock_post.assert_called_once()
@@ -1646,8 +1645,7 @@ def test_notifications_routing(tmp_path):
 
     # None provider
     set_setting(conn, "notification_provider", "none")
-    with patch("scraper.pushover.send_pushover_message") as mock_push, \
-         patch("smtplib.SMTP") as mock_smtp:
+    with patch("scraper.pushover.send_pushover_message") as mock_push, patch("smtplib.SMTP") as mock_smtp:
         send_alert(conn, "test_alert", "hello world")
         mock_push.assert_not_called()
         mock_smtp.assert_not_called()
@@ -2078,9 +2076,11 @@ def test_get_activity_timeseries_buckets_new_posts_and_hits():
     fd, db_path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     try:
-        with patch("scraper.db.get_db_path", return_value=db_path), \
-             patch("scraper.db.get_target_urls", return_value=[]), \
-             patch("scraper.db.get_keywords", return_value=[]):
+        with (
+            patch("scraper.db.get_db_path", return_value=db_path),
+            patch("scraper.db.get_target_urls", return_value=[]),
+            patch("scraper.db.get_keywords", return_value=[]),
+        ):
             init_db()
         conn = sqlite3.connect(db_path)
         cur = conn.cursor()

@@ -1,5 +1,6 @@
 # app/routers/debug.py
 """Debug DOM/screenshot dumps and login-debug artifact/bundle inspection endpoints."""
+
 import json
 import os
 import sqlite3
@@ -99,7 +100,7 @@ def get_login_debug_bundle(attempt_id: str, db: sqlite3.Connection = Depends(get
         FROM login_debug_bundles
         WHERE attempt_id = ?
         """,
-        (attempt_id,)
+        (attempt_id,),
     )
     row = cursor.fetchone()
     if not row:
@@ -135,9 +136,7 @@ def get_login_debug_bundle_manifest(attempt_id: str, db: sqlite3.Connection = De
 @router.get("/api/debug/login/bundles/{attempt_id}/download")
 def download_login_debug_bundle(attempt_id: str, db: sqlite3.Connection = Depends(get_db)):
     cursor = db.cursor()
-    cursor.execute(
-        "SELECT zip_blob, zip_path FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,)
-    )
+    cursor.execute("SELECT zip_blob, zip_path FROM login_debug_bundles WHERE attempt_id = ?", (attempt_id,))
     row = cursor.fetchone()
     if not row or (not row[0] and not row[1]):
         raise HTTPException(status_code=404, detail="Zip blob not found")
@@ -149,9 +148,7 @@ def download_login_debug_bundle(attempt_id: str, db: sqlite3.Connection = Depend
     if not zip_bytes:
         raise HTTPException(status_code=404, detail="Zip blob not found")
 
-    headers = {
-        "Content-Disposition": f'attachment; filename="login_bundle_{attempt_id}.zip"'
-    }
+    headers = {"Content-Disposition": f'attachment; filename="login_bundle_{attempt_id}.zip"'}
     return Response(content=zip_bytes, media_type="application/zip", headers=headers)
 
 

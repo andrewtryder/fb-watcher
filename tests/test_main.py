@@ -16,11 +16,13 @@ os.environ["TARGET_URL"] = ""
 
 from main import app, canonicalize_group_url
 
+
 @pytest.fixture(scope="module")
 def client():
     # Force DB initialization for testing
     import scraper.scraper as scr
     from scraper.config import get_settings
+
     get_settings().TARGET_URLS = []
     get_settings().DB_PATH = TEMP_DB_PATH
     # This module exercises the dashboard API against a real DB it mutates
@@ -28,24 +30,26 @@ def client():
     # no purpose here and only risks flakiness/slower tests.
     get_settings().RUN_WORKER_IN_WEB_PROCESS = False
     scr.init_db()
-    
+
     # Clean up any seeded groups/keywords to start fresh
     import sqlite3
+
     conn = sqlite3.connect(TEMP_DB_PATH)
     conn.execute("DELETE FROM keywords")
     conn.execute("DELETE FROM groups")
     conn.commit()
     conn.close()
-    
+
     with TestClient(app) as c:
         yield c
-        
+
     # Cleanup temp db after test execution
     if os.path.exists(TEMP_DB_PATH):
         try:
             os.remove(TEMP_DB_PATH)
         except OSError:
             pass
+
 
 @pytest.fixture
 def auth_cookie(client):
@@ -54,12 +58,22 @@ def auth_cookie(client):
     assert response.status_code == 303
     return response.cookies.get("session_token")
 
+
 def test_canonicalize_group_url():
     # Valid facebook urls
-    assert canonicalize_group_url("https://www.facebook.com/groups/123456/") == "https://m.facebook.com/groups/123456/?sorting_setting=CHRONOLOGICAL"
-    assert canonicalize_group_url("facebook.com/groups/abc?ref=share") == "https://m.facebook.com/groups/abc?ref=share&sorting_setting=CHRONOLOGICAL"
-    assert canonicalize_group_url("http://m.facebook.com/groups/foo-bar") == "https://m.facebook.com/groups/foo-bar?sorting_setting=CHRONOLOGICAL"
-    
+    assert (
+        canonicalize_group_url("https://www.facebook.com/groups/123456/")
+        == "https://m.facebook.com/groups/123456/?sorting_setting=CHRONOLOGICAL"
+    )
+    assert (
+        canonicalize_group_url("facebook.com/groups/abc?ref=share")
+        == "https://m.facebook.com/groups/abc?ref=share&sorting_setting=CHRONOLOGICAL"
+    )
+    assert (
+        canonicalize_group_url("http://m.facebook.com/groups/foo-bar")
+        == "https://m.facebook.com/groups/foo-bar?sorting_setting=CHRONOLOGICAL"
+    )
+
     # Invalid URLs
     with pytest.raises(ValueError):
         canonicalize_group_url("https://google.com")
@@ -74,6 +88,7 @@ def test_canonicalize_group_url():
         canonicalize_group_url("https://evilfacebook.com/groups/123456/")
     with pytest.raises(ValueError):
         canonicalize_group_url("https://notfacebook.com/groups/123456/")
+
 
 def test_unauthenticated_api(client):
     # API endpoints should fail without authorization
@@ -91,24 +106,29 @@ def test_auth_login_flow(client):
     response = client.post("/login", data={"password": "wrongpassword"})
     assert response.status_code == 200
     assert "Invalid Password" in response.text
-    
+
     # Correct password redirect
     response = client.post("/login", data={"password": "testpassword"}, follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/"
 
+
 def test_group_crud(client, auth_cookie):
     cookies = {"session_token": auth_cookie}
-    
+
     # Add a group
-    add_response = client.post("/api/groups", data={
-        "name": "Test Neighborhood Group",
-        "url": "https://www.facebook.com/groups/testneighborhood/?ref=share"
-    }, cookies=cookies)
+    add_response = client.post(
+        "/api/groups",
+        data={"name": "Test Neighborhood Group", "url": "https://www.facebook.com/groups/testneighborhood/?ref=share"},
+        cookies=cookies,
+    )
     assert add_response.status_code == 200
     assert add_response.json()["status"] == "success"
-    assert add_response.json()["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share&sorting_setting=CHRONOLOGICAL"
-    
+    assert (
+        add_response.json()["url"]
+        == "https://m.facebook.com/groups/testneighborhood/?ref=share&sorting_setting=CHRONOLOGICAL"
+    )
+
     # Get group list
     list_response = client.get("/api/groups", cookies=cookies)
     assert list_response.status_code == 200
@@ -117,14 +137,12 @@ def test_group_crud(client, auth_cookie):
     assert groups[0]["name"] == "Test Neighborhood Group"
     assert groups[0]["url"] == "https://m.facebook.com/groups/testneighborhood/?ref=share&sorting_setting=CHRONOLOGICAL"
     group_id = groups[0]["id"]
-    
+
     # Add a global keyword
-    add_kw = client.post("/api/keywords", data={
-        "word": "baby clothes"
-    }, cookies=cookies)
+    add_kw = client.post("/api/keywords", data={"word": "baby clothes"}, cookies=cookies)
     assert add_kw.status_code == 200
     assert add_kw.json()["status"] == "success"
-    
+
     # List keywords
     kw_list = client.get("/api/keywords", cookies=cookies)
     assert kw_list.status_code == 200
@@ -132,14 +150,12 @@ def test_group_crud(client, auth_cookie):
     assert len(kws) == 1
     assert kws[0]["word"] == "baby clothes"
     kw_id = kws[0]["id"]
-    
+
     # Update group name
-    update_group = client.post(f"/api/groups/{group_id}", data={
-        "name": "Updated Neighborhood Group"
-    }, cookies=cookies)
+    update_group = client.post(f"/api/groups/{group_id}", data={"name": "Updated Neighborhood Group"}, cookies=cookies)
     assert update_group.status_code == 200
     assert update_group.json()["status"] == "success"
-    
+
     # Verify group name updated
     list_response_updated = client.get("/api/groups", cookies=cookies)
     assert list_response_updated.json()[0]["name"] == "Updated Neighborhood Group"
@@ -147,30 +163,35 @@ def test_group_crud(client, auth_cookie):
     # Delete keyword
     del_kw = client.delete(f"/api/keywords/{kw_id}", cookies=cookies)
     assert del_kw.status_code == 200
-    
+
     # Delete group
     del_group = client.delete(f"/api/groups/{group_id}", cookies=cookies)
     assert del_group.status_code == 200
-    
+
     # Verify group is deleted
     list_response2 = client.get("/api/groups", cookies=cookies)
     assert len(list_response2.json()) == 0
 
+
 def test_settings_api(client, auth_cookie):
     cookies = {"session_token": auth_cookie}
-    
+
     # Save settings
     with patch.dict("os.environ", {"SMTP_PASSWORD": "mysecretpassword"}):
-        save_resp = client.post("/api/settings", data={
-            "smtp_user": "test@gmail.com",
-            "alert_recipient": "recv@gmail.com",
-            "smtp_password": "some_other_password",
-            "notification_provider": "pushover",
-            "pushover_user_key": "u123",
-            "pushover_app_key": "a123"
-        }, cookies=cookies)
+        save_resp = client.post(
+            "/api/settings",
+            data={
+                "smtp_user": "test@gmail.com",
+                "alert_recipient": "recv@gmail.com",
+                "smtp_password": "some_other_password",
+                "notification_provider": "pushover",
+                "pushover_user_key": "u123",
+                "pushover_app_key": "a123",
+            },
+            cookies=cookies,
+        )
         assert save_resp.status_code == 200
-        
+
         # Get settings
         get_resp = client.get("/api/settings", cookies=cookies)
         assert get_resp.status_code == 200
@@ -178,24 +199,28 @@ def test_settings_api(client, auth_cookie):
         assert settings["smtp_user"] == "test@gmail.com"
         assert settings["alert_recipient"] == "recv@gmail.com"
         assert settings["has_password"] is True
-        assert settings["notification_provider"] == "pushover"
-        assert settings["pushover_user_key"] == "u123"
-        assert settings["pushover_app_key"] == "a123"
+        assert settings["has_pushover_user_key"] is True
+        assert settings["has_pushover_app_key"] is True
+        assert settings["pushover_user_key"] == "••••••••"
+        assert settings["pushover_app_key"] == "••••••••"
+        assert "u123" not in settings["pushover_user_key"]
+        assert "a123" not in settings["pushover_app_key"]
         assert "smtp_password" not in settings  # Never returns the password
-        
+
         # Test notification endpoint
         with patch("scraper.pushover.send_pushover_message", return_value=(True, "Success")) as mock_push:
-            test_resp = client.post("/api/test-notification", data={
-                "notification_provider": "pushover",
-                "pushover_user_key": "u123",
-                "pushover_app_key": "a123"
-            }, cookies=cookies)
+            test_resp = client.post(
+                "/api/test-notification",
+                data={"notification_provider": "pushover", "pushover_user_key": "u123", "pushover_app_key": "a123"},
+                cookies=cookies,
+            )
             assert test_resp.status_code == 200
             assert test_resp.json()["status"] == "success"
             mock_push.assert_called_once()
-        
+
         # Query DB directly to prove smtp_password was not written
         import sqlite3
+
         conn = sqlite3.connect(TEMP_DB_PATH)
         cur = conn.cursor()
         cur.execute("SELECT value FROM settings WHERE key = 'smtp_password'")
@@ -203,16 +228,17 @@ def test_settings_api(client, auth_cookie):
         conn.close()
         assert row is None
 
+
 def test_posts_and_screenshots(client, auth_cookie):
     cookies = {"session_token": auth_cookie}
-    
+
     # Check listing posts
     resp = client.get("/api/posts", cookies=cookies)
     assert resp.status_code == 200
     posts = resp.json()
     assert set(posts) >= {"items", "total", "limit", "offset"}
     assert isinstance(posts["items"], list)
-    
+
     # 404 for invalid screenshot
     resp_screenshot = client.get("/api/posts/99999/screenshot", cookies=cookies)
     assert resp_screenshot.status_code == 404
@@ -220,34 +246,34 @@ def test_posts_and_screenshots(client, auth_cookie):
 
 def test_debug_endpoints(client, auth_cookie):
     cookies = {"session_token": auth_cookie}
-    
+
     # Ensure 404 when file does not exist
     dom_path = "/tmp/fb_dom_dump.html"
     scr_path = "/tmp/fb_last_page.png"
-    
+
     if os.path.exists(dom_path):
         os.remove(dom_path)
     if os.path.exists(scr_path):
         os.remove(scr_path)
-        
+
     assert client.get("/api/debug/dom", cookies=cookies).status_code == 404
     assert client.get("/api/debug/screenshot", cookies=cookies).status_code == 404
-    
+
     # Write mock files and verify content
     with open(dom_path, "w", encoding="utf-8") as f:
         f.write("<html>Mock DOM</html>")
-        
+
     with open(scr_path, "wb") as f:
         f.write(b"Mock Screenshot Data")
-        
+
     resp_dom = client.get("/api/debug/dom", cookies=cookies)
     assert resp_dom.status_code == 200
     assert resp_dom.text == "<html>Mock DOM</html>"
-    
+
     resp_scr = client.get("/api/debug/screenshot", cookies=cookies)
     assert resp_scr.status_code == 200
     assert resp_scr.content == b"Mock Screenshot Data"
-    
+
     # Cleanup
     if os.path.exists(dom_path):
         os.remove(dom_path)
@@ -335,6 +361,7 @@ def test_bulk_delete_posts(client, auth_cookie):
 
     # Unmatched post should remain
     import sqlite3
+
     conn = sqlite3.connect(TEMP_DB_PATH)
     cur = conn.cursor()
     cur.execute("SELECT COUNT(*) FROM posts WHERE matched_keyword IS NULL")
@@ -465,6 +492,8 @@ def test_status_vision_usage(client, auth_cookie):
         "azure_vision_usage_count",
         "google_vision_usage_month",
         "google_vision_usage_count",
+        "azure_vision_monthly_limit",
+        "google_vision_monthly_limit",
     ):
         cur.execute("DELETE FROM settings WHERE key = ?", (key,))
     cur.execute(
@@ -592,9 +621,7 @@ def test_init_db_creates_post_indexes(monkeypatch):
         monkeypatch.setattr(get_settings(), "DB_PATH", db_path)
         conn = scr.init_db()
         cur = conn.cursor()
-        cur.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'posts'"
-        )
+        cur.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'posts'")
         index_names = {row[0] for row in cur.fetchall()}
         conn.close()
         assert "idx_posts_matched_keyword" in index_names
@@ -626,7 +653,7 @@ def test_post_processing_logs_api(client, auth_cookie):
         matched=True,
         matched_keyword="stroller",
         skip_reason=None,
-        process_log="Matched!"
+        process_log="Matched!",
     )
     insert_post_processing_log(
         conn,
@@ -641,7 +668,7 @@ def test_post_processing_logs_api(client, auth_cookie):
         matched=False,
         matched_keyword=None,
         skip_reason="No match",
-        process_log="Missed"
+        process_log="Missed",
     )
     conn.close()
 
@@ -655,7 +682,7 @@ def test_post_processing_logs_api(client, auth_cookie):
     assert resp.status_code == 200
     data = resp.json()
     assert len(data) == 2
-    
+
     # Check ordering (descending scraped_at)
     assert data[0]["author"] == "Bob"
     assert data[0]["matched"] == 0

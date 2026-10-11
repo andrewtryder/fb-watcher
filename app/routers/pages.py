@@ -1,5 +1,6 @@
 # app/routers/pages.py
 """Auth routes and top-level HTML pages."""
+
 from fastapi import APIRouter, Request, Form, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates

@@ -1,5 +1,6 @@
 # app/routers/groups.py
 """Facebook group CRUD endpoints."""
+
 import sqlite3
 import urllib.parse
 from datetime import datetime, UTC
@@ -69,7 +70,7 @@ def add_group(name: str = Form(...), url: str = Form(...), db: sqlite3.Connectio
     try:
         cursor.execute(
             "INSERT INTO groups (name, url, created_at) VALUES (?, ?, ?)",
-            (clean_name, canonical_url, datetime.now(UTC).isoformat())
+            (clean_name, canonical_url, datetime.now(UTC).isoformat()),
         )
         db.commit()
     except sqlite3.IntegrityError:

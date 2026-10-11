@@ -8,6 +8,7 @@ Freecycle / buy-nothing post classification.
   - confidence: "high" | "medium" | "low"
   - matched_terms: list of matched terms that contributed
 """
+
 import re
 from typing import Any
 
@@ -35,7 +36,7 @@ _CURB_ALERT_TERMS = [
 
 _WANTED_TERMS = [
     r"\bwanted\b",
-    r"\biso\b",           # In Search Of
+    r"\biso\b",  # In Search Of
     r"\blooking\s+for\b",
     r"\bseeking\b",
     r"\bin\s+search\s+of\b",

@@ -3,6 +3,7 @@ introduced for the web/worker process split (see README's "Process split"
 section). Exercises the module's signal wiring and its delegation to
 scraper.jobs.main_loop() without actually running a real scrape cycle.
 """
+
 import signal
 from unittest.mock import patch
 
@@ -40,6 +41,7 @@ def test_sigterm_handler_is_wired_to_the_actual_signal(mock_main_loop):
         worker._stop_event.clear()
         worker.main()
         import os
+
         os.kill(os.getpid(), signal.SIGTERM)
         assert worker._stop_event.is_set()
     finally:

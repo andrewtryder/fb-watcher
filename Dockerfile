@@ -25,14 +25,17 @@ RUN wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd6
     && rm google-chrome-stable_current_amd64.deb \
     && rm -rf /var/lib/apt/lists/*
 
+# Install uv for reproducible locked dependency installation
+COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /bin/uv
+
 WORKDIR /app
 
-# Copy the full build context once, then install. This app's package build
-# (setuptools packages=["app", "scraper"]) needs the whole source tree
-# present anyway, so a single COPY + install afterwards is simpler than
-# copying dependency-relevant files twice.
+# Copy the full build context once, then install from uv.lock
 COPY . .
-RUN pip install --no-cache-dir .
+RUN uv sync --frozen --no-dev
+
+# Place virtual environment in PATH
+ENV PATH="/app/.venv/bin:$PATH"
 
 # Make entrypoint script executable
 RUN chmod +x entrypoint.sh

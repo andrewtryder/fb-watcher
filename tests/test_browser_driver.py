@@ -3,6 +3,14 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 
 from scraper.browser import ensure_driver
+import scraper.browser as browser_mod
+
+
+@pytest.fixture(autouse=True)
+def reset_active_driver():
+    browser_mod._active_driver = None
+    yield
+    browser_mod._active_driver = None
 
 
 @patch("scraper.browser.inject_cookies_from_file")

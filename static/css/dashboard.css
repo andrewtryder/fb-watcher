@@ -1,0 +1,109 @@
+/* ==========================================================================
+   FB Watcher Dashboard - Core Styles
+   ========================================================================== */
+
+:root {
+    --bg-color: #15121b;
+    --on-bg-color: #e8dfee;
+    --surface-variant: #37333e;
+    --outline-variant: #4a4455;
+    --primary: #d2bbff;
+}
+
+body {
+    background-color: var(--bg-color);
+    color: var(--on-bg-color);
+    font-family: 'Geist', sans-serif;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: var(--surface-variant);
+    border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: var(--outline-variant);
+}
+
+/* Keyword Chips */
+.kw-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    background: rgba(210, 187, 255, 0.12);
+    border: 1px solid rgba(210, 187, 255, 0.25);
+    border-radius: 99px;
+    font-size: 12px;
+    color: var(--primary);
+    font-family: 'JetBrains Mono', monospace;
+}
+
+.kw-chip button {
+    line-height: 1;
+    opacity: 0.6;
+    transition: opacity 0.15s;
+    cursor: pointer;
+    background: none;
+    border: none;
+    color: inherit;
+    padding: 0;
+}
+
+.kw-chip button:hover {
+    opacity: 1;
+}
+
+/* Post Preview & Highlights */
+.post-text-preview {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.match-highlight {
+    background: rgba(255, 183, 132, 0.28);
+    color: #ffdcc6;
+    border-radius: 2px;
+    padding: 0 2px;
+}
+
+/* Animations */
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+    to {
+        opacity: 1;
+        transform: none;
+    }
+}
+
+.post-card {
+    animation: fadeIn 0.25s ease;
+}
+
+@keyframes spin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.animate-spin {
+    animation: spin 1s linear infinite;
+}

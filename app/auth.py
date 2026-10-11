@@ -10,6 +10,9 @@ from collections import defaultdict, deque
 from fastapi import Request, HTTPException, status
 
 from scraper.logging import log
+from scraper.config import load_dotenv_if_present, parse_env_str
+
+load_dotenv_if_present()
 
 SESSION_COOKIE_NAME = "session_token"
 SESSION_COOKIE_MAX_AGE = 30 * 24 * 60 * 60  # 30 days
@@ -22,12 +25,14 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # ENVIRONMENT=production) as "this is a real deployment", which is when we
 # refuse to fall back to an insecure default password and start requiring
 # secure cookies.
-IS_PRODUCTION = bool(os.environ.get("FLY_APP_NAME")) or os.environ.get("ENVIRONMENT", "").strip().lower() == "production"
+IS_PRODUCTION = (
+    bool(os.environ.get("FLY_APP_NAME")) or os.environ.get("ENVIRONMENT", "").strip().lower() == "production"
+)
 IS_TESTING = os.environ.get("FB_WATCHER_TESTING") == "1"
 
 
 def _resolve_web_password() -> str:
-    raw = os.getenv("WEB_PASSWORD", "").strip("'\"").strip()
+    raw = parse_env_str("WEB_PASSWORD", "")
     if raw:
         return raw
     if IS_PRODUCTION:
@@ -43,7 +48,7 @@ def _resolve_web_password() -> str:
 
 
 def _resolve_session_secret() -> str:
-    raw = os.getenv("SESSION_SECRET", "").strip("'\"").strip()
+    raw = parse_env_str("SESSION_SECRET", "")
     if raw:
         return raw
     if IS_PRODUCTION:
@@ -79,10 +84,7 @@ def is_authenticated(request: Request) -> bool:
 
 def verify_api_auth(request: Request):
     if not is_authenticated(request):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Not authenticated"
-        )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
 
 
 def set_session_cookie(response) -> None:

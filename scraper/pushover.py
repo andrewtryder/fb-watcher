@@ -3,6 +3,7 @@ import base64
 import requests
 from scraper.logging import log
 
+
 def send_pushover_message(
     user_key: str,
     app_key: str,

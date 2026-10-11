@@ -1,5 +1,6 @@
 # app/routers/posts.py
 """Matched-post CRUD, screenshots, post-processing decision logs, and activity stats."""
+
 import base64
 import json
 import sqlite3
@@ -7,11 +8,11 @@ import urllib.parse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-import scraper.scraper as scr
 from app.auth import verify_api_auth, verify_csrf
 from app.db import get_db
 from app.models import BulkDeleteRequest
 from scraper.blob_store import delete_post_screenshot_file, load_post_screenshot_bytes
+from scraper.db import get_activity_timeseries
 from scraper.facebook_parser import filter_display_media_urls
 
 router = APIRouter(dependencies=[Depends(verify_api_auth), Depends(verify_csrf)])
@@ -62,7 +63,7 @@ def get_stats_timeseries(
     db: sqlite3.Connection = Depends(get_db),
     days: int = Query(default=7, ge=1, le=30),
 ):
-    groups = scr.get_activity_timeseries(db, days=days)
+    groups = get_activity_timeseries(db, days=days)
     return {"days": days, "groups": groups}
 
 
@@ -73,7 +74,7 @@ def list_post_processing_logs(
     offset: int = Query(default=0, ge=0),
     matched: int | None = Query(default=None, description="0 = unmatched/skipped, 1 = matched"),
     group_url: str | None = Query(default=None),
-    search: str | None = Query(default=None)
+    search: str | None = Query(default=None),
 ):
     cursor = db.cursor()
     query = """
@@ -146,9 +147,7 @@ def list_posts(
         params.append(matched_keyword)
     if search:
         search_val = f"%{search}%"
-        conditions.append(
-            "(p.author LIKE ? OR p.body LIKE ? OR p.matched_keyword LIKE ? OR p.fb_post_id LIKE ?)"
-        )
+        conditions.append("(p.author LIKE ? OR p.body LIKE ? OR p.matched_keyword LIKE ? OR p.fb_post_id LIKE ?)")
         params.extend([search_val] * 4)
 
     where_sql = f" WHERE {' AND '.join(conditions)}" if conditions else ""

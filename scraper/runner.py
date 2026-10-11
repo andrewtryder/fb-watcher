@@ -10,6 +10,7 @@ and worker into separate services), but it does make the current in-process
 approach shut down cleanly on SIGTERM/app shutdown instead of being killed
 mid-cycle.
 """
+
 import threading
 
 from scraper.logging import log
@@ -31,6 +32,7 @@ class ScraperRunner:
         target = self._target
         if target is None:
             from scraper.jobs import main_loop
+
             target = main_loop
 
         self._stop_event.clear()
@@ -46,13 +48,14 @@ class ScraperRunner:
     def stop(self, timeout: float = 30.0) -> None:
         if not self.is_alive():
             return
-        log("[runner] Stopping scraper thread (waiting up to "
-            f"{timeout}s for the current cycle to finish)...")
+        log(f"[runner] Stopping scraper thread (waiting up to {timeout}s for the current cycle to finish)...")
         self._stop_event.set()
         self._thread.join(timeout=timeout)
         if self._thread.is_alive():
-            log("[runner] WARNING: scraper thread did not stop within timeout; it will be "
-                "killed when the process exits.")
+            log(
+                "[runner] WARNING: scraper thread did not stop within timeout; it will be "
+                "killed when the process exits."
+            )
         else:
             log("[runner] Scraper thread stopped cleanly")
 
