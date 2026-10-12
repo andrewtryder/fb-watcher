@@ -25,6 +25,7 @@ from scraper.db import (
     hash_image_url,
     increment_vision_usage,
     init_db,
+    link_valid_from_status,
     mark_alert_sent,
     record_seen_post,
     save_posts,
@@ -33,6 +34,93 @@ from scraper.db import (
     upsert_vision_image_cache,
 )
 from scraper.scrape_types import ScrapedMatch
+
+
+def test_link_valid_from_status_mapping():
+    assert link_valid_from_status("valid", "https://www.facebook.com/groups/g/posts/1/") == 1
+    assert link_valid_from_status("invalid", "https://www.facebook.com/groups/g/posts/1/") == 0
+    assert link_valid_from_status("unverified", "https://www.facebook.com/groups/g/posts/1/") is None
+    assert link_valid_from_status("unavailable", "https://www.facebook.com/groups/g/posts/1/") is None
+    assert link_valid_from_status("unknown", "https://www.facebook.com/groups/g/posts/1/") is None
+    assert link_valid_from_status("valid", None) is None
+    assert link_valid_from_status(None, "https://www.facebook.com/groups/g/posts/1/") is None
+
+
+def test_save_posts_persists_link_valid_by_resolution_status(test_db):
+    """Verified links are 1; unverified/invalid/missing stay NULL or 0 as appropriate."""
+    group_url = "https://m.facebook.com/groups/link_valid_group"
+
+    verified = ScrapedMatch(
+        signature="v1|author|verified post",
+        fb_post_id="1111111111",
+        url="https://www.facebook.com/groups/link_valid_group/posts/1111111111/",
+        fb_post_time="1h",
+        author="Author",
+        body="verified post free couch",
+        image_urls=[],
+        group_url=group_url,
+        screenshot_b64=None,
+        matched_keyword="couch",
+        link_status="valid",
+        link_source="html_anchor",
+    )
+    unverified = ScrapedMatch(
+        signature="u1|author|unverified post",
+        fb_post_id="2222222222",
+        url="https://www.facebook.com/groups/link_valid_group/posts/2222222222/",
+        fb_post_time="1h",
+        author="Author",
+        body="unverified post free couch",
+        image_urls=[],
+        group_url=group_url,
+        screenshot_b64=None,
+        matched_keyword="couch",
+        link_status="unverified",
+        link_source="constructed_from_post_id",
+    )
+    invalid = ScrapedMatch(
+        signature="i1|author|invalid post",
+        fb_post_id="3333333333",
+        url="https://www.facebook.com/groups/link_valid_group/posts/3333333333/",
+        fb_post_time="1h",
+        author="Author",
+        body="invalid post free couch",
+        image_urls=[],
+        group_url=group_url,
+        screenshot_b64=None,
+        matched_keyword="couch",
+        link_status="invalid",
+        link_source="copy_link",
+        link_error="resolved URL was not a post permalink",
+    )
+    missing = ScrapedMatch(
+        signature="m1|author|missing url post",
+        fb_post_id="4444444444",
+        url=None,
+        fb_post_time="1h",
+        author="Author",
+        body="missing url post free couch",
+        image_urls=[],
+        group_url=group_url,
+        screenshot_b64=None,
+        matched_keyword="couch",
+        link_status="unavailable",
+        link_source="unavailable",
+    )
+
+    assert save_posts(test_db, [verified, unverified, invalid, missing], ["couch"], "Link Valid Group") == 4
+
+    cur = test_db.cursor()
+    cur.execute(
+        "SELECT fb_post_id, link_status, link_valid, url FROM posts WHERE group_url = ? ORDER BY fb_post_id",
+        (group_url,),
+    )
+    rows = {row[0]: row for row in cur.fetchall()}
+    assert rows["1111111111"][1] == "valid" and rows["1111111111"][2] == 1
+    assert rows["2222222222"][1] == "unverified" and rows["2222222222"][2] is None
+    assert rows["2222222222"][3] is not None  # URL still stored for Pushover deep-link
+    assert rows["3333333333"][1] == "invalid" and rows["3333333333"][2] == 0
+    assert rows["4444444444"][1] == "unavailable" and rows["4444444444"][2] is None
 
 
 @pytest.fixture

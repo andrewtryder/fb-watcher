@@ -49,7 +49,7 @@ def _post_row_to_dict(row: sqlite3.Row) -> dict:
     post["image_urls"] = json.dumps(media_urls)
     post["screenshot_available"] = has_screenshot
     post["screenshot_url"] = f"/api/posts/{post['id']}/screenshot" if has_screenshot else None
-    post["link_status"] = post.get("link_status") or ("valid" if post.get("url") else "unavailable")
+    post["link_status"] = post.get("link_status") or ("unverified" if post.get("url") else "unavailable")
     post["link_source"] = post.get("link_source") or ("html_anchor" if post.get("url") else "unavailable")
     post["link_error"] = post.get("link_error")
     post["link_valid"] = post.get("link_valid")

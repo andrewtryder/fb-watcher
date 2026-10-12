@@ -11,7 +11,7 @@ def send_pushover_message(
     title: str = "FB Watcher Alert",
     url: str = None,
     screenshot_base64: str = None,
-    url_title: str = "Open Post on Facebook",
+    url_title: str = "View Facebook Post",
 ) -> tuple[bool, str]:
     """Send an alert message via the Pushover API, optionally with an attachment image."""
     if not user_key or not app_key:

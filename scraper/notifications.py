@@ -14,6 +14,10 @@ from scraper.db import set_setting
 from scraper.resilience import smtp_breaker
 from scraper.state import health_state
 from scraper.blob_store import load_post_screenshot_base64
+from scraper.post_identity import is_post_permalink
+
+POST_URL_TITLE = "View Facebook Post"
+GROUP_URL_TITLE = "Open Facebook Group"
 
 
 @dataclass(frozen=True)
@@ -70,7 +74,7 @@ def send_alert(
     subject_prefix: str = "",
     screenshot_base64: str = None,
     post_url: str = None,
-    post_url_label: str = "Open Post in Facebook",
+    post_url_label: str = POST_URL_TITLE,
     author: str = None,
     keyword: str = None,
     body_snippet: str = None,
@@ -355,9 +359,21 @@ def dispatch_pending_alerts(conn, group_name: str | None = None) -> int:
 
         match_rationale = f'Keyword match in post text: "{matched_keyword}"'
         alert_images_b64 = [screenshot_b64] if screenshot_b64 else []
-        navigation_url = url or row_group_url
-        navigation_label = "Open Post in Facebook" if url else "Open Facebook group"
-        navigation_target = url or f"post permalink unavailable; using group link: {row_group_url}"
+
+        # Only treat genuine post permalinks as the deep link. A group homepage
+        # must never be labeled as a post URL.
+        if url and is_post_permalink(url):
+            navigation_url = url
+            navigation_label = POST_URL_TITLE
+            navigation_target = f"View post: {url}"
+        elif row_group_url:
+            navigation_url = row_group_url
+            navigation_label = GROUP_URL_TITLE
+            navigation_target = f"exact post link unavailable; open Facebook group instead: {row_group_url}"
+        else:
+            navigation_url = None
+            navigation_label = GROUP_URL_TITLE
+            navigation_target = "exact post link unavailable"
 
         try:
             result = send_alert(

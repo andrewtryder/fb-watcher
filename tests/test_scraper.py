@@ -31,6 +31,10 @@ def test_extract_post_id():
     assert extract_post_id("https://www.facebook.com/share/p/18aL9e94t2/?mibextid=NSMWBT") == "18aL9e94t2"
     assert extract_post_id(None) is None
     assert extract_post_id("https://google.com") is None
+    # Never trust post-shaped paths on non-Facebook origins.
+    assert extract_post_id("https://example.com/groups/testgroup/posts/12345/") is None
+    assert extract_post_id("https://facebook.com.evil.com/groups/testgroup/posts/12345/") is None
+    assert extract_post_id("ftp://www.facebook.com/groups/testgroup/posts/12345/") is None
 
 
 def test_canonicalize_url():
@@ -1536,9 +1540,14 @@ def test_get_permalink_copy_link_uses_passed_card_not_author_lookup():
 
     mock_driver.find_elements.return_value = [mock_copy_btn]
 
-    mock_driver.execute_script.side_effect = lambda script, *args: (
-        "https://www.facebook.com/groups/123/posts/456" if "window.__last_copied_text" in script else None
-    )
+    def _exec(script, *args):
+        if "return !!window.__copy_link_interceptor" in script:
+            return True
+        if "return window.__last_copied_text" in script:
+            return "https://www.facebook.com/groups/123/posts/456"
+        return None
+
+    mock_driver.execute_script.side_effect = _exec
 
     canonical, fb_post_id = get_permalink_via_copy_link(mock_driver, mock_card, timeout=2)
 
@@ -1774,8 +1783,8 @@ def test_dispatch_pending_alert_without_permalink_uses_group_link(mock_push, tmp
 
     assert count == 1
     assert mock_push.call_args.kwargs["url"] == "https://m.facebook.com/groups/test"
-    assert mock_push.call_args.kwargs["url_title"] == "Open Facebook group"
-    assert "post permalink unavailable" in mock_push.call_args.kwargs["message"]
+    assert mock_push.call_args.kwargs["url_title"] == "Open Facebook Group"
+    assert "exact post link unavailable" in mock_push.call_args.kwargs["message"]
     assert "https://m.facebook.com/groups/test" in mock_push.call_args.kwargs["message"]
     cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
     assert cur.fetchone()[0] == 1
@@ -1829,7 +1838,7 @@ def test_dispatch_pending_alert_with_permalink_uses_exact_post_url(mock_push, tm
 
     assert count == 1
     assert mock_push.call_args.kwargs["url"] == post_url
-    assert mock_push.call_args.kwargs["url_title"] == "Open Post in Facebook"
+    assert mock_push.call_args.kwargs["url_title"] == "View Facebook Post"
     assert post_url in mock_push.call_args.kwargs["message"]
     cur.execute("SELECT alert_sent FROM posts WHERE id = 1")
     assert cur.fetchone()[0] == 1

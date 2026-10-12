@@ -25,8 +25,10 @@ from scraper.post_identity import (
     construct_group_post_url,
     expand_signature_aliases,
     extract_post_id,
+    is_post_permalink,
     make_post_signature,
     normalize_media_url,
+    urls_refer_to_same_post,
 )
 
 
@@ -39,6 +41,9 @@ class TestPostIdentity:
         assert extract_post_id("https://facebook.com/share/p/889900/") == "889900"
         assert extract_post_id(None) is None
         assert extract_post_id("") is None
+        assert extract_post_id("https://www.facebook.com/profile.php?id=4455") is None
+        assert extract_post_id("https://www.facebook.com/groups/123/") is None
+        assert not is_post_permalink("https://www.facebook.com/groups/123/")
 
     def test_canonicalize_url(self):
         url = "https://m.facebook.com/groups/freecycle/posts/12345/?ref=share&tracking=xyz#somehash"
@@ -55,6 +60,35 @@ class TestPostIdentity:
         assert res == "https://www.facebook.com/groups/freecyclesandown/posts/998877/"
         assert construct_group_post_url(None, "123") is None
         assert construct_group_post_url("https://othersite.com/foo", "123") is None
+
+    def test_urls_refer_to_same_post(self):
+        a = "https://m.facebook.com/groups/g/posts/12345/?ref=share"
+        b = "https://www.facebook.com/groups/g/permalink/12345/"
+        other = "https://www.facebook.com/groups/g/posts/99999/"
+        assert urls_refer_to_same_post(a, b) is True
+        assert urls_refer_to_same_post(a, other) is False
+        assert urls_refer_to_same_post(a, "https://www.facebook.com/groups/g/") is False
+        assert urls_refer_to_same_post(a, "https://www.facebook.com/") is False
+
+    def test_urls_refer_to_same_post_rejects_external_and_lookalike_hosts(self):
+        fb = "https://www.facebook.com/groups/testgroup/posts/12345/"
+        external = "https://example.com/groups/testgroup/posts/12345/"
+        lookalike = "https://facebook.com.evil.com/groups/testgroup/posts/12345/"
+        non_http = "ftp://www.facebook.com/groups/testgroup/posts/12345/"
+        mbasic = "https://mbasic.facebook.com/groups/testgroup/posts/12345/"
+        mobile = "https://m.facebook.com/groups/testgroup/permalink/12345/"
+
+        assert extract_post_id(external) is None
+        assert extract_post_id(lookalike) is None
+        assert extract_post_id(non_http) is None
+
+        assert urls_refer_to_same_post(fb, external) is False
+        assert urls_refer_to_same_post(fb, lookalike) is False
+        assert urls_refer_to_same_post(fb, non_http) is False
+        assert urls_refer_to_same_post(fb, "not a url") is False
+        assert urls_refer_to_same_post(fb, mbasic) is True
+        assert urls_refer_to_same_post(fb, mobile) is True
+        assert urls_refer_to_same_post(fb, None) is None
 
     def test_make_post_signature_and_aliases(self):
         sig = make_post_signature(

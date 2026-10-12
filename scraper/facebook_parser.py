@@ -67,10 +67,13 @@ from scraper.post_identity import (
     construct_group_post_url,
     expand_signature_aliases,
     extract_post_id,
+    is_post_permalink,
+    is_reliable_post_id,
     make_post_signature,
     normalize_for_signature,
     normalize_image_url_for_signature,
     normalize_media_url,
+    select_best_permalink,
 )
 
 
@@ -170,9 +173,9 @@ def _dedupe_and_rank_post_containers(elements) -> list:
             )
             for a in anchors:
                 href = a.get_attribute("href")
-                if href:
+                if href and is_post_permalink(href):
                     pid = extract_post_id(href)
-                    if pid:
+                    if pid and is_reliable_post_id(pid):
                         fps.append(f"pid:{pid}")
                         break
         except Exception:
@@ -521,31 +524,21 @@ def make_container_identity(container) -> dict:
             if body_raw:
                 identity["body_prefix"] = body_raw[:50].strip()
 
-            fb_post_id = None
-            candidate_url = None
-            anchor_selectors = [
-                "a[href*='/permalink/']",
-                "a[href*='/posts/']",
-                "a[href*='story.php']",
-                "a[href*='/groups/']",
-                "a[href*='/photos/']",
-                "a[href*='/videos/']",
-            ]
-            for sel in anchor_selectors:
-                for a in soup.select(sel):
-                    href = a.get("href")
-                    if href:
-                        extracted_id = extract_post_id(href)
-                        if extracted_id:
-                            fb_post_id = extracted_id
-                            canon = canonicalize_url(href)
-                            if canon and any(
-                                marker in canon for marker in ("/posts/", "/permalink/", "story_fbid=", "/share/")
-                            ):
-                                candidate_url = canon
-                            break
-                if fb_post_id:
-                    break
+            hrefs: list[str] = []
+            preferred: list[str] = []
+            for a in soup.select(
+                "a[href*='/permalink/'], a[href*='/posts/'], a[href*='story.php'], "
+                "a[href*='/share/'], a[href*='photo.php'], a[href*='/photos/'], a[href*='/videos/']"
+            ):
+                href = a.get("href")
+                if not href:
+                    continue
+                hrefs.append(href)
+                aria = (a.get("aria-label") or "").lower()
+                text = (a.get_text() or "").lower()
+                if a.find("abbr") or "ago" in aria or "ago" in text or "yesterday" in aria:
+                    preferred.append(href)
+            candidate_url, fb_post_id, _source = select_best_permalink(hrefs, preferred_hrefs=preferred)
             identity["fb_post_id"] = fb_post_id
             identity["candidate_url"] = candidate_url
     except Exception as e:
@@ -657,8 +650,6 @@ def extract_post_from_container(container):
 
     # Fallback to pure Selenium-based extraction
     result = _extract_post_from_container_selenium(container)
-    if result is not None and len(result) == 6:
-        return result + (None,)
     return result
 
 
@@ -785,22 +776,31 @@ def _extract_post_from_container_selenium(container):
             image_urls.append(src)
 
     fb_post_id = None
+    candidate_url = None
     try:
-        anchors = container.find_elements(By.CSS_SELECTOR, "a[href*='story.php'], a[href*='/permalink/']")
+        anchors = container.find_elements(
+            By.CSS_SELECTOR,
+            "a[href*='story.php'], a[href*='/permalink/'], a[href*='/posts/'], a[href*='/share/']",
+        )
+        hrefs = []
+        preferred = []
         for a in anchors:
             href = a.get_attribute("href")
-            if href:
-                extracted_id = extract_post_id(href)
-                if extracted_id:
-                    fb_post_id = extracted_id
-                    break
+            if not href:
+                continue
+            hrefs.append(href)
+            aria = (a.get_attribute("aria-label") or "").lower()
+            text = (a.text or "").lower()
+            if "ago" in aria or "ago" in text or "yesterday" in aria:
+                preferred.append(href)
+        candidate_url, fb_post_id, _source = select_best_permalink(hrefs, preferred_hrefs=preferred)
     except Exception:
         pass
 
     if not body and not image_urls:
         return None
 
-    return author, fb_post_time, body, body_el, image_urls, fb_post_id
+    return author, fb_post_time, body, body_el, image_urls, fb_post_id, candidate_url
 
 
 __all__ = [
@@ -809,6 +809,9 @@ __all__ = [
     "extract_post_id",
     "canonicalize_url",
     "construct_group_post_url",
+    "is_post_permalink",
+    "is_reliable_post_id",
+    "select_best_permalink",
     "normalize_for_signature",
     "normalize_image_url_for_signature",
     "normalize_media_url",
