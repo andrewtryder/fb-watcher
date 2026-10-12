@@ -17,6 +17,23 @@ from scraper.scrape_types import ScrapedMatch
 from scraper.state import health_state
 
 
+def link_valid_from_status(link_status: str | None, url: str | None) -> int | None:
+    """Map permalink resolution status to the persisted ``link_valid`` column.
+
+    - verified valid -> ``1``
+    - confirmed invalid -> ``0``
+    - unverified / unknown / unavailable / missing URL -> ``NULL``
+    """
+    if not url:
+        return None
+    status = (link_status or "").strip().lower()
+    if status == "valid":
+        return 1
+    if status == "invalid":
+        return 0
+    return None
+
+
 def save_posts(
     conn: sqlite3.Connection,
     posts: list[ScrapedMatch],
@@ -186,7 +203,7 @@ def save_posts(
                             link_status,
                             link_source,
                             link_error,
-                            1 if canon_url else None,
+                            link_valid_from_status(link_status, canon_url),
                         ),
                     )
                     inserted += 1

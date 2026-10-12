@@ -28,6 +28,7 @@ from scraper.post_identity import (
     is_post_permalink,
     make_post_signature,
     normalize_media_url,
+    urls_refer_to_same_post,
 )
 
 
@@ -59,6 +60,15 @@ class TestPostIdentity:
         assert res == "https://www.facebook.com/groups/freecyclesandown/posts/998877/"
         assert construct_group_post_url(None, "123") is None
         assert construct_group_post_url("https://othersite.com/foo", "123") is None
+
+    def test_urls_refer_to_same_post(self):
+        a = "https://m.facebook.com/groups/g/posts/12345/?ref=share"
+        b = "https://www.facebook.com/groups/g/permalink/12345/"
+        other = "https://www.facebook.com/groups/g/posts/99999/"
+        assert urls_refer_to_same_post(a, b) is True
+        assert urls_refer_to_same_post(a, other) is False
+        assert urls_refer_to_same_post(a, "https://www.facebook.com/groups/g/") is False
+        assert urls_refer_to_same_post(a, "https://www.facebook.com/") is False
 
     def test_make_post_signature_and_aliases(self):
         sig = make_post_signature(

@@ -99,6 +99,52 @@ def is_group_homepage_url(url: str | None) -> bool:
     return False
 
 
+def is_facebook_home_url(url: str | None) -> bool:
+    """True for Facebook root / home destinations (not a post or group page)."""
+    absolute = absolutize_facebook_url(url)
+    if not absolute or not is_facebook_host(absolute):
+        return False
+    parsed = urllib.parse.urlparse(absolute)
+    segments = [s for s in parsed.path.split("/") if s]
+    if not segments:
+        return True
+    if len(segments) == 1 and segments[0] in {"home.php", "index.php", "?", ""}:
+        return True
+    return False
+
+
+def urls_refer_to_same_post(requested_url: str | None, final_url: str | None) -> bool | None:
+    """Compare two Facebook URLs for post identity.
+
+    Returns:
+        ``True`` when both identify the same post (canonical equality or same post ID).
+        ``False`` when the destination is a known different post, group home, or FB home.
+        ``None`` when identity cannot be established from the available URLs.
+    """
+    if not requested_url or not final_url:
+        return None
+
+    if is_group_homepage_url(final_url) or is_facebook_home_url(final_url):
+        return False
+    if is_profile_url(final_url) and not is_post_permalink(final_url):
+        return False
+
+    req_canon = canonicalize_url(requested_url)
+    final_canon = canonicalize_url(final_url)
+    if req_canon and final_canon and req_canon == final_canon:
+        return True
+
+    req_id = extract_post_id(requested_url)
+    final_id = extract_post_id(final_url)
+    if req_id and final_id:
+        return req_id == final_id
+
+    # Both look like posts but we lack comparable IDs (e.g. opaque share tokens).
+    if is_post_permalink(requested_url) and is_post_permalink(final_url):
+        return None
+    return False
+
+
 def is_profile_url(url: str | None) -> bool:
     """True for profile/user identity URLs that must never be treated as posts."""
     absolute = absolutize_facebook_url(url)
@@ -424,6 +470,7 @@ __all__ = [
     "is_facebook_host",
     "absolutize_facebook_url",
     "is_group_homepage_url",
+    "is_facebook_home_url",
     "is_profile_url",
     "is_post_permalink",
     "is_reliable_post_id",
@@ -431,6 +478,7 @@ __all__ = [
     "canonicalize_url",
     "construct_group_post_url",
     "select_best_permalink",
+    "urls_refer_to_same_post",
     "normalize_for_signature",
     "normalize_image_url_for_signature",
     "normalize_media_url",

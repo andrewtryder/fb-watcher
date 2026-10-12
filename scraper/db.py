@@ -66,6 +66,7 @@ from scraper.db_stats import (
 # 6. Post persistence, batch insertion, alert status, and pruning
 from scraper.db_posts import (
     get_pending_alerts,
+    link_valid_from_status,
     mark_alert_sent,
     prune_old_posts,
     save_posts,
@@ -124,5 +125,6 @@ __all__ = [
     "mark_alert_sent",
     "prune_old_posts",
     "save_posts",
+    "link_valid_from_status",
     "get_vision_max_images_per_post",
 ]

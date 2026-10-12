@@ -28,9 +28,11 @@ from scraper.post_identity import (
     canonicalize_url,
     construct_group_post_url,
     extract_post_id,
+    is_facebook_home_url,
     is_group_homepage_url,
     is_post_permalink,
     is_reliable_post_id,
+    urls_refer_to_same_post,
 )
 
 LinkStatus = Literal["valid", "unverified", "invalid", "unavailable"]
@@ -119,21 +121,24 @@ def _safe_current_url(driver: Any) -> str | None:
 
 
 def _classify_loaded_page(driver: Any, requested_url: str) -> ValidityResult:
-    """Inspect the currently loaded page after navigating to ``requested_url``."""
+    """Inspect the currently loaded page after navigating to ``requested_url``.
+
+    Compares requested vs final post identity. A requested permalink that lands
+    on an unrelated post, group home, or Facebook home is ``invalid``. Login /
+    deleted-content destinations are ``unavailable``. When the final URL looks
+    like a post but identity cannot be established, returns ``unknown``.
+    """
     try:
         current = _safe_current_url(driver) or ""
     except Exception:
         return "unknown"
 
+    if not current:
+        return "unknown"
+
     current_lower = current.lower()
     if "login" in current_lower or "/checkpoint/" in current_lower:
         return "unavailable"
-
-    if is_group_homepage_url(current) and not is_post_permalink(requested_url):
-        return "invalid"
-    if is_group_homepage_url(current) and is_post_permalink(requested_url):
-        # Constructed/post URL redirected to the group landing page.
-        return "invalid"
 
     body_text = ""
     try:
@@ -150,10 +155,16 @@ def _classify_loaded_page(driver: Any, requested_url: str) -> ValidityResult:
         if phrase in body_text:
             return "unavailable"
 
-    if is_post_permalink(current) or is_post_permalink(requested_url):
-        return "valid"
-    if is_group_homepage_url(current):
+    if is_group_homepage_url(current) or is_facebook_home_url(current):
         return "invalid"
+
+    same_post = urls_refer_to_same_post(requested_url, current)
+    if same_post is True:
+        return "valid"
+    if same_post is False:
+        # Different post ID, group/home redirect, or other known-unrelated destination.
+        return "invalid"
+    # Ambiguous identity (e.g. opaque share tokens without comparable IDs).
     return "unknown"
 
 

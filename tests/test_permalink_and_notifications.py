@@ -10,6 +10,7 @@ import pytest
 from scraper.html_parser import _extract_post_from_html_snapshot
 from scraper.notifications import GROUP_URL_TITLE, POST_URL_TITLE, dispatch_pending_alerts
 from scraper.permalink_resolver import (
+    _classify_loaded_page,
     check_post_link_validity,
     click_into_post,
     get_permalink_via_copy_link,
@@ -26,6 +27,7 @@ from scraper.post_identity import (
     is_profile_url,
     is_reliable_post_id,
     select_best_permalink,
+    urls_refer_to_same_post,
 )
 from scraper.backfill_post_urls import backfill_null_post_urls, main as backfill_main, open_existing_db
 from scraper.config import get_settings
@@ -352,6 +354,7 @@ class TestPermalinkResolverSafety:
         driver.current_url = GROUP_URL
         driver.current_window_handle = "feed"
         driver.window_handles = ["feed"]
+        driver.timeouts.page_load = 60.0
 
         def execute_script(script, *args):
             if "window.open" in script:
@@ -372,6 +375,42 @@ class TestPermalinkResolverSafety:
         driver.close.side_effect = lambda: setattr(driver, "window_handles", ["feed"])
 
         assert inspect_post_link_validity(driver, POSTS_PERMALINK) == "invalid"
+
+    def test_classify_same_post_redirect_is_valid(self):
+        requested = "https://m.facebook.com/groups/testgroup/posts/1234567890/?ref=share"
+        final = "https://www.facebook.com/groups/testgroup/permalink/1234567890/"
+        assert urls_refer_to_same_post(requested, final) is True
+        driver = MagicMock()
+        driver.current_url = final
+        driver.find_element.return_value = MagicMock(text="Post body")
+        assert _classify_loaded_page(driver, requested) == "valid"
+
+    def test_classify_different_post_redirect_is_invalid(self):
+        other = "https://www.facebook.com/groups/testgroup/posts/9999999999/"
+        assert urls_refer_to_same_post(POSTS_PERMALINK, other) is False
+        driver = MagicMock()
+        driver.current_url = other
+        driver.find_element.return_value = MagicMock(text="Some other post")
+        assert _classify_loaded_page(driver, POSTS_PERMALINK) == "invalid"
+
+    def test_classify_facebook_homepage_redirect_is_invalid(self):
+        driver = MagicMock()
+        driver.current_url = "https://www.facebook.com/"
+        driver.find_element.return_value = MagicMock(text="Facebook home feed")
+        assert _classify_loaded_page(driver, POSTS_PERMALINK) == "invalid"
+
+    def test_classify_login_redirect_is_unavailable(self):
+        driver = MagicMock()
+        driver.current_url = "https://www.facebook.com/login.php?next=%2Fgroups%2Ftest"
+        driver.find_element.return_value = MagicMock(text="Log into Facebook")
+        assert _classify_loaded_page(driver, POSTS_PERMALINK) == "unavailable"
+
+    def test_classify_ambiguous_destination_is_unknown(self):
+        driver = MagicMock()
+        driver.current_url = "https://www.facebook.com/groups/testgroup/posts/opaque_token/"
+        driver.find_element.return_value = MagicMock(text="Ambiguous post shell")
+        with patch("scraper.permalink_resolver.urls_refer_to_same_post", return_value=None):
+            assert _classify_loaded_page(driver, POSTS_PERMALINK) == "unknown"
 
     def test_copy_link_success_and_failure(self):
         driver = MagicMock()
@@ -557,10 +596,12 @@ class TestBackfillNullUrls:
         assert applied["updated"] == 1
 
         cur = conn.cursor()
-        cur.execute("SELECT url, link_source FROM posts WHERE fb_post_id = '1234567890'")
-        url, source = cur.fetchone()
+        cur.execute("SELECT url, link_source, link_valid, link_status FROM posts WHERE fb_post_id = '1234567890'")
+        url, source, link_valid, link_status = cur.fetchone()
         assert url == POSTS_PERMALINK
         assert source == "constructed_from_post_id"
+        assert link_status == "unverified"
+        assert link_valid is None  # backfill must never promote to verified
 
         # Already-valid permalinks and ambiguous rows remain untouched; second apply is no-op.
         again = backfill_null_post_urls(conn, dry_run=False)

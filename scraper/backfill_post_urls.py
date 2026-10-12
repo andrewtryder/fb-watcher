@@ -112,7 +112,8 @@ def backfill_null_post_urls(conn: sqlite3.Connection, *, dry_run: bool = True) -
                 SET url = ?,
                     link_status = COALESCE(NULLIF(link_status, 'unavailable'), 'unverified'),
                     link_source = COALESCE(NULLIF(link_source, 'unavailable'), 'constructed_from_post_id'),
-                    link_error = NULL
+                    link_error = NULL,
+                    link_valid = NULL
                 WHERE id = ?
                   AND url IS NULL
                 """,
