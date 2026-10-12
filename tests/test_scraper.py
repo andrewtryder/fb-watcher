@@ -31,6 +31,10 @@ def test_extract_post_id():
     assert extract_post_id("https://www.facebook.com/share/p/18aL9e94t2/?mibextid=NSMWBT") == "18aL9e94t2"
     assert extract_post_id(None) is None
     assert extract_post_id("https://google.com") is None
+    # Never trust post-shaped paths on non-Facebook origins.
+    assert extract_post_id("https://example.com/groups/testgroup/posts/12345/") is None
+    assert extract_post_id("https://facebook.com.evil.com/groups/testgroup/posts/12345/") is None
+    assert extract_post_id("ftp://www.facebook.com/groups/testgroup/posts/12345/") is None
 
 
 def test_canonicalize_url():

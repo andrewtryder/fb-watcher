@@ -393,6 +393,16 @@ class TestPermalinkResolverSafety:
         driver.find_element.return_value = MagicMock(text="Some other post")
         assert _classify_loaded_page(driver, POSTS_PERMALINK) == "invalid"
 
+    def test_classify_external_redirect_with_same_path_id_is_not_valid(self):
+        external = "https://example.com/groups/testgroup/posts/1234567890/"
+        assert urls_refer_to_same_post(POSTS_PERMALINK, external) is False
+        assert extract_post_id(external) is None
+        driver = MagicMock()
+        driver.current_url = external
+        driver.find_element.return_value = MagicMock(text="External mirror page")
+        assert _classify_loaded_page(driver, POSTS_PERMALINK) != "valid"
+        assert _classify_loaded_page(driver, POSTS_PERMALINK) == "invalid"
+
     def test_classify_facebook_homepage_redirect_is_invalid(self):
         driver = MagicMock()
         driver.current_url = "https://www.facebook.com/"

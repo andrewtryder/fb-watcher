@@ -116,31 +116,45 @@ def is_facebook_home_url(url: str | None) -> bool:
 def urls_refer_to_same_post(requested_url: str | None, final_url: str | None) -> bool | None:
     """Compare two Facebook URLs for post identity.
 
+    Both sides must resolve to trusted HTTP(S) Facebook origins (or relative
+    Facebook paths) before IDs are compared. External hosts, lookalikes, and
+    unsupported schemes never count as the same verified Facebook post.
+
     Returns:
         ``True`` when both identify the same post (canonical equality or same post ID).
-        ``False`` when the destination is a known different post, group home, or FB home.
+        ``False`` when the destination is external, a known different post, group home,
+        or FB home.
         ``None`` when identity cannot be established from the available URLs.
     """
     if not requested_url or not final_url:
         return None
 
-    if is_group_homepage_url(final_url) or is_facebook_home_url(final_url):
+    # Origin gate: reject absolute non-Facebook / unsupported-scheme destinations
+    # before any post-ID comparison.
+    req_trusted = absolutize_facebook_url(requested_url)
+    final_trusted = absolutize_facebook_url(final_url)
+    if not req_trusted or not final_trusted:
         return False
-    if is_profile_url(final_url) and not is_post_permalink(final_url):
+    if not is_facebook_host(req_trusted) or not is_facebook_host(final_trusted):
         return False
 
-    req_canon = canonicalize_url(requested_url)
-    final_canon = canonicalize_url(final_url)
+    if is_group_homepage_url(final_trusted) or is_facebook_home_url(final_trusted):
+        return False
+    if is_profile_url(final_trusted) and not is_post_permalink(final_trusted):
+        return False
+
+    req_canon = canonicalize_url(req_trusted)
+    final_canon = canonicalize_url(final_trusted)
     if req_canon and final_canon and req_canon == final_canon:
         return True
 
-    req_id = extract_post_id(requested_url)
-    final_id = extract_post_id(final_url)
+    req_id = extract_post_id(req_trusted)
+    final_id = extract_post_id(final_trusted)
     if req_id and final_id:
         return req_id == final_id
 
     # Both look like posts but we lack comparable IDs (e.g. opaque share tokens).
-    if is_post_permalink(requested_url) and is_post_permalink(final_url):
+    if is_post_permalink(req_trusted) and is_post_permalink(final_trusted):
         return None
     return False
 
@@ -216,13 +230,16 @@ def is_reliable_post_id(post_id: str | None, *, group_url: str | None = None) ->
 def extract_post_id(url: str | None) -> str | None:
     """Extract a Facebook post/story/photo ID from a URL.
 
-    Never invents an ID. Rejects group homepages, profile links, and bare
-    ``id=`` query params that identify people/groups rather than posts.
+    Never invents an ID. Only trusts relative Facebook paths and absolute
+    HTTP(S) Facebook hosts — never extracts identities from external,
+    lookalike, or non-HTTP URLs that merely reuse a ``/posts/<id>`` path.
     """
     if not url:
         return None
     try:
-        absolute = absolutize_facebook_url(url) or url.split("#", 1)[0].strip()
+        absolute = absolutize_facebook_url(url)
+        if not absolute or not is_facebook_host(absolute):
+            return None
         if is_group_homepage_url(absolute) or is_profile_url(absolute):
             return None
 
