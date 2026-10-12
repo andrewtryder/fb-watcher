@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 
 from scraper.browser import UI_NOISE_TOKENS
 from scraper.media_parser import extract_media_urls_from_html_snapshot
-from scraper.post_identity import canonicalize_url, extract_post_id
+from scraper.post_identity import select_best_permalink
 
 _FREECYCLE_TERMS = [
     "offer",
@@ -374,31 +374,44 @@ def _extract_post_from_html_snapshot(html: str) -> tuple[str, str, str, list[str
     image_urls = extract_media_urls_from_html_snapshot(html)
 
     # 5. Candidate post ID + candidate permalink URL
-    fb_post_id = None
-    candidate_url: str | None = None
+    # Prefer timestamp/time anchors that identify the post, then other post-shaped links.
+    # Reject group homepages, profile links, and other non-post identities.
+    timestamp_hrefs: list[str] = []
+    all_hrefs: list[str] = []
     anchor_selectors = [
         "a[href*='/permalink/']",
         "a[href*='/posts/']",
         "a[href*='story.php']",
-        "a[href*='/groups/']",
+        "a[href*='/share/']",
+        "a[href*='photo.php']",
         "a[href*='/photos/']",
         "a[href*='/videos/']",
     ]
     for sel in anchor_selectors:
         for a in soup.select(sel):
             href = a.get("href")
-            if href:
-                extracted_id = extract_post_id(href)
-                if extracted_id:
-                    fb_post_id = extracted_id
-                    canon = canonicalize_url(href)
-                    if canon and any(
-                        marker in canon for marker in ("/posts/", "/permalink/", "story_fbid=", "/share/")
-                    ):
-                        candidate_url = canon
-                    break
-        if fb_post_id:
-            break
+            if not href:
+                continue
+            all_hrefs.append(href)
+            anchor_text = (a.get_text() or "").strip().lower()
+            aria = (a.get("aria-label") or "").strip().lower()
+            has_time_child = bool(
+                a.find("abbr") or a.find(attrs={"aria-label": re.compile(r"ago|yesterday|minute|hour|day|week", re.I)})
+            )
+            looks_like_time = bool(
+                re.search(r"\b\d+\s*[smhdw]\b", anchor_text)
+                or "ago" in anchor_text
+                or "yesterday" in anchor_text
+                or re.search(r"ago|yesterday|minute|hour|day|week", aria)
+                or has_time_child
+            )
+            if looks_like_time:
+                timestamp_hrefs.append(href)
+
+    candidate_url, fb_post_id, _source = select_best_permalink(
+        all_hrefs,
+        preferred_hrefs=timestamp_hrefs,
+    )
 
     return author, fb_post_time, body, image_urls, fb_post_id, candidate_url
 

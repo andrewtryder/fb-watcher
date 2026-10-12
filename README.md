@@ -140,7 +140,14 @@ WHERE matched_keyword IS NOT NULL
 
 Matched posts, `seen_posts`, vision-cache rows, and pending alerts created during diagnosis are preserved. Existing diagnostic matches remain visible. Operators should explicitly choose either to allow pending alerts to dispatch normally after deployment, or to manually suppress a known diagnostic backlog after reviewing it.
 
-Pushover keyword-match notifications include the post link in both Pushover's native `url`/`url_title` fields and the message text. When a permalink is available, `url` is the canonical Facebook post permalink and `url_title` is `Open Post in Facebook`. If permalink extraction fails, the notification still sends: `url` falls back to the watched group URL, `url_title` is `Open Facebook group`, and the message states that the post permalink was unavailable.
+Pushover keyword-match notifications include the post link in both Pushover's native `url`/`url_title` fields and the message text. When a trustworthy post permalink is available, `url` is that exact Facebook post permalink and `url_title` is `View Facebook Post`. If permalink extraction fails, the notification still sends: `url` falls back to the watched group URL, `url_title` is `Open Facebook Group`, and the message states that the exact post link was unavailable.
+
+Optional repair for historical matches that stored a reliable `fb_post_id` but a NULL `posts.url` (dry-run by default; does not resend alerts):
+
+```bash
+uv run python -m scraper.backfill_post_urls
+uv run python -m scraper.backfill_post_urls --apply
+```
 
 Rollback is configuration-only for steady-state tuning: restore the previous runtime values through the Settings UI/API or SQLite if needed, then redeploy the previous app version. Do not delete diagnostic matches, `seen_posts`, vision-cache records, or pending alerts unless an operator has reviewed and intentionally chosen that cleanup.
 

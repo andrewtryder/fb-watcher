@@ -25,6 +25,7 @@ from scraper.post_identity import (
     construct_group_post_url,
     expand_signature_aliases,
     extract_post_id,
+    is_post_permalink,
     make_post_signature,
     normalize_media_url,
 )
@@ -39,6 +40,9 @@ class TestPostIdentity:
         assert extract_post_id("https://facebook.com/share/p/889900/") == "889900"
         assert extract_post_id(None) is None
         assert extract_post_id("") is None
+        assert extract_post_id("https://www.facebook.com/profile.php?id=4455") is None
+        assert extract_post_id("https://www.facebook.com/groups/123/") is None
+        assert not is_post_permalink("https://www.facebook.com/groups/123/")
 
     def test_canonicalize_url(self):
         url = "https://m.facebook.com/groups/freecycle/posts/12345/?ref=share&tracking=xyz#somehash"

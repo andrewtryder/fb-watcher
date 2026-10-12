@@ -16,60 +16,199 @@ from scraper.logging import log
 
 POST_ID_RE = re.compile(r"(?:/posts/|/permalink/|/share/[a-z]/|story_fbid=)([a-zA-Z0-9_-]+)")
 
+_FACEBOOK_HOSTS = frozenset({"facebook.com", "www.facebook.com", "m.facebook.com", "mbasic.facebook.com"})
+_POST_PATH_MARKERS = ("/posts/", "/permalink/", "/share/")
+# Pure numeric Facebook IDs may be short in fixtures; mixed IDs need a bit more entropy.
+_RELIABLE_NUMERIC_POST_ID_RE = re.compile(r"^\d{1,64}$")
+_RELIABLE_POST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,64}$")
+
+
+def is_facebook_host(url: str | None) -> bool:
+    """True when the URL host is a recognized Facebook domain."""
+    if not url:
+        return False
+    try:
+        host = urllib.parse.urlparse(url.split("#", 1)[0].strip()).netloc.lower()
+    except Exception:
+        return False
+    if host.startswith("www."):
+        host = host[4:]
+    return host in {h.removeprefix("www.") for h in _FACEBOOK_HOSTS} or host.endswith(".facebook.com")
+
+
+def absolutize_facebook_url(url: str | None) -> str | None:
+    """Turn a relative Facebook path into an absolute www.facebook.com URL."""
+    if not url:
+        return None
+    raw = url.split("#", 1)[0].strip()
+    if not raw:
+        return None
+    if raw.startswith("//"):
+        raw = "https:" + raw
+    parsed = urllib.parse.urlparse(raw)
+    if not parsed.scheme and not parsed.netloc and raw.startswith("/"):
+        return urllib.parse.urljoin("https://www.facebook.com", raw)
+    if parsed.scheme in ("http", "https") and is_facebook_host(raw):
+        return raw
+    if not parsed.netloc and raw.startswith("facebook.com"):
+        return "https://" + raw
+    return raw if parsed.scheme in ("http", "https") else None
+
+
+def is_group_homepage_url(url: str | None) -> bool:
+    """True for bare group landing pages (no /posts/, /permalink/, etc.)."""
+    absolute = absolutize_facebook_url(url)
+    if not absolute or not is_facebook_host(absolute):
+        return False
+    parsed = urllib.parse.urlparse(absolute)
+    segments = [s for s in parsed.path.split("/") if s]
+    if len(segments) == 2 and segments[0] == "groups":
+        return True
+    if len(segments) == 3 and segments[0] == "groups" and segments[2] in {"", "about", "members", "media"}:
+        return True
+    return False
+
+
+def is_profile_url(url: str | None) -> bool:
+    """True for profile/user identity URLs that must never be treated as posts."""
+    absolute = absolutize_facebook_url(url)
+    if not absolute or not is_facebook_host(absolute):
+        return False
+    parsed = urllib.parse.urlparse(absolute)
+    path = parsed.path.lower()
+    segments = [s for s in path.split("/") if s]
+    if path.startswith("/profile.php"):
+        return True
+    if path.startswith("/people/"):
+        return True
+    if len(segments) >= 2 and segments[0] == "groups" and segments[2:3] == ["user"]:
+        return True
+    if len(segments) == 1 and segments[0] not in {"watch", "photo.php", "story.php", "permalink.php", "share"}:
+        # Bare vanity profile path without post markers.
+        query = urllib.parse.parse_qs(parsed.query)
+        if "story_fbid" not in query and "fbid" not in query and "multi_permalinks" not in query:
+            return "id" in query
+    return False
+
+
+def is_post_permalink(url: str | None) -> bool:
+    """True when URL is a trustworthy Facebook post/story/permalink shape."""
+    absolute = absolutize_facebook_url(url)
+    if not absolute or not is_facebook_host(absolute):
+        return False
+    if is_group_homepage_url(absolute) or is_profile_url(absolute):
+        return False
+
+    parsed = urllib.parse.urlparse(absolute)
+    path = parsed.path
+    query = urllib.parse.parse_qs(parsed.query)
+    segments = [s for s in path.split("/") if s]
+
+    if "story.php" in path and (query.get("story_fbid") or query.get("multi_permalinks")):
+        return True
+    if any(marker in path for marker in _POST_PATH_MARKERS):
+        return extract_post_id(absolute) is not None
+    if len(segments) >= 4 and segments[0] == "groups" and segments[2] in ("posts", "permalink"):
+        return bool(segments[3])
+    if path.startswith("/photo.php") and query.get("fbid"):
+        return True
+    if len(segments) >= 4 and segments[0] == "groups" and segments[2] in ("photos", "videos"):
+        return bool(segments[3]) and segments[3] not in {"albums", "viewer"}
+    return False
+
+
+def is_reliable_post_id(post_id: str | None, *, group_url: str | None = None) -> bool:
+    """True when a post ID looks usable and is not confused with a group/profile id."""
+    if not post_id:
+        return False
+    if not (_RELIABLE_NUMERIC_POST_ID_RE.match(post_id) or _RELIABLE_POST_ID_RE.match(post_id)):
+        return False
+    # Reject obvious non-IDs
+    lowered = post_id.lower()
+    if lowered in {"posts", "permalink", "photo", "photos", "videos", "watch", "share", "groups", "user"}:
+        return False
+    if group_url:
+        try:
+            parts = [p for p in urllib.parse.urlparse(group_url).path.split("/") if p]
+            if len(parts) >= 2 and parts[0] == "groups" and parts[1] == post_id:
+                return False
+        except Exception:
+            pass
+    return True
+
 
 def extract_post_id(url: str | None) -> str | None:
-    """Extract a Facebook post/story/photo ID from a URL."""
+    """Extract a Facebook post/story/photo ID from a URL.
+
+    Never invents an ID. Rejects group homepages, profile links, and bare
+    ``id=`` query params that identify people/groups rather than posts.
+    """
     if not url:
         return None
     try:
-        # Strip tracking hash if present
-        url = url.split("#", 1)[0].strip()
-        parsed = urllib.parse.urlparse(url)
+        absolute = absolutize_facebook_url(url) or url.split("#", 1)[0].strip()
+        if is_group_homepage_url(absolute) or is_profile_url(absolute):
+            return None
+
+        parsed = urllib.parse.urlparse(absolute)
         path = parsed.path
         query = parsed.query
-
-        # 1. Check path segments
         segments = [s for s in path.split("/") if s]
 
-        # Check /groups/<group_id>/posts/<post_id> or /groups/<group_id>/permalink/<post_id>
+        # /groups/<group_id>/posts/<post_id> or /groups/<group_id>/permalink/<post_id>
         if len(segments) >= 4 and segments[0] == "groups":
             if segments[2] in ("posts", "permalink"):
-                return segments[3]
+                candidate = segments[3]
+                return candidate if is_reliable_post_id(candidate) else None
+            if segments[2] in ("photos", "videos"):
+                for seg in reversed(segments[3:]):
+                    if is_reliable_post_id(seg) and seg not in {"albums", "viewer"}:
+                        return seg
+                return None
+            # /groups/<id>/user/<profile> is not a post
+            if segments[2] == "user":
+                return None
 
-        # Check /posts/<post_id> or /permalink/<post_id>
+        # /posts/<post_id> or /permalink/<post_id>
         if len(segments) >= 2 and segments[0] in ("posts", "permalink"):
-            return segments[1]
+            return segments[1] if is_reliable_post_id(segments[1]) else None
 
-        # Check /photos/<post_id> or /videos/<post_id>
+        # /photos/<id> or /videos/<id> (non-group)
         if len(segments) >= 2 and segments[0] in ("photos", "videos"):
             for seg in reversed(segments[1:]):
-                if seg.isdigit() or (len(seg) > 5 and re.match(r"^[a-zA-Z0-9_-]+$", seg)):
+                if is_reliable_post_id(seg):
                     return seg
 
-        # 2. Check query params
+        # /share/p/<id>
+        if len(segments) >= 3 and segments[0] == "share":
+            return segments[2] if is_reliable_post_id(segments[2]) else None
+
         query_params = urllib.parse.parse_qs(query)
-        query_keys = ["story_fbid", "fbid", "multi_permalinks", "v", "id"]
-        for key in query_keys:
+
+        # Prefer explicit post identifiers. Do not treat bare ``id`` as a post ID
+        # unless this is a story.php URL (where ``id`` is the owner, not the post).
+        for key in ("story_fbid", "multi_permalinks", "fbid", "v"):
             if key in query_params:
                 val = query_params[key][0]
-                if val:
+                if val and is_reliable_post_id(val):
                     return val
 
-        # 3. Fallback: regex search on the entire URL
+        if "story.php" in path and "story_fbid" not in query_params and "multi_permalinks" not in query_params:
+            return None
+
+        # Fallback: regex only for known post path markers
         patterns = [
             r"/posts/([a-zA-Z0-9_-]+)",
             r"/permalink/([a-zA-Z0-9_-]+)",
-            r"/photos/([a-zA-Z0-9_-]+)",
-            r"/videos/([a-zA-Z0-9_-]+)",
+            r"/share/[a-z]+/([a-zA-Z0-9_-]+)",
             r"story_fbid=([a-zA-Z0-9_-]+)",
-            r"fbid=([a-zA-Z0-9_-]+)",
             r"multi_permalinks=([a-zA-Z0-9_-]+)",
+            r"fbid=([a-zA-Z0-9_-]+)",
             r"[?&]v=([a-zA-Z0-9_-]+)",
-            r"/share/[a-z]/([a-zA-Z0-9_-]+)",
         ]
         for pat in patterns:
-            match = re.search(pat, url)
-            if match:
+            match = re.search(pat, absolute)
+            if match and is_reliable_post_id(match.group(1)):
                 return match.group(1)
     except Exception as e:
         log(f"[url] Error extracting post ID from '{url}': {e}")
@@ -79,15 +218,18 @@ def extract_post_id(url: str | None) -> str | None:
 def canonicalize_url(url: str | None) -> str | None:
     """Canonicalize Facebook URLs to strip mutable/tracking parameters.
 
+    - Absolutizes relative Facebook paths.
     - Normalizes hostname to 'www.facebook.com' for consistent DB de-duplication.
     - Keeps only 'story_fbid', 'id', 'fbid' (sorted) for story.php URLs.
     - Strips all query parameters for permalinks, share URLs, posts, etc.
     """
     if not url:
         return None
-    url = url.split("#", 1)[0].strip()
+    absolute = absolutize_facebook_url(url)
+    if not absolute:
+        return None
     try:
-        parsed = urllib.parse.urlparse(url)
+        parsed = urllib.parse.urlparse(absolute)
         netloc = parsed.netloc.lower()
         if "facebook.com" in netloc:
             parsed = parsed._replace(netloc="www.facebook.com")
@@ -96,34 +238,77 @@ def canonicalize_url(url: str | None) -> str | None:
             query_params = urllib.parse.parse_qsl(parsed.query)
             keep_params = []
             for k, v in query_params:
-                if k in ("story_fbid", "id", "fbid"):
+                if k in ("story_fbid", "id", "fbid", "multi_permalinks"):
                     keep_params.append((k, v))
             new_query = urllib.parse.urlencode(sorted(keep_params))
             parsed = parsed._replace(query=new_query)
+        elif parsed.path.startswith("/photo.php"):
+            query_params = urllib.parse.parse_qsl(parsed.query)
+            keep_params = [(k, v) for k, v in query_params if k in ("fbid", "set")]
+            parsed = parsed._replace(query=urllib.parse.urlencode(sorted(keep_params)))
         else:
             parsed = parsed._replace(query="")
         return urllib.parse.urlunparse(parsed)
     except Exception as e:
         log(f"[url] Failed to canonicalize URL '{url}': {e}")
-        return url
+        return absolute
 
 
 def construct_group_post_url(group_url: str | None, fb_post_id: str | None) -> str | None:
-    """Construct a canonical group post URL given a group URL and a post ID."""
-    if not group_url or not fb_post_id:
+    """Construct a canonical group post URL given a group URL and a post ID.
+
+    Requires a reliable post ID and a recognizable group identity. Never invents
+    identifiers or substitutes a group/profile ID for a post ID.
+    """
+    if not group_url or not is_reliable_post_id(fb_post_id, group_url=group_url):
         return None
     try:
-        parsed = urllib.parse.urlparse(group_url)
+        parsed = urllib.parse.urlparse(absolutize_facebook_url(group_url) or group_url)
     except ValueError:
         return None
-    if parsed.netloc.lower() not in {"facebook.com", "www.facebook.com", "m.facebook.com"}:
+    if parsed.netloc.lower() not in _FACEBOOK_HOSTS:
         return None
     parts = [part for part in parsed.path.split("/") if part]
     if len(parts) < 2 or parts[0] != "groups":
         return None
     group_slug = urllib.parse.quote(urllib.parse.unquote(parts[1]), safe="")
+    if group_slug == str(fb_post_id):
+        return None
     post_id = urllib.parse.quote(str(fb_post_id), safe="")
     return f"https://www.facebook.com/groups/{group_slug}/posts/{post_id}/"
+
+
+def select_best_permalink(
+    hrefs: list[str],
+    *,
+    preferred_hrefs: list[str] | None = None,
+    group_url: str | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Pick the best post permalink and post ID from candidate hrefs.
+
+    Returns:
+        (canonical_url, fb_post_id, source) where source is
+        ``timestamp_anchor``, ``html_anchor``, or None.
+    """
+    ordered: list[tuple[str, str]] = []
+    for href in preferred_hrefs or []:
+        ordered.append((href, "timestamp_anchor"))
+    for href in hrefs:
+        ordered.append((href, "html_anchor"))
+
+    seen: set[str] = set()
+    for href, source in ordered:
+        if not href or href in seen:
+            continue
+        seen.add(href)
+        canon = canonicalize_url(href)
+        if not canon or not is_post_permalink(canon):
+            continue
+        post_id = extract_post_id(canon)
+        if not is_reliable_post_id(post_id, group_url=group_url):
+            continue
+        return canon, post_id, source
+    return None, None, None
 
 
 def normalize_for_signature(text: str | None) -> str:
@@ -195,9 +380,16 @@ def expand_signature_aliases(signature: str) -> set[str]:
 
 __all__ = [
     "POST_ID_RE",
+    "is_facebook_host",
+    "absolutize_facebook_url",
+    "is_group_homepage_url",
+    "is_profile_url",
+    "is_post_permalink",
+    "is_reliable_post_id",
     "extract_post_id",
     "canonicalize_url",
     "construct_group_post_url",
+    "select_best_permalink",
     "normalize_for_signature",
     "normalize_image_url_for_signature",
     "normalize_media_url",
