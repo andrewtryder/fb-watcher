@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,13 +20,14 @@ from scraper.post_identity import (
     canonicalize_url,
     construct_group_post_url,
     extract_post_id,
+    is_facebook_host,
     is_group_homepage_url,
     is_post_permalink,
     is_profile_url,
     is_reliable_post_id,
     select_best_permalink,
 )
-from scraper.backfill_post_urls import backfill_null_post_urls
+from scraper.backfill_post_urls import backfill_null_post_urls, main as backfill_main, open_existing_db
 from scraper.config import get_settings
 import scraper.scraper as scr
 
@@ -126,6 +128,32 @@ class TestPostPermalinkClassification:
         assert post_id == "5566778899"
         assert source == "timestamp_anchor"
 
+    def test_rejects_lookalike_and_external_hosts(self):
+        lookalike = "https://notfacebook.com/groups/example/posts/12345"
+        evil = "https://facebook.com.evil.com/groups/example/posts/12345"
+        external = "https://example.com/groups/example/posts/12345"
+
+        assert not is_facebook_host(lookalike)
+        assert not is_facebook_host(evil)
+        assert canonicalize_url(lookalike) is None
+        assert canonicalize_url(evil) is None
+        assert canonicalize_url(external) is None
+        assert canonicalize_url("ftp://www.facebook.com/groups/example/posts/12345") is None
+        assert not is_post_permalink(lookalike)
+
+        url, post_id, source = select_best_permalink([lookalike, evil, external])
+        assert url is None and post_id is None and source is None
+
+    def test_accepts_valid_mobile_facebook_domains(self):
+        mobile = "https://m.facebook.com/groups/example/posts/12345/?ref=share"
+        mbasic = "https://mbasic.facebook.com/groups/example/permalink/999888/"
+        assert is_facebook_host(mobile)
+        assert is_facebook_host(mbasic)
+        assert canonicalize_url(mobile) == "https://www.facebook.com/groups/example/posts/12345/"
+        assert canonicalize_url(mbasic) == "https://www.facebook.com/groups/example/permalink/999888/"
+        assert is_post_permalink(mobile)
+        assert is_post_permalink(mbasic)
+
 
 class TestHtmlPermalinkExtraction:
     def test_extracts_groups_posts_permalink(self):
@@ -211,6 +239,7 @@ class TestPermalinkResolverSafety:
         driver.current_url = GROUP_URL
         driver.current_window_handle = "feed"
         driver.window_handles = ["feed"]
+        driver.timeouts.page_load = 60.0
 
         def execute_script(script, *args):
             if "window.open" in script:
@@ -242,6 +271,72 @@ class TestPermalinkResolverSafety:
         driver.switch_to.window.assert_any_call("feed")
         # Feed context must be restored; avoid an extra navigation when already there.
         driver.get.assert_called_once_with(POSTS_PERMALINK)
+
+    def test_inspect_validity_restores_original_page_load_timeout(self):
+        class FakeTimeouts:
+            def __init__(self):
+                self.page_load = 60.0
+
+        class FakeDriver:
+            def __init__(self):
+                self.current_url = GROUP_URL
+                self.current_window_handle = "feed"
+                self.window_handles = ["feed"]
+                self.timeouts = FakeTimeouts()
+                self.page_load_timeout_history: list[float] = []
+
+            def set_page_load_timeout(self, value):
+                self.timeouts.page_load = float(value)
+                self.page_load_timeout_history.append(float(value))
+
+            def execute_script(self, script, *args):
+                if "window.open" in script:
+                    self.window_handles = ["feed", "validate"]
+                return None
+
+            def switch_to_window(self, handle):
+                self.current_window_handle = handle
+                if handle == "validate":
+                    self.current_url = POSTS_PERMALINK
+                else:
+                    self.current_url = GROUP_URL
+
+            @property
+            def switch_to(self):
+                return self
+
+            def window(self, handle):
+                self.switch_to_window(handle)
+
+            def find_element(self, *args, **kwargs):
+                body = MagicMock()
+                body.text = "Post content"
+                return body
+
+            def get(self, url):
+                self.current_url = url
+
+            def close(self):
+                self.window_handles = ["feed"]
+
+        driver = FakeDriver()
+        # Success path restores timeout
+        assert inspect_post_link_validity(driver, POSTS_PERMALINK, timeout=8.0) == "valid"
+        assert driver.timeouts.page_load == 60.0
+        assert 8.0 in driver.page_load_timeout_history
+        assert driver.page_load_timeout_history[-1] == 60.0
+
+        # Failure path also restores timeout
+        driver.page_load_timeout_history.clear()
+        driver.timeouts.page_load = 60.0
+
+        def boom_get(url):
+            raise RuntimeError("navigation failed")
+
+        driver.get = boom_get  # type: ignore[method-assign]
+        assert inspect_post_link_validity(driver, POSTS_PERMALINK, timeout=8.0) == "unknown"
+        assert driver.timeouts.page_load == 60.0
+        assert driver.page_load_timeout_history[-1] == 60.0
 
     def test_selenium_exception_is_unknown_not_success(self):
         driver = MagicMock()
@@ -472,3 +567,57 @@ class TestBackfillNullUrls:
         assert again["updated"] == 0
         cur.execute("SELECT alert_sent FROM posts WHERE fb_post_id = '1234567890'")
         assert cur.fetchone()[0] == 0
+
+    def test_dry_run_cli_opens_existing_db_read_only_without_init_db(self, tmp_path):
+        db_path = tmp_path / "existing.db"
+        get_settings().DB_PATH = str(db_path)
+        setup_conn = scr.init_db()
+        _insert_matched_post(setup_conn, url=None, fb_post_id="1234567890")
+        setup_conn.close()
+
+        before_mtime = db_path.stat().st_mtime_ns
+
+        with patch("scraper.db.init_db", side_effect=AssertionError("init_db must not run")) as mock_init:
+            rc = backfill_main(["--db", str(db_path)])
+        assert rc == 0
+        mock_init.assert_not_called()
+
+        # Read-only open should not rewrite the DB file.
+        assert db_path.stat().st_mtime_ns == before_mtime
+        verify = open_existing_db(str(db_path), read_only=True)
+        try:
+            cur = verify.cursor()
+            cur.execute("SELECT url FROM posts WHERE fb_post_id = '1234567890'")
+            assert cur.fetchone()[0] is None
+            # Writes must fail on the read-only connection.
+            with pytest.raises(sqlite3.OperationalError):
+                cur.execute("UPDATE posts SET url = 'x' WHERE fb_post_id = '1234567890'")
+        finally:
+            verify.close()
+
+    def test_dry_run_cli_refuses_missing_database(self, tmp_path):
+        missing = tmp_path / "does-not-exist.db"
+        with patch("scraper.db.init_db", side_effect=AssertionError("init_db must not create the DB")):
+            rc = backfill_main(["--db", str(missing)])
+        assert rc == 2
+        assert not missing.exists()
+
+    def test_apply_cli_requires_existing_db_and_writes_only_backfill(self, tmp_path):
+        db_path = tmp_path / "apply.db"
+        get_settings().DB_PATH = str(db_path)
+        setup_conn = scr.init_db()
+        _insert_matched_post(setup_conn, url=None, fb_post_id="1234567890")
+        setup_conn.close()
+
+        with patch("scraper.db.init_db", side_effect=AssertionError("apply must not call init_db")) as mock_init:
+            rc = backfill_main(["--db", str(db_path), "--apply"])
+        assert rc == 0
+        mock_init.assert_not_called()
+
+        verify = open_existing_db(str(db_path), read_only=True)
+        try:
+            cur = verify.cursor()
+            cur.execute("SELECT url FROM posts WHERE fb_post_id = '1234567890'")
+            assert cur.fetchone()[0] == POSTS_PERMALINK
+        finally:
+            verify.close()

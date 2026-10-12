@@ -9,15 +9,52 @@ Reconstructs ``posts.url`` only when:
 
 Never rewrites rows that already have a URL. Never touches ``alert_sent`` /
 notification outbox state. Does not run automatically against production data.
+
+Dry-run mode opens the existing database read-only and never calls ``init_db()``.
+``--apply`` requires an already-initialized database file and only performs the
+explicit backfill updates.
 """
 
 from __future__ import annotations
 
 import argparse
 import sqlite3
+from pathlib import Path
 
 from scraper.logging import log
 from scraper.post_identity import construct_group_post_url, is_post_permalink, is_reliable_post_id
+
+
+def open_existing_db(db_path: str, *, read_only: bool) -> sqlite3.Connection:
+    """Open an existing SQLite database without initializing or migrating it.
+
+    Args:
+        db_path: Path to an existing ``.db`` file.
+        read_only: When True, open with SQLite ``mode=ro`` (no writes/migrations).
+
+    Raises:
+        FileNotFoundError: If the database file does not already exist.
+        sqlite3.Error: If the file cannot be opened as SQLite.
+    """
+    path = Path(db_path).expanduser()
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"Database not found at {path}. Refusing to create or migrate it from the backfill CLI."
+        )
+
+    if read_only:
+        uri = path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+    else:
+        conn = sqlite3.connect(str(path), check_same_thread=False)
+        # Apply only connection pragmas that do not migrate schema. WAL may touch
+        # sidecar files next to an existing DB, which is acceptable for --apply.
+        try:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute("PRAGMA foreign_keys = ON")
+        except sqlite3.Error:
+            pass
+    return conn
 
 
 def backfill_null_post_urls(conn: sqlite3.Connection, *, dry_run: bool = True) -> dict[str, int]:
@@ -94,12 +131,15 @@ def backfill_null_post_urls(conn: sqlite3.Connection, *, dry_run: bool = True) -
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Optionally backfill NULL posts.url values from reliable fb_post_id values."
+        description=(
+            "Optionally backfill NULL posts.url values from reliable fb_post_id values. "
+            "Dry-run opens the DB read-only and never initializes/migrates it."
+        )
     )
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Persist updates. Default is dry-run (no writes).",
+        help="Persist updates to an existing initialized database. Default is read-only dry-run.",
     )
     parser.add_argument(
         "--db",
@@ -109,14 +149,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from scraper.config import get_settings
-    from scraper.db import init_db
 
-    if args.db:
-        get_settings().DB_PATH = args.db
+    db_path = args.db or get_settings().DB_PATH
+    read_only = not args.apply
 
-    conn = init_db()
     try:
-        stats = backfill_null_post_urls(conn, dry_run=not args.apply)
+        conn = open_existing_db(db_path, read_only=read_only)
+    except FileNotFoundError as e:
+        print(f"[backfill] error: {e}")
+        return 2
+    except sqlite3.Error as e:
+        print(f"[backfill] error opening database {db_path}: {e}")
+        return 2
+
+    try:
+        stats = backfill_null_post_urls(conn, dry_run=read_only)
+    except sqlite3.Error as e:
+        print(f"[backfill] error querying database: {e}")
+        return 2
     finally:
         conn.close()
 

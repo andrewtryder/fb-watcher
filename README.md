@@ -142,7 +142,7 @@ Matched posts, `seen_posts`, vision-cache rows, and pending alerts created durin
 
 Pushover keyword-match notifications include the post link in both Pushover's native `url`/`url_title` fields and the message text. When a trustworthy post permalink is available, `url` is that exact Facebook post permalink and `url_title` is `View Facebook Post`. If permalink extraction fails, the notification still sends: `url` falls back to the watched group URL, `url_title` is `Open Facebook Group`, and the message states that the exact post link was unavailable.
 
-Optional repair for historical matches that stored a reliable `fb_post_id` but a NULL `posts.url` (dry-run by default; does not resend alerts):
+Optional repair for historical matches that stored a reliable `fb_post_id` but a NULL `posts.url` (does not resend alerts). Dry-run opens the existing database read-only and never calls `init_db()` / migrations. `--apply` requires an already-initialized database file:
 
 ```bash
 uv run python -m scraper.backfill_post_urls

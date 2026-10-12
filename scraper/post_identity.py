@@ -23,21 +23,50 @@ _RELIABLE_NUMERIC_POST_ID_RE = re.compile(r"^\d{1,64}$")
 _RELIABLE_POST_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,64}$")
 
 
+def _hostname(url_or_host: str | None) -> str | None:
+    """Extract a lowercased hostname (no port/userinfo) from a URL or bare host."""
+    if not url_or_host:
+        return None
+    raw = url_or_host.split("#", 1)[0].strip()
+    if not raw:
+        return None
+    if "://" in raw or raw.startswith("//"):
+        host = urllib.parse.urlparse(raw if "://" in raw else f"https:{raw}").netloc.lower()
+    else:
+        # Bare host or relative path
+        if "/" in raw:
+            return None
+        host = raw.lower()
+    if not host:
+        return None
+    if "@" in host:
+        host = host.rsplit("@", 1)[-1]
+    if host.startswith("[") and "]" in host:
+        host = host[1 : host.index("]")]
+    elif ":" in host:
+        host = host.rsplit(":", 1)[0]
+    return host or None
+
+
 def is_facebook_host(url: str | None) -> bool:
-    """True when the URL host is a recognized Facebook domain."""
-    if not url:
-        return False
-    try:
-        host = urllib.parse.urlparse(url.split("#", 1)[0].strip()).netloc.lower()
-    except Exception:
+    """True when the URL host is a recognized Facebook domain (not a lookalike)."""
+    host = _hostname(url)
+    if not host:
         return False
     if host.startswith("www."):
         host = host[4:]
-    return host in {h.removeprefix("www.") for h in _FACEBOOK_HOSTS} or host.endswith(".facebook.com")
+    if host in {"facebook.com", "m.facebook.com", "mbasic.facebook.com"}:
+        return True
+    # First-party subdomains only (e.g. l.facebook.com). Reject notfacebook.com.
+    return host.endswith(".facebook.com") and host.count(".") >= 2
 
 
 def absolutize_facebook_url(url: str | None) -> str | None:
-    """Turn a relative Facebook path into an absolute www.facebook.com URL."""
+    """Turn a relative Facebook path into an absolute www.facebook.com URL.
+
+    Absolute non-Facebook URLs are rejected (returns None), so callers cannot
+    accidentally rewrite lookalike domains into facebook.com hosts.
+    """
     if not url:
         return None
     raw = url.split("#", 1)[0].strip()
@@ -48,11 +77,12 @@ def absolutize_facebook_url(url: str | None) -> str | None:
     parsed = urllib.parse.urlparse(raw)
     if not parsed.scheme and not parsed.netloc and raw.startswith("/"):
         return urllib.parse.urljoin("https://www.facebook.com", raw)
+    if not parsed.netloc and (raw.startswith("facebook.com/") or raw == "facebook.com"):
+        candidate = "https://" + raw
+        return candidate if is_facebook_host(candidate) else None
     if parsed.scheme in ("http", "https") and is_facebook_host(raw):
         return raw
-    if not parsed.netloc and raw.startswith("facebook.com"):
-        return "https://" + raw
-    return raw if parsed.scheme in ("http", "https") else None
+    return None
 
 
 def is_group_homepage_url(url: str | None) -> bool:
@@ -219,6 +249,7 @@ def canonicalize_url(url: str | None) -> str | None:
     """Canonicalize Facebook URLs to strip mutable/tracking parameters.
 
     - Absolutizes relative Facebook paths.
+    - Rejects non-Facebook / lookalike hosts before any host rewriting.
     - Normalizes hostname to 'www.facebook.com' for consistent DB de-duplication.
     - Keeps only 'story_fbid', 'id', 'fbid' (sorted) for story.php URLs.
     - Strips all query parameters for permalinks, share URLs, posts, etc.
@@ -226,13 +257,12 @@ def canonicalize_url(url: str | None) -> str | None:
     if not url:
         return None
     absolute = absolutize_facebook_url(url)
-    if not absolute:
+    if not absolute or not is_facebook_host(absolute):
         return None
     try:
         parsed = urllib.parse.urlparse(absolute)
-        netloc = parsed.netloc.lower()
-        if "facebook.com" in netloc:
-            parsed = parsed._replace(netloc="www.facebook.com")
+        # Hostname equality / suffix check only — never substring ``"facebook.com" in netloc``.
+        parsed = parsed._replace(netloc="www.facebook.com")
 
         if "story.php" in parsed.path:
             query_params = urllib.parse.parse_qsl(parsed.query)
@@ -301,6 +331,17 @@ def select_best_permalink(
         if not href or href in seen:
             continue
         seen.add(href)
+        # Validate the original host before canonicalization rewrites it.
+        if href.startswith("//") or "://" in href:
+            if not is_facebook_host(href):
+                continue
+        elif href.startswith("/"):
+            pass  # relative Facebook path; absolutized below
+        elif href.startswith("facebook.com/") or href == "facebook.com":
+            if not is_facebook_host("https://" + href):
+                continue
+        else:
+            continue
         canon = canonicalize_url(href)
         if not canon or not is_post_permalink(canon):
             continue

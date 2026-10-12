@@ -199,11 +199,47 @@ def _restore_feed_window(
                 log(f"[validity] Failed restoring feed URL '{feed_url}': {e}")
 
 
+def _read_page_load_timeout(driver: Any) -> float | None:
+    """Best-effort read of the driver's current page-load timeout in seconds."""
+    try:
+        timeouts = getattr(driver, "timeouts", None)
+        if timeouts is not None:
+            page_load = getattr(timeouts, "page_load", None)
+            if page_load is not None:
+                return float(page_load)
+    except Exception:
+        pass
+    getter = getattr(driver, "get_page_load_timeout", None)
+    if callable(getter):
+        try:
+            return float(getter())
+        except Exception:
+            pass
+    return None
+
+
+def _restore_page_load_timeout(driver: Any, previous_timeout: float | None) -> None:
+    """Restore a previously captured page-load timeout, if one was saved."""
+    if previous_timeout is None:
+        return
+    setter = getattr(driver, "set_page_load_timeout", None)
+    if not callable(setter):
+        return
+    try:
+        setter(float(previous_timeout))
+    except Exception as e:
+        log(f"[validity] Failed restoring page_load_timeout={previous_timeout}: {e}")
+
+
 def inspect_post_link_validity(driver: Any, url: str, *, timeout: float = 8.0) -> ValidityResult:
     """Validate a post URL without permanently leaving the active feed window.
 
     Opens a temporary tab when possible. Selenium errors, timeouts, and
     inconclusive pages return ``unknown`` — never a successful validation.
+
+    Any temporary page-load timeout change is restored in ``finally``, including
+    failure paths, so the shared scraper driver keeps its original timeout
+    (typically 60s from browser setup).
     """
     if not url or not is_post_permalink(url):
         return "invalid"
@@ -217,6 +253,8 @@ def inspect_post_link_validity(driver: Any, url: str, *, timeout: float = 8.0) -
         return "unknown"
 
     opened_handle = None
+    previous_page_load_timeout = _read_page_load_timeout(driver)
+    timeout_mutated = False
     try:
         before = set(original_handles)
         try:
@@ -233,7 +271,14 @@ def inspect_post_link_validity(driver: Any, url: str, *, timeout: float = 8.0) -
             log(f"[validity] Validation tab open failed for {url}: {e}")
             return "unknown"
 
-        driver.set_page_load_timeout(timeout) if hasattr(driver, "set_page_load_timeout") else None
+        setter = getattr(driver, "set_page_load_timeout", None)
+        if callable(setter):
+            try:
+                setter(timeout)
+                timeout_mutated = True
+            except Exception as e:
+                log(f"[validity] Could not set temporary page_load_timeout: {e}")
+
         try:
             driver.get(url)
         except Exception as e:
@@ -252,6 +297,11 @@ def inspect_post_link_validity(driver: Any, url: str, *, timeout: float = 8.0) -
         log(f"[validity] Error checking validity for {url}: {e}")
         return "unknown"
     finally:
+        if timeout_mutated:
+            # Prefer the captured prior value; fall back to the scraper's configured 60s.
+            _restore_page_load_timeout(
+                driver, 60.0 if previous_page_load_timeout is None else previous_page_load_timeout
+            )
         _restore_feed_window(
             driver,
             original_handle=original_handle,
