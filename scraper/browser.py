@@ -143,7 +143,7 @@ def has_running_chrome_processes() -> bool:
                 name = (p.info.get("name") or "").lower()
                 if "chrome" in name or "chromium" in name:
                     return True
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            except psutil.NoSuchProcess, psutil.AccessDenied:
                 pass
         return False
     except Exception:
@@ -291,7 +291,7 @@ def reap_zombie_children() -> int:
             if pid <= 0:
                 break
             reaped += 1
-        except (ChildProcessError, OSError):
+        except ChildProcessError, OSError:
             break
     if reaped > 0:
         log(f"[driver] Reaped {reaped} zombie child process(es)")
@@ -313,13 +313,13 @@ def terminate_process_tree(pid: int | None, timeout: float = 3.0) -> None:
             for p in procs:
                 try:
                     p.terminate()
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                except psutil.NoSuchProcess, psutil.AccessDenied:
                     pass
             gone, alive = psutil.wait_procs(procs, timeout=timeout)
             for p in alive:
                 try:
                     p.kill()
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                except psutil.NoSuchProcess, psutil.AccessDenied:
                     pass
             reap_zombie_children()
             return
@@ -329,7 +329,7 @@ def terminate_process_tree(pid: int | None, timeout: float = 3.0) -> None:
     # Portable fallback
     try:
         os.kill(pid, signal.SIGTERM)
-    except (ProcessLookupError, OSError):
+    except ProcessLookupError, OSError:
         return
 
     start = time.time()
@@ -337,17 +337,17 @@ def terminate_process_tree(pid: int | None, timeout: float = 3.0) -> None:
         try:
             os.kill(pid, 0)
             time.sleep(0.05)
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError, OSError:
             break
     else:
         try:
             os.kill(pid, signal.SIGKILL)
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError, OSError:
             pass
 
     try:
         os.waitpid(pid, os.WNOHANG)
-    except (ChildProcessError, OSError):
+    except ChildProcessError, OSError:
         pass
 
     reap_zombie_children()

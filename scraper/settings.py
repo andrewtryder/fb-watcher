@@ -35,13 +35,13 @@ def _int(settings_dict: Dict[str, str], db_key: str, env_key: str, default: int)
     if db_val is not None and str(db_val).strip():
         try:
             return int(str(db_val).strip())
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             pass
     val = os.getenv(env_key)
     if val is not None:
         try:
             return int(val.strip("'\"").strip())
-        except (ValueError, TypeError):
+        except ValueError, TypeError:
             pass
     return default
 

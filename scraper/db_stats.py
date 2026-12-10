@@ -103,7 +103,7 @@ def _parse_iso_timestamp(ts: str) -> dt.datetime | None:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=dt.UTC)
         return parsed.astimezone(dt.UTC)
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return None
 
 

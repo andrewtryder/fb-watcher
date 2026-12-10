@@ -308,7 +308,7 @@ def test_chrome_profile_locks_not_removed_while_active(tmp_path, monkeypatch):
 
     try:
         os.symlink(lock_target, str(singleton_lock))
-    except (OSError, AttributeError):
+    except OSError, AttributeError:
         pytest.skip("Symlinks not supported on this platform")
 
     # Mock is_likely_chrome_process to report that current_pid is Chrome
@@ -334,7 +334,7 @@ def test_chrome_profile_locks_removed_when_stale(tmp_path, monkeypatch):
 
     try:
         os.symlink(lock_target, str(singleton_lock))
-    except (OSError, AttributeError):
+    except OSError, AttributeError:
         pytest.skip("Symlinks not supported on this platform")
 
     with override_settings(CHROME_PROFILE_PATH=str(profile_dir)):

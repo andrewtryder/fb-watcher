@@ -1,23 +1,51 @@
 # Facebook Watcher Control Center
 
-A lightweight, automated Facebook group scraper and keyword matching dashboard built with FastAPI, Selenium (undetected-chromedriver), and SQLite. It alerts you via email as soon as matching posts are discovered.
+[![Status: Archived](https://img.shields.io/badge/Status-Archived-lightgrey.svg)](docs/LESSONS_LEARNED.md)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.14+](https://img.shields.io/badge/Python-3.14%2B-blue.svg)](pyproject.toml)
+[![CI](https://github.com/andrewtryder/fb-watcher/actions/workflows/fly.yml/badge.svg)](https://github.com/andrewtryder/fb-watcher/actions/workflows/fly.yml)
+
+> [!IMPORTANT]
+> **Public Archive Notice:** This repository has been open-sourced and **publicly archived** as an educational reference and is no longer actively maintained.
+>
+> I am archiving `fb-watcher` for two primary reasons:
+> 1. **AI Agents are now more effective for this purpose** — modern AI agents with native browser and multimodal reasoning handle changing social feeds, post intent, and image understanding far better than brittle DOM selectors and static keyword rules.
+> 2. **Challenges keeping the bot logged in** — maintaining an unattended headless Chrome session on Facebook from cloud IPs meant frequent risk checkpoints, SMS/identity prompts, and manual cookie resyncing.
+>
+> Read [Architecture Overview](docs/ARCHITECTURE.md) and [Lessons Learned](docs/LESSONS_LEARNED.md) for a walkthrough of the design and takeaways.
+
+A self-hosted, automated Facebook group scraper and keyword-matching control center built with FastAPI, Selenium (`undetected-chromedriver`), SQLite, and Vision OCR/labeling. It monitors configured Facebook groups and sends instant alerts via Pushover or SMTP email when matching posts are discovered.
+
+## What You Can Learn From This Repo (Reading Guide)
+
+| Engineering Topic | Where to Look |
+| --- | --- |
+| Match-first scraping funnel & rule-fingerprinted deduplication | [`scraper/scrape_phases.py`](scraper/scrape_phases.py), [`scraper/matching_rules.py`](scraper/matching_rules.py) |
+| Stdlib single-container process supervisor & file-backed telemetry | [`supervisor.py`](supervisor.py), [`worker.py`](worker.py), [`scraper/worker_status.py`](scraper/worker_status.py) |
+| Transactional, concurrency-safe SQLite migrations | [`scraper/db_migrations.py`](scraper/db_migrations.py), [`scraper/migrations/`](scraper/migrations) |
+| Production auth guards, HMAC cookies & double-submit CSRF | [`app/auth.py`](app/auth.py) |
+| Three-layer Pydantic configuration (`BootstrapSettings` / Secrets / SQLite) | [`scraper/config.py`](scraper/config.py), [`scraper/settings.py`](scraper/settings.py) |
+| Circuit breakers, FD monitoring & zombie ChromeDriver reaping | [`scraper/resilience.py`](scraper/resilience.py), [`scraper/resources.py`](scraper/resources.py), [`scraper/browser.py`](scraper/browser.py) |
+| Sanitized SQLite debug zip bundles & automated secret redaction | [`scraper/login_debug.py`](scraper/login_debug.py), [`scraper/logging.py`](scraper/logging.py) |
+| Deterministic unit & mocked lifecycle tests without a live browser | [`tests/`](tests) |
 
 ## Features
 
-- **Multi-Group Scraping:** Configure multiple Facebook groups to watch directly from the Control Center.
-- **Group-Specific Keywords:** Associate keywords with specific groups to filter target listings.
-- **Stitch Design Interface:** A dark-mode, minimalist design featuring an interactive feed, diagnostics console, and email parameters configuration.
-- **Disk Space Management:** Automatic cleanup of Chrome temporary files and old unmatched database records.
+- **Multi-Group Scraping & Group-Specific Rules:** Watch multiple Facebook groups from the Control Center with include, exclude, and required keyword filters plus freecycle/buy-nothing intent classification (`scraper/freecycle.py`).
+- **Pushover & Email Alerts:** Instant notifications via Pushover (with native `url`/`url_title` deep-links to verified post permalinks or watched group fallback) or SMTP email.
+- **Vision OCR & Object Matching Fallback:** Optional Azure Vision and Google Cloud Vision analysis on post images when text keywords miss, with monthly usage caps and rule-fingerprinted image caching.
+- **Stitch Design Interface:** A dark-mode dashboard featuring a live match feed, diagnostics console, activity charts, and runtime settings configuration.
+- **Single-Container Process Split:** Dependency-free process supervisor (`supervisor.py`) running the FastAPI dashboard and scraper worker side by side on a single Fly.io volume.
+- **Disk Space & Process Management:** Automatic cleanup of Chrome temporary files, stale profile locks, orphaned `chromedriver` zombie processes, and old unmatched database records.
 - **Resilience and Observability:**
-  - **Multi-Strategy Post Container Detection:** Uses both primary XPath selectors and five generic fallback CSS selectors (such as `div[role="article"]`, `div[data-ad-preview="message"]`, etc.) with parent-climbing logic to ensure robust target container extraction.
+  - **Multi-Strategy Post Container Detection:** Uses primary XPath selectors and fallback CSS selectors with parent-climbing logic to extract target post containers.
   - **See More Expansion:** Automatically scrolls and expands hidden "See more"/"Show more" text blocks inside post containers before text matching occurs.
-  - **HTML Snapshot Parsing:** Extracts post text, timestamps, author metadata, and image links directly from local outerHTML snapshots to avoid `StaleElementReferenceException`.
-  - **Element-Scoped Copy Link Fallback:** Fallback menu clicking (Copy link actions) is completely scoped to the specific post card element rather than globally searching by author name.
+  - **HTML Snapshot Parsing:** Extracts post text, timestamps, author metadata, and image links directly from local `outerHTML` snapshots to avoid `StaleElementReferenceException`.
+  - **Element-Scoped Copy Link Fallback:** Fallback menu clicking (Copy link actions) is scoped to the specific post card element and verified against redirects (`scraper/permalink_resolver.py`).
   - **Adaptive Feed Scrolling:** Scrolls down the feed adaptively, stopping early if target candidates are loaded or if no new candidates load for consecutive scrolls.
-  - **Circuit Breakers:** Individual circuit breakers for Facebook Session status, Google/Azure Vision API, SMTP alerting, and group-specific scrapes to prevent repeated failures from locking up the system.
-  - **Exponential Backoff:** Calculated sleep cycle backoff with jitter on consecutive cycle failures.
-  - **Structured Logging:** Unified component logging with automated credential/password auto-redaction in logged strings and context objects.
-  - **Liveness & Readiness Endpoints:** Dedicated `/healthz` and `/readyz` endpoints for cloud platform checks, alongside a detailed authenticated `/api/health` API.
+  - **Circuit Breakers & Exponential Backoff:** Individual circuit breakers for Facebook session status, Vision APIs, SMTP alerting, and per-group scrapes, plus jittered cycle backoff on failures.
+  - **Structured Logging & Error Monitoring:** Unified component logging with automated credential/cookie redaction (`scraper/logging.py`) and optional Honeybadger exception reporting.
+  - **Liveness & Readiness Endpoints:** Dedicated `/healthz` and `/readyz` endpoints for cloud platform checks, alongside an authenticated `/api/health` diagnostics API.
 
 ## Scrape funnel
 
@@ -98,9 +126,9 @@ To add a schema change: drop a new `000N_description.sql` file into `scraper/mig
 
 ---
 
-## Restoring Production Runtime Settings
+## Runtime Tuning & Operational Notes
 
-Code defaults only apply when a setting is absent from SQLite. Existing deployments that were tuned for diagnosis should update the persisted runtime settings after deploying this version:
+Code defaults only apply when a setting is absent from SQLite. Steady-state production deployments use the following persisted runtime defaults:
 
 ```text
 scan_target_candidates = 25
@@ -109,9 +137,7 @@ unmatched_recheck_hours = 48
 max_new_posts_per_cycle = 25
 ```
 
-Preferred path: open the dashboard **Settings** tab, set those four values, and save. The same values can also be posted through `/api/settings` by authenticated operators.
-
-Environment variables override code defaults when no SQLite value exists. Before deployment, check for and update any configured values for `SCAN_TARGET_CANDIDATES`, `MAX_MATCHES_PER_CYCLE`, `UNMATCHED_RECHECK_HOURS`, and `MAX_NEW_POSTS_PER_CYCLE`.
+Preferred path: open the dashboard **Settings** tab, adjust values, and save (or post through `/api/settings` as an authenticated operator). Environment variables override code defaults only when no SQLite value exists.
 
 If the UI/API is unavailable, operators can update SQLite directly:
 
@@ -129,7 +155,7 @@ INSERT OR REPLACE INTO settings (key, value)
 VALUES ('max_new_posts_per_cycle', '25');
 ```
 
-Before deployment, report the pending keyword-match alert backlog:
+To inspect any pending keyword-match alert backlog directly in SQLite:
 
 ```sql
 SELECT COUNT(*)
@@ -138,18 +164,14 @@ WHERE matched_keyword IS NOT NULL
   AND alert_sent = 0;
 ```
 
-Matched posts, `seen_posts`, vision-cache rows, and pending alerts created during diagnosis are preserved. Existing diagnostic matches remain visible. Operators should explicitly choose either to allow pending alerts to dispatch normally after deployment, or to manually suppress a known diagnostic backlog after reviewing it.
-
 Pushover keyword-match notifications include the post link in both Pushover's native `url`/`url_title` fields and the message text. When a trustworthy post permalink is available, `url` is that exact Facebook post permalink and `url_title` is `View Facebook Post`. If permalink extraction fails, the notification still sends: `url` falls back to the watched group URL, `url_title` is `Open Facebook Group`, and the message states that the exact post link was unavailable.
 
-Optional repair for historical matches that stored a reliable `fb_post_id` but a NULL `posts.url` (does not resend alerts). Dry-run opens the existing database read-only and never calls `init_db()` / migrations. `--apply` requires an already-initialized database file:
+Optional repair for historical matches that stored a reliable `fb_post_id` but a `NULL` `posts.url` (does not resend alerts). Dry-run opens the existing database read-only and never calls `init_db()` / migrations. `--apply` requires an already-initialized database file:
 
 ```bash
 uv run python -m scraper.backfill_post_urls
 uv run python -m scraper.backfill_post_urls --apply
 ```
-
-Rollback is configuration-only for steady-state tuning: restore the previous runtime values through the Settings UI/API or SQLite if needed, then redeploy the previous app version. Do not delete diagnostic matches, `seen_posts`, vision-cache records, or pending alerts unless an operator has reviewed and intentionally chosen that cleanup.
 
 ---
 
@@ -157,7 +179,7 @@ Rollback is configuration-only for steady-state tuning: restore the previous run
 
 ### 1. Requirements
 
-- Python 3.12+
+- Python 3.14+
 - Google Chrome (installed on the host system)
 - [uv](https://github.com/astral-sh/uv) (recommended) or virtualenv/pip
 
@@ -215,7 +237,7 @@ make format  # Automatically format code and apply fixable lints
 ```
 
 > [!NOTE]
-> **GitHub CI/CD:** On every pull request and push to `main`, GitHub Actions (`.github/workflows/fly.yml`) installs from the reproducible lockfile via `uv sync --frozen --extra dev`, executes `ruff check .` and `ruff format --check .`, and runs the test suite. Deploy to Fly.io runs only after those checks pass on `main`. Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub Actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
+> **GitHub CI/CD:** On every pull request and push to `main`, GitHub Actions (`.github/workflows/fly.yml`) installs from the reproducible lockfile via `uv sync --frozen --extra dev`, executes `ruff check .` and `ruff format --check .`, and runs the test suite. The Fly.io deploy job is disabled (`if: false`) for the public archive so pushes only run linting, formatting, and tests. Scraper lifecycle and integration tests are mocked to prevent browser and credential authorization failures inside headless environments like GitHub Actions runners. Real Facebook browser testing is not performed in CI or local automated test suites.
 
 ---
 
@@ -284,23 +306,23 @@ You can manage these bundles via the authenticated API:
 
 * **List all debug bundles (metadata only):**
   ```bash
-  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles
+  curl -b "session_token=YOUR_HASH" https://<your-app>.fly.dev/api/debug/login/bundles
   ```
 * **Get detail of a specific bundle (metadata + manifest JSON):**
   ```bash
-  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID
+  curl -b "session_token=YOUR_HASH" https://<your-app>.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID
   ```
 * **View the manifest of a bundle:**
   ```bash
-  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID/manifest
+  curl -b "session_token=YOUR_HASH" https://<your-app>.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID/manifest
   ```
 * **Download the zip file of a bundle:**
   ```bash
-  curl -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID/download --output login_bundle.zip
+  curl -b "session_token=YOUR_HASH" https://<your-app>.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID/download --output login_bundle.zip
   ```
 * **Delete a bundle:**
   ```bash
-  curl -X DELETE -b "session_token=YOUR_HASH" https://fb-watcher.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID
+  curl -X DELETE -b "session_token=YOUR_HASH" https://<your-app>.fly.dev/api/debug/login/bundles/YOUR_ATTEMPT_ID
   ```
 
 > [!WARNING]
@@ -385,3 +407,13 @@ The application provides dedicated health check and liveness endpoints for deplo
     - `peak_open_fds`
     - `process_restarts_total` (tracked by supervisor)
   - Failure counters, circuit breaker states, and scraper parse metrics.
+
+---
+
+## Disclaimer
+
+This codebase is published strictly for educational and archival purposes. Automated scraping or browser automation may violate Facebook's Terms of Service and can result in account checkpoints, rate limiting, or suspension.
+
+## License
+
+Released under the [MIT License](LICENSE). See [SECURITY.md](SECURITY.md) for archive security notes.

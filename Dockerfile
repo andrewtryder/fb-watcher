@@ -1,5 +1,5 @@
 # Dockerfile
-FROM python:3.12-slim
+FROM python:3.14-slim
 
 # Install system dependencies for Chrome and undetected-chromedriver
 RUN apt-get update && apt-get install -y \
@@ -26,7 +26,7 @@ RUN wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd6
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv for reproducible locked dependency installation
-COPY --from=ghcr.io/astral-sh/uv:0.13.0 /uv /bin/uv
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/uv
 
 WORKDIR /app
 

@@ -16,7 +16,7 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v5
@@ -40,7 +40,10 @@ jobs:
   deploy:
     name: Deploy App
     needs: test
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    # Disabled for the public archive so pushes to main only run CI checks.
+    # Forks deploying to Fly.io can restore:
+    # if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: false
     runs-on: ubuntu-latest
     concurrency: deploy-group
     steps:

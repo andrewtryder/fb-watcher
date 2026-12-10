@@ -7,30 +7,45 @@ name = "fb-watcher"
 version = "0.1.0"
 description = "FastAPI + Selenium + SQLite Facebook group watcher"
 readme = "README.md"
-requires-python = ">=3.12"
+license = "MIT"
+authors = [{ name = "Andrew Ryder" }]
+keywords = [
+    "facebook",
+    "scraper",
+    "fastapi",
+    "selenium",
+    "sqlite",
+    "computer-vision",
+    "notifications",
+]
+requires-python = ">=3.14"
 dependencies = [
-    "selenium>=4.25.0,<5.0.0",
+    "selenium>=4.55.0,<5.0.0",
     "undetected-chromedriver>=3.5.5,<4.0.0",
-    "fastapi>=0.139.0,<0.140.0",
-    "pydantic>=2.13.0,<3.0.0",
-    "uvicorn[standard]>=0.50.0,<0.51.0",
+    "fastapi>=0.167.0,<0.168.0",
+    "pydantic>=2.14.0,<3.0.0",
+    "uvicorn[standard]>=0.56.0,<0.57.0",
     "jinja2>=3.1.6,<4.0.0",
-    "python-multipart>=0.0.32,<0.0.33",
-    "Pillow>=12.3.0,<13.0.0",
-    "google-cloud-vision>=3.15.0,<4.0.0",
+    "python-multipart>=0.0.34,<0.1.0",
+    "Pillow>=13.0.0,<14.0.0",
+    "google-cloud-vision>=3.16.0,<4.0.0",
     "requests>=2.34.2,<3.0.0",
-    "honeybadger>=1.2.3,<2.0.0",
-    "setuptools>=83.0.0",
+    "honeybadger>=1.3.0,<2.0.0",
+    "setuptools>=84.2.1",
     "beautifulsoup4>=4.15.0,<5.0.0",
-    "psutil>=7.0.0,<8.0.0",
+    "psutil>=7.2.0,<8.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=9.1.1,<10.0.0",
-    "httpx>=0.28.1,<0.29.0",
-    "ruff>=0.15.20,<0.16.0",
+    "pytest>=9.2.0,<10.0.0",
+    "httpx>=0.29.0,<0.30.0",
+    "ruff>=0.17.7,<0.18.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/andrewtryder/fb-watcher"
+Issues = "https://github.com/andrewtryder/fb-watcher/issues"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -44,7 +59,7 @@ filterwarnings = [
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
+target-version = "py314"
 exclude = [
     ".venv",
     "scratch",
@@ -53,6 +68,9 @@ exclude = [
     "selenium-profile",
     "fb_watcher.egg-info",
 ]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 
 [tool.ruff.lint.per-file-ignores]
 "main.py" = ["E402", "F401"]

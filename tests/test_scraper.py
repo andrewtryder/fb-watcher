@@ -589,7 +589,7 @@ def test_cleanup_chrome_profile_locks(tmp_path):
     # Create as symlink if supported, otherwise regular file
     try:
         os.symlink("nonexistent-target", str(singleton_lock))
-    except (OSError, AttributeError):
+    except OSError, AttributeError:
         singleton_lock.write_text("singleton lock fallback")
 
     singleton_socket = profile_dir / "SingletonSocket"

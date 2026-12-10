@@ -39,14 +39,14 @@ def get_open_fd_count(pid: Optional[int] = None) -> Optional[int]:
     if os.path.isdir(proc_fd_dir):
         try:
             return len(os.listdir(proc_fd_dir))
-        except (PermissionError, FileNotFoundError, OSError):
+        except PermissionError, FileNotFoundError, OSError:
             pass
 
     # 2. macOS / BSD /dev/fd (only for current process)
     if (pid is None or pid == os.getpid()) and os.path.isdir("/dev/fd"):
         try:
             return len(os.listdir("/dev/fd"))
-        except (PermissionError, FileNotFoundError, OSError):
+        except PermissionError, FileNotFoundError, OSError:
             pass
 
     # 3. psutil fallback
@@ -67,7 +67,7 @@ def get_fd_limits() -> Tuple[Optional[int], Optional[int]]:
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
         return soft, hard
-    except (ValueError, OSError, AttributeError):
+    except ValueError, OSError, AttributeError:
         return None, None
 
 
@@ -153,7 +153,7 @@ def get_browser_process_counts(parent_pid: Optional[int] = None) -> Dict[str, in
                         counts["chromedriver_processes"] += 1
                     elif "chrome" in name or "chromium" in name:
                         counts["chrome_processes"] += 1
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                except psutil.NoSuchProcess, psutil.AccessDenied:
                     pass
             return counts
     except Exception:
